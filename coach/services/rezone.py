@@ -50,7 +50,7 @@ def needs_resend(session: Session, zones: Zones) -> bool:
     name = workout_name(session)
     try:
         spec = session.to_spec()
-        current = session_to_workout_json(spec, zones, name=name)
+        current = session_to_workout_json(spec, zones, name=name, lap_manual=session.lap_manual)
     except ValueError:
         # étapes illisibles ou séance non convertible avec les zones actuelles : on garde l'envoi existant
         _log.warning("Séance %s non renvoyée : workout impossible à recalculer", session.id, exc_info=True)
@@ -60,7 +60,7 @@ def needs_resend(session: Session, zones: Zones) -> bool:
         # export ancien : zones inconnues, comparé à un workout sans cible FC
         return _has_hr_target(current)
     exported = Zones(pace=zones.pace, hr=stored, source=zones.source)
-    if session_to_workout_json(spec, exported, name=name) == current:
+    if session_to_workout_json(spec, exported, name=name, lap_manual=session.lap_manual) == current:
         return False
     shift = max(
         (

@@ -265,3 +265,56 @@ def test_phases_workout_10k():
     assert steps[0]["description"] == (
         f"{phase.name} – {low // 60}:{low % 60:02d}–{high // 60}:{high % 60:02d} /km"
     )
+
+
+_LAP = {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}
+
+
+def _orders_and_targets(steps: list[dict]) -> list[tuple]:
+    out = []
+    for s in steps:
+        out.append((s["stepOrder"], s.get("targetType"), s.get("targetValueOne"), s.get("targetValueTwo")))
+        if "workoutSteps" in s:
+            out += _orders_and_targets(s["workoutSteps"])
+    return out
+
+
+def test_lap_manual_ends_warmup_and_recovery_on_lap_button():
+    w = session_to_workout_json(INTERVALS_SESSION, ZONES, name="x", lap_manual=True)
+    warmup, repeat, cooldown = w["workoutSegments"][0]["workoutSteps"]
+    active, recovery = repeat["workoutSteps"]
+    assert warmup["endCondition"] == _LAP and "endConditionValue" not in warmup
+    assert recovery["endCondition"] == _LAP and "endConditionValue" not in recovery
+    assert active["endCondition"]["conditionTypeKey"] == "distance" and active["endConditionValue"] == 400
+    assert cooldown["endCondition"]["conditionTypeKey"] == "time" and cooldown["endConditionValue"] == 600
+    assert warmup["description"] == "Prévu : 15 min"
+    assert recovery["description"] == "Prévu : 200 m"
+    assert "description" not in active and "description" not in cooldown
+
+
+def test_lap_manual_keeps_step_orders_and_targets():
+    plain = session_to_workout_json(INTERVALS_SESSION, ZONES, name="x")
+    lap = session_to_workout_json(INTERVALS_SESSION, ZONES, name="x", lap_manual=True)
+    steps = lambda w: w["workoutSegments"][0]["workoutSteps"]  # noqa: E731
+    assert _orders_and_targets(steps(lap)) == _orders_and_targets(steps(plain))
+
+
+def test_lap_manual_ignored_without_repeat():
+    assert session_to_workout_json(EF_HR_SESSION, ZONES, name="x", lap_manual=True) == session_to_workout_json(
+        EF_HR_SESSION, ZONES, name="x"
+    )
+
+
+@pytest.mark.parametrize(
+    ("step", "note"),
+    [
+        (StepSpec(kind="recovery", duration_s=75, zone="Z1"), "Prévu : 1 min 15 en Z1"),
+        (StepSpec(kind="recovery", duration_s=45), "Prévu : 45 s"),
+        (StepSpec(kind="warmup", duration_s=900, zone="Z2"), "Prévu : 15 min en Z2"),
+        (StepSpec(kind="recovery", distance_m=200), "Prévu : 200 m"),
+    ],
+)
+def test_lap_manual_note(step, note):
+    session = make_session(steps=[RepeatSpec(repeat=2, steps=[StepSpec(kind="active", duration_s=45), step])])
+    w = session_to_workout_json(session, ZONES, name="x", lap_manual=True)
+    assert w["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][1]["description"] == note

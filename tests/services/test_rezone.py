@@ -6,7 +6,7 @@ import pytest
 from coach.analysis.zones import hr_zones
 from coach.export.garmin_workout import session_to_workout_json
 from coach.garmin.port import FakeGarminClient
-from coach.llm.schemas import StepSpec
+from coach.llm.schemas import RepeatSpec, StepSpec
 from coach.plan.models import AthleteSnapshot
 from coach.services.garmin_export import export_session
 from coach.services.rezone import RESEND_MIN_BPM, Rezone, needs_resend, resend_for_zones
@@ -176,3 +176,25 @@ def test_unconvertible_session_logs_warning(repo, g, sid, caplog, monkeypatch):
     with caplog.at_level("WARNING", logger="coach.services.rezone"):
         assert not needs_resend(repo.session(sid), zones_rest(47))
     assert any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def _hills(cycle_id: int):
+    return make_db_session(
+        cycle_id,
+        week_index=5,
+        type="côtes",
+        steps=[
+            StepSpec(kind="warmup", duration_s=900, zone="Z2"),
+            RepeatSpec(repeat=10, steps=[StepSpec(kind="active", duration_s=45, zone="Z5"),
+                                         StepSpec(kind="recovery", duration_s=75, zone="Z1")]),
+        ],
+    )
+
+
+def test_lap_session_resent_keeps_lap_button(repo, g, cycle):
+    s = repo.add(_hills(cycle.id))
+    export_session(repo, g, s.id, date(2026, 11, 24), lap_manual=True)
+    assert not needs_resend(repo.session(s.id), zones_rest(55))
+    assert resend_for_zones(repo, g, zones_rest(47), T).resent == 1
+    s = repo.session(s.id)
+    assert "lap.button" in json.dumps(g.workouts[s.garmin_workout_id])

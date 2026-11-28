@@ -49,7 +49,7 @@ test("ExportDialog re-checks on change then exports with CSRF header", async () 
   await waitFor(() => expect(ondone).toHaveBeenCalled());
   const post = calls.find((c) => c.method === "POST")!;
   expect(post.url).toBe("/api/sessions/7/export");
-  expect(JSON.parse(post.body!)).toEqual({ date: "2026-11-14" });
+  expect(JSON.parse(post.body!)).toEqual({ date: "2026-11-14", lap_manual: false });
   expect(post.headers?.["X-Coach"]).toBe("1");
 });
 
@@ -75,4 +75,38 @@ test("ExportDialog on a past week offers no day and disables the action", () => 
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText(/semaine est passée/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Déplacer" })).toBeDisabled();
+});
+
+const hills: Session = {
+  ...session, type: "côtes", title: "Côtes courtes 10 × 45 s",
+  steps: [
+    { kind: "warmup", duration_s: 900, zone: "Z2" },
+    { repeat: 10, steps: [{ kind: "active", duration_s: 45, zone: "Z5" }, { kind: "recovery", duration_s: 75, zone: "Z1" }] },
+  ],
+} as Session;
+const LAP = "Lap manuel : échauffement et récups se terminent au bouton Lap";
+
+test("ExportDialog offers lap manuel for a session with repeats", async () => {
+  mockApi({ "export-check": { warnings: [] }, "/export": { warnings: [] } });
+  const ondone = vi.fn();
+  render(ExportDialog, { session: hills, weekMonday: "2026-11-09", today: "2026-11-04", ondone });
+  const box = screen.getByRole("checkbox", { name: LAP }) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  await fireEvent.click(box);
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await waitFor(() => expect(ondone).toHaveBeenCalled());
+  const post = calls.find((c) => c.method === "POST")!;
+  expect(JSON.parse(post.body!)).toEqual({ date: "2026-11-12", lap_manual: true });
+});
+
+test("ExportDialog hides lap manuel without repeats", () => {
+  mockApi({ "export-check": { warnings: [] } });
+  render(ExportDialog, { session, weekMonday: "2026-11-09", today: "2026-11-04" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+test("ExportDialog hides lap manuel when moving", () => {
+  mockApi({ "export-check": { warnings: [] } });
+  render(ExportDialog, { session: { ...hills, status: "exported" }, weekMonday: "2026-11-09", today: "2026-11-04", mode: "move" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
 });

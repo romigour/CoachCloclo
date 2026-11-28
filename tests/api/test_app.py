@@ -452,6 +452,18 @@ def test_sync_returns_result(make_client):
     assert r.json() == {"new_activities": 0, "missed": 0, "proposal_id": None, "resent": 0, "hr_rest": 50, "changed": True}
 
 
+def test_export_lap_manual_option(make_client, repo):
+    client = make_client(llm=FakeLLMProvider([valid_plan_json(14, 3)]))
+    _create_goal(client)
+    client.post("/api/cycle/generate")
+    client.post("/api/cycle/accept")
+    first, second = client.get("/api/plan").json()["weeks"][0]["sessions"][:2]
+    r = client.post(f"/api/sessions/{first['id']}/export", json={"date": "2026-11-05", "lap_manual": True})
+    assert r.status_code == 200 and repo.session(first["id"]).lap_manual is True
+    r = client.post(f"/api/sessions/{second['id']}/export", json={"date": "2026-11-06"})
+    assert r.status_code == 200 and repo.session(second["id"]).lap_manual is False
+
+
 def test_manual_match(make_client, repo):
     client = make_client(llm=FakeLLMProvider([valid_plan_json(14, 3)]))
     goal = _create_goal(client).json()["goal"]

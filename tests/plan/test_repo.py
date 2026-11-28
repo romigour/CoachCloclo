@@ -810,7 +810,7 @@ def test_open_repairs_missing_table_column_and_version(opened):
     prepare_engine(make())
     assert _sql(path, _SCHEMA) == want
     assert "notes" in {r[1] for r in _sql(path, "PRAGMA table_info(goal)")[0]}
-    assert _sql(path, _VERSION) == [[('{"v": 5}',)]]
+    assert _sql(path, _VERSION) == [[(json.dumps({"v": SCHEMA_VERSION}),)]]
 
 
 def test_open_migrates_base_from_before_cycles(opened):
@@ -872,6 +872,22 @@ def test_migration_adds_session_d_plus(tmp_path):
     repo = Repo(make_engine(path))
     assert repo.sessions(cycle.id)[0].d_plus_m is None
     assert repo.get_state("schema_version") == {"v": SCHEMA_VERSION}
+
+
+def test_migration_adds_session_lap_manual(tmp_path):
+    """Une base au schéma 5 reçoit l'option lap manuel des séances (désactivée) et passe au schéma 6."""
+    path = tmp_path / "old.db"
+    repo = Repo(make_engine(path))
+    cycle = repo.add(make_cycle())
+    repo.add(make_db_session(cycle.id))
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE session DROP COLUMN lap_manual")
+    conn.execute("UPDATE appstate SET value_json = '{\"v\": 5}' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    repo = Repo(make_engine(path))
+    assert repo.sessions(cycle.id)[0].lap_manual is False
+    assert repo.get_state("schema_version") == {"v": 6}
 
 
 _SNAPSHOT_COLUMNS = ("view_json", "view_updated_at", "advice_json", "advice_at", "advice_hash")

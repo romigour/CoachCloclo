@@ -161,6 +161,10 @@ class DateBody(BaseModel):
     date: date
 
 
+class ExportBody(DateBody):
+    lap_manual: bool = False
+
+
 class MatchBody(BaseModel):
     session_id: int | None = None
 
@@ -886,8 +890,8 @@ def create_app(
         return {"warnings": export.check_export(repo, session_id, date)}
 
     @api.post("/sessions/{session_id}/export")
-    def post_export(session_id: int, body: DateBody, repo: RepoDep, garmin: GarminDep):
-        return {"warnings": export.export_session(repo, garmin, session_id, body.date)}
+    def post_export(session_id: int, body: ExportBody, repo: RepoDep, garmin: GarminDep):
+        return {"warnings": export.export_session(repo, garmin, session_id, body.date, lap_manual=body.lap_manual)}
 
     @api.post("/sessions/{session_id}/move")
     def post_move(session_id: int, body: DateBody, repo: RepoDep, garmin: GarminDep):

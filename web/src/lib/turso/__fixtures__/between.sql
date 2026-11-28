@@ -26,7 +26,7 @@ CREATE TABLE appstate (
 	value_json VARCHAR NOT NULL, 
 	PRIMARY KEY ("key")
 );
-INSERT INTO "appstate" VALUES('schema_version','{"v": 5}');
+INSERT INTO "appstate" VALUES('schema_version','{"v": 6}');
 CREATE TABLE athletesnapshot (
 	id INTEGER NOT NULL, 
 	date DATE NOT NULL, 
@@ -192,6 +192,7 @@ CREATE TABLE session (
 	pending_old_schedule_id INTEGER, 
 	pending_removal BOOLEAN NOT NULL, 
 	export_hr_zones_json VARCHAR, 
+	lap_manual BOOLEAN NOT NULL, 
 	PRIMARY KEY (id)
 );
 CREATE INDEX ix_activity_date ON activity (date);

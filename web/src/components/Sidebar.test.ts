@@ -23,3 +23,20 @@ test.each([
   expect(screen.getByText(label)).toBeVisible();
   expect(document.querySelector(`.garmin-box ${control}`)).not.toBeNull();
 });
+
+test("connecté : bouton icône dans l'en-tête, nommé Synchroniser", () => {
+  render(Sidebar, { route: "week", status, garmin: "ok", lastSync: new Date(2026, 10, 28, 15, 5) });
+  const button = screen.getByRole("button", { name: "Synchroniser" });
+  expect(button.textContent?.trim()).toBe("");
+  expect(button.getAttribute("title")).toBe("Synchroniser");
+  expect(button.closest(".garmin-head")).not.toBeNull();
+  expect(screen.getByText("Dernière synchro à 15:05")).toBeVisible();
+});
+
+test("synchro en cours : nom, désactivé, icône qui tourne", () => {
+  render(Sidebar, { route: "week", status, garmin: "ok", syncing: true });
+  const button = screen.getByRole("button", { name: "Synchronisation…" });
+  expect(button).toBeDisabled();
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.classList.contains("spinning")).toBe(true);
+});

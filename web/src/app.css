@@ -127,7 +127,11 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
   margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   background: var(--hot); color: var(--hot-text); font-size: 11px; font-weight: 700; display: grid; place-items: center;
 }
-.garmin-box { margin-top: auto; padding: 12px; border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
+.garmin-box { margin-top: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; gap: 4px; }
+.garmin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.garmin-box .meta { font-size: 12px; }
+.garmin-box button.icon { width: 28px; min-height: 28px; margin: -4px -4px -4px 0; }
+.garmin-box button.icon.spinning svg { animation: spin 0.9s linear infinite; }
 .garmin-box .state { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--muted); flex: none; }
 .dot.ok { background: var(--accent); margin: 0; }
@@ -464,7 +468,7 @@ a.more { font-weight: 600; text-decoration: none; }
   border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .busy::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .busy::before, .garmin-box button.icon.spinning svg { animation: none; } }
 
 .modal-backdrop {
   position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); z-index: 10;

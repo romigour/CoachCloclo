@@ -32,6 +32,9 @@
   };
 
   let date = $state(preferred());
+  // lap manuel : proposé seulement à l'envoi d'une séance avec répétitions
+  let lapManual = $state(false);
+  const hasRepeats = $derived(session.steps.some((s) => "repeat" in s));
   let warnings = $state<string[]>([]);
   let busy = $state(false);
   let checkSeq = 0;
@@ -55,7 +58,7 @@
     busy = true;
     try {
       if (mode === "move") await api.moveSession(session.id, date);
-      else await api.exportSession(session.id, date);
+      else await api.exportSession(session.id, date, lapManual);
       ondone?.();
     } catch (e) {
       onerror?.(e);
@@ -81,6 +84,12 @@
     {:else}
       <p class="warning" role="status">Cette semaine est passée : aucun jour disponible.</p>
     {/if}
+    {#if mode === "export" && hasRepeats}
+      <label class="check">
+        <input type="checkbox" bind:checked={lapManual} />
+        Lap manuel : échauffement et récups se terminent au bouton Lap
+      </label>
+    {/if}
     {#each warnings as w}
       <p class="warning" role="status">{w}</p>
     {/each}
@@ -90,3 +99,7 @@
     </div>
   </div>
 </div>
+
+<style>
+  .check { flex-direction: row; align-items: center; gap: 6px; }
+</style>

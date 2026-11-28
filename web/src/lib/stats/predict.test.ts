@@ -48,13 +48,24 @@ describe("predictions", () => {
     expect(byCat(refs, "10k")!.timeS).toBe(3000);
     expect(byCat(refs, "half")!.timeS).toBeCloseTo(6619, -1);
   });
-  it("pas de prédiction au-delà d'un rapport de 4", () => {
-    expect(byCat([ref("10k", 3000)], "marathon")).toBeUndefined();
-    expect(byCat([ref("marathon", 14000)], "10k")).toBeUndefined();
+  it("limite à 4,5 : 10 km → marathon prédit, 5 km → marathon exclu", () => {
+    expect(byCat([ref("10k", 3000)], "marathon")!.timeS).toBeCloseTo(3000 * 4.2195 ** 1.06, 0);
+    expect(byCat([ref("5k", 1300)], "marathon")).toBeUndefined();
+    expect(byCat([ref("marathon", 14000)], "5k")).toBeUndefined();
   });
-  it("référence la plus proche", () => expect(byCat([ref("half", 6000), ref("5k", 1300)], "10k")!.from.category).toBe("5k"));
-  it("à égalité, la plus récente", () => {
-    expect(byCat([ref("10k", 3000, "2026-03-01"), ref("10k", 3100, "2026-09-01")], "5k")!.from.timeS).toBe(3100);
+  it("la plus récente, même plus éloignée en distance", () => {
+    const refs = [ref("10k", 3000, "2026-03-01"), ref("half", 6000, "2026-09-01")];
+    expect(byCat(refs, "10k")!.from.category).toBe("half");
+    expect(byCat(refs, "10k")!.timeS).not.toBe(3000);
+  });
+  it("une seule référence pour toutes les distances", () => {
+    const list = predictions([ref("5k", 1300, "2026-05-01"), ref("10k", 2800, "2026-08-01"), ref("half", 6000, "2026-02-01")]);
+    expect(new Set(list.map((p) => p.from.category))).toEqual(new Set(["10k"]));
+  });
+  it("à date égale, la compétition avant le record", () => {
+    const race: Reference = { ...ref("5k", 1300), source: "race" };
+    expect(byCat([ref("10k", 2800), race], "half")!.from.source).toBe("race");
+    expect(byCat([race, ref("10k", 2800)], "half")!.from.source).toBe("race");
   });
   it("vide sans référence", () => expect(predictions([])).toEqual([]));
 });

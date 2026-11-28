@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StatActivity } from "../api";
-import { calendarRanges, dailyMinutes, weekStats } from "./consistency";
+import { calendarPieces, calendarRanges, dailyMinutes, weekStats } from "./consistency";
 
 function act(date: string, over: Partial<StatActivity> = {}): StatActivity {
   return {
@@ -72,5 +72,22 @@ describe("calendarRanges", () => {
       { from: "2025-01-01", to: "2025-12-31", weeks: 53 },
       { from: "2026-01-01", to: "2026-10-30", weeks: 44 },
     ]);
+  });
+});
+
+describe("calendarPieces", () => {
+  const z = ["z1", "z2", "z3", "z4", "z5"];
+  it("clair : rampe dans l'ordre", () => {
+    expect(calendarPieces(z, "light").map((p) => [p.label, p.color])).toEqual([
+      ["< 30 min", "z2"], ["30 à 59 min", "z3"], ["1 h à 1 h 30", "z4"], ["≥ 1 h 30", "z5"],
+    ]);
+  });
+  it("sombre : 30 à 59 min et ≥ 1 h 30 échangés", () => {
+    expect(calendarPieces(z, "dark").map((p) => [p.label, p.color])).toEqual([
+      ["< 30 min", "z2"], ["30 à 59 min", "z5"], ["1 h à 1 h 30", "z4"], ["≥ 1 h 30", "z3"],
+    ]);
+  });
+  it("bornes inchangées", () => {
+    expect(calendarPieces(z, "dark").map((p) => [p.min, p.max])).toEqual([[0, 29], [30, 59], [60, 89], [90, undefined]]);
   });
 });

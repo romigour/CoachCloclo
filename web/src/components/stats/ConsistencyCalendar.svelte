@@ -1,7 +1,8 @@
 <script lang="ts">
   import EChart from "./EChart.svelte";
   import type { Period } from "../../lib/stats/filter";
-  import { calendarRanges, type WeekStats } from "../../lib/stats/consistency";
+  import { calendarPieces, calendarRanges, type WeekStats } from "../../lib/stats/consistency";
+  import { effectiveScheme } from "../../lib/theme.svelte";
   import { themeColors } from "../../lib/stats/echarts";
   import { fmtDay, fmtMinutes, MONTHS_SHORT } from "../../lib/stats/format";
   import { tooltipTheme } from "../../lib/stats/color";
@@ -50,16 +51,8 @@
     if (wrap) wrap.scrollLeft = wrap.scrollWidth;
   });
 
-  // Rampe d'intensité de l'app (--z2 … --z5) : la même que les profils de séance.
-  const pieces = $derived.by(() => {
-    const z = themeColors().zones;
-    return [
-      { min: 0, max: 29, label: "< 30 min", color: z[1] },
-      { min: 30, max: 59, label: "30 à 59 min", color: z[2] },
-      { min: 60, max: 89, label: "1 h à 1 h 30", color: z[3] },
-      { min: 90, label: "≥ 1 h 30", color: z[4] },
-    ];
-  });
+  // Rampe d'intensité de l'app (--z2 … --z5), réordonnée en sombre (voir calendarPieces).
+  const pieces = $derived(calendarPieces(themeColors().zones, effectiveScheme()));
 
   const option = $derived.by(() => {
     const c = themeColors();

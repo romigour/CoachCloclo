@@ -378,8 +378,12 @@ test("Progression : le prédicteur ignore la période et cite sa référence", a
   render(Stats, { tab: "progress", history: null, onimport: () => {} });
   const p = within(await screen.findByRole("group", { name: "Prédicteur de temps" }));
   expect(p.getByText("42:00")).toBeInTheDocument();
-  expect(p.getAllByText(/10 km en 42:00, 20 sept\. 2026/).length).toBe(3); // 5 km, 10 km, semi
-  expect(p.queryByText("Marathon")).toBeNull();
+  expect(p.getByText("ta référence, le 20 sept. 2026")).toBeInTheDocument();
+  expect(p.getAllByText(/d'après 10 km en 42:00, 20 sept\. 2026/).length).toBe(3); // 5 km, semi, marathon
+  expect(p.getByText("Marathon")).toBeInTheDocument();
+  expect(
+    screen.getByText("Formule de Riegel, depuis ta course ou ton record le plus récent (moins d'un an), quelle que soit la période"),
+  ).toBeInTheDocument();
 });
 
 test("Intensité : facile, moyen, dur et source des zones", async () => {

@@ -43,7 +43,7 @@ case avec `POST /sessions/{id}/export`.
 
 ---
 
-### Tâche 1 : workout Garmin avec fin au bouton Lap
+### Task 1: workout Garmin avec fin au bouton Lap
 
 **Fichiers :**
 - Modifier : `coach/export/garmin_workout.py` (`_step`, `session_to_workout_json`)
@@ -103,7 +103,7 @@ test paramétré de la note.
 
 ---
 
-### Tâche 2 : enregistrement sur la séance, envoi et renvois
+### Task 2: enregistrement sur la séance, envoi et renvois
 
 **Fichiers :**
 - Modifier : `coach/plan/models.py` (`Session.lap_manual: bool = False`)
@@ -161,7 +161,7 @@ test paramétré de la note.
 
 ---
 
-### Tâche 3 : case à cocher dans la fenêtre d'envoi
+### Task 3: case à cocher dans la fenêtre d'envoi
 
 **Fichiers :**
 - Modifier : `web/src/lib/api.ts` (`exportSession`)

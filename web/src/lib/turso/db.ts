@@ -7,7 +7,7 @@ export type Db = {
   execute(stmt: string | { sql: string; args: Arg[] }): Promise<{ rows: Record<string, unknown>[] }>;
 };
 
-const KNOWN_SCHEMA = 5; // 5 : copie de la vue Jour J (racestrategy.view_json)
+const KNOWN_SCHEMA = 6; // 6 : lap manuel des séances (session.lap_manual)
 
 const MESSAGES = {
   auth: "Jeton Turso refusé",

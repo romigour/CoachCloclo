@@ -5,7 +5,7 @@ import pytest
 
 from coach.analysis.zones import compute_zones
 from coach.garmin.port import FakeGarminClient, GarminAuthRequired, GarminUnavailable
-from coach.llm.schemas import Change
+from coach.llm.schemas import Change, RepeatSpec, StepSpec
 from coach.plan.models import AthleteSnapshot, Cycle, Event, Proposal
 from coach.services import CoachError
 from coach.services.garmin_export import (
@@ -598,3 +598,57 @@ def test_old_proposal_without_d_plus_applies(repo, fake_garmin, session_w3):
     apply_proposal(repo, fake_garmin, p.id)
     assert repo.session(session_w3.id).title == "Nouvelle séance"
     assert repo.pending_proposal() is None
+
+
+_HILLS = [
+    StepSpec(kind="warmup", duration_s=900, zone="Z2"),
+    RepeatSpec(
+        repeat=10,
+        steps=[StepSpec(kind="active", duration_s=45, zone="Z5"), StepSpec(kind="recovery", duration_s=75, zone="Z1")],
+    ),
+    StepSpec(kind="cooldown", duration_s=600, zone="Z1"),
+]
+
+
+def _uploaded(fake_garmin, session) -> str:
+    return json.dumps(fake_garmin.workouts[session.garmin_workout_id])
+
+
+@pytest.fixture
+def hills_w3(repo, cycle):
+    return repo.add(make_db_session(cycle.id, week_index=3, type="côtes", steps=_HILLS))
+
+
+def test_export_lap_manual_stored_and_sent(repo, fake_garmin, hills_w3):
+    export_session(repo, fake_garmin, hills_w3.id, D, lap_manual=True)
+    s = repo.session(hills_w3.id)
+    assert s.lap_manual is True
+    assert "lap.button" in _uploaded(fake_garmin, s)
+
+
+def test_export_defaults_to_timed(repo, fake_garmin, hills_w3):
+    export_session(repo, fake_garmin, hills_w3.id, D)
+    s = repo.session(hills_w3.id)
+    assert s.lap_manual is False
+    assert "lap.button" not in _uploaded(fake_garmin, s)
+
+
+def test_apply_proposal_keeps_lap_manual(repo, fake_garmin, hills_w3):
+    export_session(repo, fake_garmin, hills_w3.id, D, lap_manual=True)
+    p = proposal_of(repo, modify(hills_w3.id, type="côtes", steps=_HILLS))
+    assert apply_proposal(repo, fake_garmin, p.id) == []
+    s = repo.session(hills_w3.id)
+    assert s.lap_manual is True and s.title == "Nouvelle séance"
+    assert "lap.button" in _uploaded(fake_garmin, s)
+
+
+def test_retry_keeps_lap_manual(repo, fake_garmin, hills_w3):
+    export_session(repo, fake_garmin, hills_w3.id, D, lap_manual=True)
+    fake_garmin.fail_on = {"schedule"}
+    p = proposal_of(repo, modify(hills_w3.id, type="côtes", steps=_HILLS))
+    assert apply_proposal(repo, fake_garmin, p.id) == [hills_w3.id]
+    fake_garmin.fail_on.clear()
+    retry_sync_error(repo, fake_garmin, hills_w3.id)
+    s = repo.session(hills_w3.id)
+    assert s.status == "exported"
+    assert "lap.button" in _uploaded(fake_garmin, s)

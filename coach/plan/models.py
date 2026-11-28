@@ -139,6 +139,7 @@ class Session(SQLModel, table=True):
     pending_old_schedule_id: int | None = None
     pending_removal: bool = False  # supprimer la ligne une fois Garmin nettoyé
     export_hr_zones_json: str | None = None  # zones FC utilisées au dernier envoi à la montre
+    lap_manual: bool = False  # échauffement et récups terminés au bouton Lap sur la montre
 
     def to_spec(self) -> SessionSpec:
         return SessionSpec(

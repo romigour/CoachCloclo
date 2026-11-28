@@ -23,6 +23,7 @@ _STEP_TYPES = {
 _REPEAT_TYPE = {"stepTypeId": 6, "stepTypeKey": "repeat"}
 _END_TIME = {"conditionTypeId": 2, "conditionTypeKey": "time"}
 _END_DISTANCE = {"conditionTypeId": 3, "conditionTypeKey": "distance"}
+_END_LAP = {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}
 _END_ITERATIONS = {"conditionTypeId": 7, "conditionTypeKey": "iterations"}
 _TARGET_NONE = {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"}
 _TARGET_HR = {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"}
@@ -46,17 +47,32 @@ def _target(zone: str | None, zones: Zones) -> dict:
     return {"targetType": dict(_TARGET_HR), "targetValueOne": low, "targetValueTwo": high}
 
 
-def _step(step: StepSpec, order: int, zones: Zones) -> dict:
-    if step.duration_s is not None:
-        end, value = _END_TIME, step.duration_s
+def _planned_note(step: StepSpec) -> str:
+    """Repère d'une étape terminée au bouton Lap : « Prévu : 1 min 15 en Z1 »."""
+    if step.distance_m is not None:
+        volume = f"{step.distance_m} m"
     else:
-        end, value = _END_DISTANCE, step.distance_m
+        minutes, seconds = divmod(step.duration_s, 60)
+        if not minutes:
+            volume = f"{seconds} s"
+        else:
+            volume = f"{minutes} min" + (f" {seconds:02d}" if seconds else "")
+    return f"Prévu : {volume}" + (f" en {step.zone}" if step.zone else "")
+
+
+def _step(step: StepSpec, order: int, zones: Zones, *, lap: bool = False) -> dict:
+    """`lap` : échauffement et récups se terminent au bouton Lap (la durée prévue passe en note)."""
+    if lap and step.kind in ("warmup", "recovery"):
+        end = {"endCondition": dict(_END_LAP), "description": _planned_note(step)}
+    elif step.duration_s is not None:
+        end = {"endCondition": dict(_END_TIME), "endConditionValue": step.duration_s}
+    else:
+        end = {"endCondition": dict(_END_DISTANCE), "endConditionValue": step.distance_m}
     return {
         "type": "ExecutableStepDTO",
         "stepOrder": order,
         "stepType": dict(_STEP_TYPES[step.kind]),
-        "endCondition": dict(end),
-        "endConditionValue": value,
+        **end,
         **_target(step.zone, zones),
     }
 
@@ -121,8 +137,15 @@ def flat_steps(spec: SessionSpec) -> list[FlatStep]:
     return flat
 
 
-def session_to_workout_json(session: SessionSpec, zones: Zones, *, name: str) -> dict:
-    """Construit le dict de workout prêt pour `Garmin.upload_workout`."""
+def session_to_workout_json(
+    session: SessionSpec, zones: Zones, *, name: str, lap_manual: bool = False
+) -> dict:
+    """Construit le dict de workout prêt pour `Garmin.upload_workout`.
+
+    `lap_manual` : sur une séance avec répétitions, l'échauffement et les récups se terminent au bouton
+    Lap ; sans répétition, l'option est ignorée.
+    """
+    lap = lap_manual and any(isinstance(s, RepeatSpec) for s in session.steps)
 
     def convert(node: _Numbered) -> dict:
         if isinstance(node.item, RepeatSpec):
@@ -135,7 +158,7 @@ def session_to_workout_json(session: SessionSpec, zones: Zones, *, name: str) ->
                 "endConditionValue": node.item.repeat,
                 "workoutSteps": [convert(c) for c in node.children],
             }
-        return _step(node.item, node.order, zones)
+        return _step(node.item, node.order, zones, lap=lap)
 
     sport = _SPORT_CYCLING if session.sport == "bike" else _SPORT_RUNNING
     return {

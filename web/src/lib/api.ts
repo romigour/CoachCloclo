@@ -723,7 +723,8 @@ const rawApi = {
   raceAdvice: (goalId: number) => post<RaceView>(`/goals/${goalId}/race-plan/advice`),
   exportCheck: (id: number, date: string) =>
     get<{ warnings: string[] }>(`/sessions/${id}/export-check?date=${encodeURIComponent(date)}`),
-  exportSession: (id: number, date: string) => post<{ warnings: string[] }>(`/sessions/${id}/export`, { date }),
+  exportSession: (id: number, date: string, lapManual = false) =>
+    post<{ warnings: string[] }>(`/sessions/${id}/export`, { date, lap_manual: lapManual }),
   moveSession: (id: number, date: string) => post<{ warnings: string[] }>(`/sessions/${id}/move`, { date }),
   unschedule: (id: number) => post<{ status: string }>(`/sessions/${id}/unschedule`),
   retry: (id: number) => post<{ status: string }>(`/sessions/${id}/retry`),

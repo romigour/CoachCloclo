@@ -4,7 +4,7 @@ import { daysBetween } from "./filter";
 import { CATEGORY_M, distanceCategory, raceRows, type DistanceCategory } from "./races";
 
 const MAX_AGE_DAYS = 365;
-const MAX_RATIO = 4;
+const MAX_RATIO = 4.5;
 const EXPONENT = 1.06;
 const CATEGORIES = Object.keys(CATEGORY_M) as DistanceCategory[];
 
@@ -28,14 +28,12 @@ export function references(all: StatActivity[], records: PersonalRecord[], today
   });
 }
 
-/** Temps prédit par distance, depuis la référence la plus proche ; distances trop éloignées omises. */
+/** Temps prédit par distance, depuis la référence la plus récente (forme du moment) ; distances trop éloignées omises. */
 export function predictions(refs: Reference[]): Prediction[] {
-  const out: Prediction[] = [];
-  for (const category of CATEGORIES) {
-    const gap = (r: Reference) => Math.abs(Math.log(CATEGORY_M[category] / CATEGORY_M[r.category]));
-    const from = [...refs].sort((a, b) => gap(a) - gap(b) || b.date.localeCompare(a.date))[0];
-    if (!from || gap(from) > Math.log(MAX_RATIO)) continue;
-    out.push({ category, timeS: from.timeS * (CATEGORY_M[category] / CATEGORY_M[from.category]) ** EXPONENT, from });
-  }
-  return out;
+  const rank = (r: Reference) => (r.source === "race" ? 0 : 1);
+  const from = [...refs].sort((a, b) => b.date.localeCompare(a.date) || rank(a) - rank(b))[0];
+  if (!from) return [];
+  return CATEGORIES.filter((c) => Math.abs(Math.log(CATEGORY_M[c] / CATEGORY_M[from.category])) <= Math.log(MAX_RATIO)).map(
+    (category) => ({ category, timeS: from.timeS * (CATEGORY_M[category] / CATEGORY_M[from.category]) ** EXPONENT, from }),
+  );
 }

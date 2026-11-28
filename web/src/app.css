@@ -468,7 +468,7 @@ a.more { font-weight: 600; text-decoration: none; }
   border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .busy::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .busy::before, .garmin-box button.icon.spinning svg { animation: none; } }
 
 .modal-backdrop {
   position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); z-index: 10;

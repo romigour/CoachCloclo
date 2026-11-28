@@ -18,9 +18,9 @@ describe("checkSchema", () => {
     await expect(checkSchema(await loadFixtureDb("between"))).resolves.toBeUndefined();
   });
 
-  it("schema_too_new si v > 5", async () => {
+  it("schema_too_new si v > 6", async () => {
     const db = await loadFixtureDb("active");
-    await db.execute(`UPDATE appstate SET value_json='{"v":6}' WHERE key='schema_version'`);
+    await db.execute(`UPDATE appstate SET value_json='{"v":7}' WHERE key='schema_version'`);
     expect(await code(checkSchema(db))).toBe("schema_too_new");
   });
 

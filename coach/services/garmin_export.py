@@ -113,7 +113,9 @@ def _upload_and_schedule(
     garmin: GarminPort, session: Session, zones: Zones, d: date, state: dict | None = None
 ) -> tuple[int, int]:
     """Upload puis planifie ; si la planification échoue, supprime le workout téléversé."""
-    workout = session_to_workout_json(session.to_spec(), zones, name=workout_name(session))
+    workout = session_to_workout_json(
+        session.to_spec(), zones, name=workout_name(session), lap_manual=session.lap_manual
+    )
     workout_id = garmin.upload_workout(workout)
     if state is not None:
         state["wrote"] = True
@@ -138,7 +140,9 @@ def check_export(repo: Repo, session_id: int, d: date) -> list[str]:
     return _warnings(repo, session, d)
 
 
-def export_session(repo: Repo, garmin: GarminPort, session_id: int, d: date) -> list[str]:
+def export_session(
+    repo: Repo, garmin: GarminPort, session_id: int, d: date, *, lap_manual: bool = False
+) -> list[str]:
     session = _get(repo, session_id)
     if session.status != "todo":
         raise ExportError("Séance déjà exportée : déplace-la plutôt")
@@ -146,6 +150,7 @@ def export_session(repo: Repo, garmin: GarminPort, session_id: int, d: date) -> 
     _check_not_past(garmin, d)
     zones = _zones(repo)
     warnings = _warnings(repo, session, d)
+    session.lap_manual = lap_manual  # enregistré seulement si l'envoi réussit
     workout_id, schedule_id = _upload_and_schedule(garmin, session, zones, d)
     session.status = "exported"
     session.scheduled_date = d

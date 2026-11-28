@@ -66,16 +66,20 @@
 
   {#if status && !READONLY}
     <div class="garmin-box">
-      <span class="state">
-        <span class="dot" class:ok={garmin === "ok"} class:ko={garmin !== "ok" && garmin !== "checking"}></span>
-        {GARMIN[garmin]}
-      </span>
+      <div class="garmin-head">
+        <span class="state">
+          <span class="dot" class:ok={garmin === "ok"} class:ko={garmin !== "ok" && garmin !== "checking"}></span>
+          {GARMIN[garmin]}
+        </span>
+        {#if garmin === "ok"}
+          {@const label = syncing ? "Synchronisation…" : "Synchroniser"}
+          <button class="icon" class:spinning={syncing} onclick={() => onsync?.()} disabled={syncing} aria-busy={syncing} aria-label={label} title={label}>
+            <Icon name="sync" size={16} />
+          </button>
+        {/if}
+      </div>
       {#if garmin === "ok"}
         {#if lastSync}<span class="meta">Dernière synchro à {time(lastSync)}</span>{/if}
-        <button onclick={() => onsync?.()} disabled={syncing} aria-busy={syncing}>
-          <Icon name="sync" size={15} />
-          {syncing ? "Synchronisation…" : "Synchroniser"}
-        </button>
       {:else if garmin !== "checking"}
         <a class="more" href="#/setup">Se connecter</a>
       {/if}

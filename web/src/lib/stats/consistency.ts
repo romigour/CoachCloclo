@@ -60,3 +60,18 @@ export function calendarRanges(p: Period): CalendarRange[] {
   }
   return out;
 }
+
+export type CalendarPiece = { min: number; max?: number; label: string; color: string };
+
+/** Tranches de durée du calendrier, colorées avec la rampe --z1 … --z5 (`zones`, indices 0 à 4). */
+export function calendarPieces(zones: string[], scheme: "light" | "dark"): CalendarPiece[] {
+  // En sombre la rampe va du foncé au clair : on échange 30-59 min et ≥ 1 h 30
+  // pour garder, comme en clair, « plus long = plus foncé ».
+  const [mid, long] = scheme === "dark" ? [zones[4], zones[2]] : [zones[2], zones[4]];
+  return [
+    { min: 0, max: 29, label: "< 30 min", color: zones[1] },
+    { min: 30, max: 59, label: "30 à 59 min", color: mid },
+    { min: 60, max: 89, label: "1 h à 1 h 30", color: zones[3] },
+    { min: 90, label: "≥ 1 h 30", color: long },
+  ];
+}

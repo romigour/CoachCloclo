@@ -98,6 +98,8 @@ export type Cycle = {
   needs_generation: boolean;
   /** Objectifs changés : mise à jour de l'entraînement à lancer (« Mettre à jour l'entraînement »). */
   adjust_due: boolean;
+  /** Séances rattachées en attente d'analyse par Claude (« Analyser avec Claude »). */
+  pending_done: number;
 };
 
 /** Corps de PATCH /api/cycle : seuls les champs modifiés ; `long_run_day: ""` retire le jour imposé.

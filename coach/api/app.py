@@ -56,6 +56,7 @@ from coach.plan.repo import (
     active_cycle_stmt,
     activities_between_stmt,
     count_activities_stmt,
+    done_session_ids_stmt,
     last_done_cycle_stmt,
     open_injury_stmt,
     past_goals_stmt,
@@ -105,7 +106,7 @@ from coach.storage.switch import (
 from coach.services.history import HistoryRunner, STATE_KEY, load_state, parse_state, recover_orphan
 from coach.services.laps import fetch_laps, latest_zones, session_comparison
 from coach.services.rest_hr import apply_manual, rest_hr_view
-from coach.services.sync import add_pending_done, remove_pending_done, sync
+from coach.services.sync import SYNC_KEY, add_pending_done, pending_done_count, remove_pending_done, sync
 from coach.stats.normalize import sport_family, stat_row
 from coach.version import app_version
 
@@ -274,7 +275,8 @@ def _goal_dict(goal: Goal, prox: dict[int, Proximity] | None = None) -> dict:
     }
 
 
-def _cycle_dict(cycle: Cycle) -> dict:
+def _cycle_dict(cycle: Cycle, pending_done: int = 0) -> dict:
+    """`pending_done` : séances rattachées en attente d'analyse par Claude (0 hors cycle actif lu)."""
     return {
         "id": cycle.id,
         "status": cycle.status,
@@ -287,7 +289,13 @@ def _cycle_dict(cycle: Cycle) -> dict:
         "plan_accepted": cycle.plan_accepted,
         "needs_generation": cycle.needs_generation,
         "adjust_due": cycle.adjust_due,
+        "pending_done": pending_done,
     }
+
+
+def _pending(done_ids, syncs) -> int:
+    """Séances en attente d'analyse, à partir des lignes lues de l'état `sync`."""
+    return pending_done_count(done_ids, json.loads(syncs[0].value_json) if syncs else None)
 
 
 def _event_dict(e: Event) -> dict:
@@ -619,7 +627,7 @@ def create_app(
                 "storage": {"code": code, "detail": detail},
             }
         # une seule lecture groupée : sur une base distante, chaque envoi coûte un aller-retour réseau
-        cycles, goals, recent, past, proposals, counts, states = repo.read_batch(
+        cycles, goals, recent, past, proposals, counts, states, done_ids, syncs = repo.read_batch(
             active_cycle_stmt(),
             upcoming_goals_stmt(),
             recent_done_goals_stmt(date.today()),
@@ -627,6 +635,8 @@ def create_app(
             pending_proposal_stmt(),
             count_activities_stmt(),
             state_stmt(STATE_KEY),
+            done_session_ids_stmt(),
+            state_stmt(SYNC_KEY),
         )
         cycle = cycles[0] if cycles else None
         proposal = proposals[0] if proposals else None
@@ -641,7 +651,7 @@ def create_app(
         return {
             "llm_mode": load_settings().llm_mode,
             "pending_proposal_id": proposal.id if proposal else None,
-            "cycle": _cycle_dict(cycle) if cycle else None,
+            "cycle": _cycle_dict(cycle, _pending(done_ids, syncs)) if cycle else None,
             "goals": [_goal_dict(g, prox) for g in goals],
             "next_goal": _goal_dict(goals[0], prox) if goals else None,
             "past_goals": [_goal_dict(g, prox) for g in past],
@@ -824,11 +834,12 @@ def create_app(
         if not cycles:
             return {"cycle": None, "goals": [], "horizon": [], "open_injury": None, "weeks": []}
         cycle = cycles[0]
-        upcoming, recent, sessions, injuries = repo.read_batch(
+        upcoming, recent, sessions, injuries, syncs = repo.read_batch(
             upcoming_goals_stmt(),
             recent_done_goals_stmt(date.today()),
             sessions_stmt(cycle.id),
             open_injury_stmt(cycle.id),
+            state_stmt(SYNC_KEY),
         )
         weeks: dict[int, list[dict]] = {}
         for s in sessions:
@@ -836,7 +847,7 @@ def create_app(
         injury = injuries[0] if injuries else None
         prox = proximity([*upcoming, *recent])
         return {
-            "cycle": _cycle_dict(cycle),
+            "cycle": _cycle_dict(cycle, _pending([s.id for s in sessions if s.status == "done"], syncs)),
             "goals": [_goal_dict(g, prox) for g in upcoming if cycle.plan_start <= g.race_date <= cycle.end_date],
             "horizon": [_goal_dict(g, prox) for g in upcoming if g.race_date > cycle.end_date],
             "open_injury": _event_dict(injury) if injury else None,

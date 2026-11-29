@@ -307,6 +307,12 @@ def missing_laps_stmt() -> Select:
     )
 
 
+def done_session_ids_stmt() -> Select:
+    """Ids des séances réalisées du cycle actif."""
+    active = select(Cycle.id).where(Cycle.status == "active").order_by(Cycle.id.desc()).limit(1).scalar_subquery()
+    return select(Session.id).where(Session.cycle_id == active, Session.status == "done")
+
+
 def state_stmt(key: str) -> Select:
     return select(AppState).where(AppState.key == key)
 

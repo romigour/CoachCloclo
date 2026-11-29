@@ -2641,6 +2641,31 @@ def _sends_of(server: FakeHrana, client, url: str) -> int:
     return server.sends - before
 
 
+def test_cloud_and_local_count_pending_done(make_client, tmp_path):
+    """Séance réalisée en attente d'analyse : même compte sur base distante et en local."""
+    from sqlmodel import select
+
+    from coach.plan.models import Session
+
+    server = FakeHrana(tmp_path / "hrana.db")
+    remote = Repo(prepare_engine(remote_engine("x.turso.io", STORAGE_TOKEN, transport=server.transport)))
+    local = Repo(make_engine(tmp_path / "local.db"))
+    for r in (remote, local):
+        _seed_cloud(r)
+        save_state(r, HistoryState(status="done"))
+        with r.transaction() as db:
+            s = db.exec(select(Session).where(Session.week_index == 1)).one()
+            s.status = "done"
+            db.add(s)
+            sid = s.id
+        add_pending_done(r, sid)
+    client, local_client = make_client(db=remote), make_client(db=local)
+    for url in ("/api/status", "/api/plan"):
+        got, expected = client.get(url), local_client.get(url)
+        assert got.status_code == 200, url
+        assert got.json()["cycle"]["pending_done"] == expected.json()["cycle"]["pending_done"] == 1
+
+
 def test_plan_at_most_3_sends(cloud_pair):
     client, server, _ = cloud_pair
     assert _sends_of(server, client, "/api/plan") <= 3

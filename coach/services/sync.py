@@ -1,7 +1,7 @@
 """Synchro Garmin : import des activités, séances manquées, proposition (rattachement manuel uniquement)."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel
@@ -38,14 +38,24 @@ class SyncState(BaseModel):
     pending_done: list[int] = []
 
 
-def load_sync_state(repo: Repo) -> SyncState:
-    raw = repo.get_state(SYNC_KEY)
+def parse_sync_state(raw: dict | None) -> SyncState:
+    """État de synchro lu tel quel ; absent ou invalide → valeurs par défaut."""
     if raw is None:
         return SyncState()
     try:
         return SyncState.model_validate(raw)
     except ValueError:
         return SyncState()
+
+
+def load_sync_state(repo: Repo) -> SyncState:
+    return parse_sync_state(repo.get_state(SYNC_KEY))
+
+
+def pending_done_count(done_ids: Iterable[int], raw: dict | None) -> int:
+    """Séances en attente d'analyse parmi `done_ids` (séances réalisées du cycle actif)."""
+    done = set(done_ids)
+    return sum(1 for i in parse_sync_state(raw).pending_done if i in done)
 
 
 def save_sync_state(repo: Repo, s: SyncState) -> None:

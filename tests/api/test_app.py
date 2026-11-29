@@ -29,7 +29,7 @@ from coach.garmin.port import (
 from coach.llm.provider import FakeLLMProvider, LLMError, LLMUsageLimit
 from coach.plan.models import Activity, AthleteSnapshot, LlmUsage, Race
 from coach.services.history import HistoryState, save_state
-from coach.services.sync import load_sync_state
+from coach.services.sync import add_pending_done, load_sync_state
 from tests.llm.factories import make_plan, valid_plan_json
 from coach.plan.repo import Repo, SchemaTooNew, make_engine, prepare_engine
 from coach.storage import switch as switch_mod
@@ -492,6 +492,38 @@ def _plan_and_activity(make_client, repo):
     sessions = client.get("/api/plan").json()["weeks"][0]["sessions"]
     act = repo.add(Activity(garmin_activity_id=1, date=date(2026, 11, 3), type_key="running"))
     return client, sessions[0]["id"], sessions[1]["id"], act
+
+
+def test_plan_and_status_count_pending_done(make_client, repo):
+    client, sid, _, act = _plan_and_activity(make_client, repo)
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 0
+    client.post(f"/api/activities/{act.id}/match", json={"session_id": sid})
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 1
+    assert client.get("/api/status").json()["cycle"]["pending_done"] == 1
+    client.post(f"/api/activities/{act.id}/match", json={"session_id": None})
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 0
+    assert client.get("/api/status").json()["cycle"]["pending_done"] == 0
+
+
+def test_pending_done_ignores_ids_outside_active_cycle(make_client, repo):
+    client, sid, _, act = _plan_and_activity(make_client, repo)
+    client.post(f"/api/activities/{act.id}/match", json={"session_id": sid})
+    add_pending_done(repo, 999_999)  # séance inexistante ou d'un ancien cycle
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 1
+    assert client.get("/api/status").json()["cycle"]["pending_done"] == 1
+
+
+def test_adjust_clears_pending_done_count(make_client, repo):
+    from datetime import date
+
+    client = make_client(llm=FakeLLMProvider([valid_plan_json(14, 3), adjustment_json()]))
+    _accepted_goal(client)
+    sid = client.get("/api/plan").json()["weeks"][0]["sessions"][0]["id"]
+    act = repo.add(Activity(garmin_activity_id=1, date=date(2026, 11, 3), type_key="running"))
+    client.post(f"/api/activities/{act.id}/match", json={"session_id": sid})
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 1
+    assert client.post("/api/cycle/adjust").status_code == 200
+    assert client.get("/api/plan").json()["cycle"]["pending_done"] == 0
 
 
 def test_manual_match_marks_pending_done(make_client, repo):

@@ -15,6 +15,7 @@ from coach.services.sync import (
     SyncState,
     add_pending_done,
     load_sync_state,
+    pending_done_count,
     save_sync_state,
     sync,
 )
@@ -654,3 +655,12 @@ def test_resend_sets_changed(repo, coach_home, fake_garmin, accepted_plan, fails
     repo.update(s)
     fake_garmin.fail_on = fails
     assert _changed(repo, fake_garmin) is True
+
+
+def test_pending_done_count_keeps_only_done_ids():
+    assert pending_done_count([3, 5], {"pending_done": [3, 4, 5]}) == 2
+
+
+def test_pending_done_count_without_state():
+    assert pending_done_count([3], None) == 0
+    assert pending_done_count([3], {"pending_done": "oops"}) == 0

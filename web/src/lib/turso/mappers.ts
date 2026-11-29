@@ -36,6 +36,8 @@ export function cycleDict(r: Row): Cycle {
     needs_generation: Boolean(r.needs_generation),
     // colonne non lue : le mobile ne lance pas la mise à jour, et une base distante pas encore migrée ne l'a pas
     adjust_due: false,
+    // état de synchro non lu : le mobile ne lance pas l'analyse
+    pending_done: 0,
   };
 }
 

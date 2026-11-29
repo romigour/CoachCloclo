@@ -344,8 +344,10 @@ class Repo:
             for stmt, sql in zip(statements, sqls, strict=True):
                 if sql not in done:
                     query = text(sql.replace(":", "\\:"))  # `:` échappé : text() y verrait un paramètre
-                    entity = stmt.column_descriptions[0]["entity"]
-                    if entity is not None:
+                    desc = stmt.column_descriptions[0]
+                    entity = desc["entity"]
+                    # entité entière seulement : `select(Session.id)` a aussi une entité mais rend des valeurs
+                    if entity is not None and desc["expr"] is entity:
                         # les options (defer...) de la requête d'origine s'appliquent au résultat préchargé
                         shaped = select(entity).from_statement(query).options(*stmt._with_options)
                         done[sql] = list(db.execute(shaped).scalars())

@@ -6,6 +6,7 @@ import pytest
 
 from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
+from coach.parcours import search
 from coach.parcours.osm import PROFILES
 from coach.parcours.search import (
     SEARCH_BUDGET_S,
@@ -25,6 +26,7 @@ from tests.parcours.factories import (
     RampGrid,
     grid_node,
     grid_osm,
+    mixed_grid_osm,
     shortcut_osm,
     straight_osm,
 )
@@ -287,3 +289,59 @@ def test_a_to_b_single_corridor_gives_one_variant():
     g = build_graph(straight_osm(1000), FlatGrid(200))
     res = search_a_to_b(g, 1, 2, a_to_b_req(), time.monotonic() + 5)
     assert len(res) == 1
+
+
+# -- préférence sans voiture à l'échelle de la boucle ------------------------------
+
+
+def test_car_free_loops_prefer_trails_over_roads():
+    shares = {}
+    for car_free in (True, False):
+        g = build_graph(mixed_grid_osm(20, 200, trail_detour=1.4), FlatGrid(200))
+        req = loop_req(km=6).model_copy(update={"terrain": TerrainPrefs(car_free=car_free)})
+        res = search_loops(g, CENTER, req, time.monotonic() + 5, never, Random(1))
+        assert res
+        if car_free:
+            assert len(res) >= 3 and all(c.conforming for _, c in res)
+        shares[car_free] = sum(c.car_free_share for _, c in res) / len(res)
+    assert shares[True] >= shares[False] + 0.3
+
+
+# -- échéance et annulation pendant A* ---------------------------------------------
+
+
+def _calls_true_from(n: int):
+    calls = {"n": 0}
+
+    def cancelled() -> bool:
+        calls["n"] += 1
+        return calls["n"] >= n
+
+    return cancelled
+
+
+def test_cancellation_is_polled_inside_astar(monkeypatch):
+    monkeypatch.setattr(search, "ASTAR_POLL", 1)
+    # Appels 1 à 3 : entrée, tour de directions, dichotomie ; le 4ᵉ est dans A*.
+    with pytest.raises(JobCancelled) as exc:
+        search_loops(grid(), CENTER, loop_req(km=6), time.monotonic() + 5,
+                     _calls_true_from(4), Random(1))
+    assert exc.traceback[-1].name == "_astar"
+
+
+def test_a_to_b_cancellation_is_polled_inside_astar(monkeypatch):
+    monkeypatch.setattr(search, "ASTAR_POLL", 1)
+    with pytest.raises(JobCancelled) as exc:
+        search_a_to_b(grid(), grid_node(2, 2), grid_node(15, 12), a_to_b_req(),
+                      time.monotonic() + 5, _calls_true_from(2))
+    assert exc.traceback[-1].name == "_astar"
+
+
+def test_astar_gives_up_at_deadline(monkeypatch):
+    monkeypatch.setattr(search, "ASTAR_POLL", 1)
+    g = grid()
+    p = params()
+    costs = search._Costs(g)
+    src, dst = grid_node(0, 0), grid_node(19, 19)
+    assert search._astar(g, src, dst, p, costs, time.monotonic() - 1) is None
+    assert search._astar(g, src, dst, p, costs, time.monotonic() + 5) is not None

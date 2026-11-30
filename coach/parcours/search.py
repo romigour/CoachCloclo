@@ -74,8 +74,12 @@ A_TO_B_TRIES = 6
 A_TO_B_OVERLAP_MAX = 0.7
 
 _M_PER_DEG = math.radians(1) * 6_371_000.0
-# Marge de l'heuristique : l'équirectangulaire peut dépasser un peu la distance vraie.
-_H_MARGIN = 0.99
+# Marge de l'heuristique : l'équirectangulaire (cos de la latitude d'arrivée) peut
+# dépasser la distance vraie de quelques ‰ sur 30 km ; 3 % couvre largement cet écart
+# et garde l'heuristique admissible (A* reste optimal pour le coût).
+_H_MARGIN = 0.97
+# A* consulte l'échéance et l'annulation toutes les ASTAR_POLL extractions du tas.
+ASTAR_POLL = 2048
 
 ReliefMode = Literal["flat", "climb", "neutral"]
 Candidate = tuple[list[Step], Check]
@@ -144,8 +148,19 @@ def _h_factor(p: CostParams) -> float:
 
 
 def _astar(
-    graph: Graph, src: int, dst: int, p: CostParams, costs: _Costs
+    graph: Graph,
+    src: int,
+    dst: int,
+    p: CostParams,
+    costs: _Costs,
+    deadline: float | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> list[Step] | None:
+    """A* ; None si `dst` est injoignable ou si l'échéance passe pendant la recherche.
+
+    Lève JobCancelled si `cancelled()` devient vrai (vérifié toutes les ASTAR_POLL
+    extractions).
+    """
     if src == dst:
         return []
     nodes, edges, adj, used = graph.nodes, graph.edges, graph.adj, p.used
@@ -163,8 +178,15 @@ def _astar(
     closed: set[int] = set()
     heap = [(h(src), 0, src)]
     tie = 0
+    pops = 0
     while heap:
         _, _, n = heapq.heappop(heap)
+        pops += 1
+        if pops % ASTAR_POLL == 0:
+            if cancelled is not None and cancelled():
+                raise JobCancelled()
+            if deadline is not None and time.monotonic() > deadline:
+                return None
         if n in closed:
             continue
         if n == dst:
@@ -271,9 +293,19 @@ def rank(cands: list[Candidate], req: RouteRequest) -> list[Candidate]:
 
 
 def search_a_to_b(
-    graph: Graph, src: int, dst: int, req: RouteRequest, deadline: float
+    graph: Graph,
+    src: int,
+    dst: int,
+    req: RouteRequest,
+    deadline: float,
+    cancelled: Callable[[], bool] | None = None,
 ) -> list[Candidate]:
-    """Jusqu'à 3 variantes, chacune pénalisant les tronçons déjà proposés."""
+    """Jusqu'à 3 variantes, chacune pénalisant les tronçons déjà proposés.
+
+    Lève JobCancelled si `cancelled()` devient vrai (y compris pendant un A*).
+    """
+    if cancelled is not None and cancelled():
+        raise JobCancelled()
     costs = _Costs(graph)
     mode, k = _fixed_relief(req)
     used: dict[int, float] = {}
@@ -282,7 +314,9 @@ def search_a_to_b(
     for attempt in range(A_TO_B_TRIES):
         if len(kept) >= wanted or (attempt > 0 and time.monotonic() > deadline):
             break
-        path = _astar(graph, src, dst, _params(req, mode, k, dict(used)), costs)
+        path = _astar(
+            graph, src, dst, _params(req, mode, k, dict(used)), costs, deadline, cancelled
+        )
         if not path:
             break
         for e in {e for e, _ in path}:
@@ -408,7 +442,10 @@ class _LoopSearch:
         params = replace(p, used=used)
         stack: list[Step] = []
         for a, b in zip(seq, seq[1:]):
-            leg = _astar(self.g, a, b, params, self.costs)  # type: ignore[arg-type]
+            leg = _astar(
+                self.g, a, b, params, self.costs,  # type: ignore[arg-type]
+                self.deadline, self.cancelled,
+            )
             if leg is None:
                 return None
             for step in leg:

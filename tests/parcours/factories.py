@@ -97,3 +97,24 @@ def two_islands_osm(small_has_start: bool = True) -> OsmData:
     small_nodes = [START, 501] if small_has_start else [502, 501]
     small = [way(50, small_nodes, [(2000, 0), (2100, 0)])]
     return OsmData(big + small, [])
+
+
+def rect_osm(
+    width_m: float,
+    height_m: float,
+    side_tags: list[dict[str, str] | None] | None = None,
+    extra: list[OsmWay] | None = None,
+) -> OsmData:
+    """Rectangle 1 (0,0) → 2 (w,0) → 3 (w,h) → 4 (0,h) → 1 ; arêtes 0 à 3 dans cet ordre.
+
+    `side_tags` donne les tags de chaque côté ; `extra` ajoute des ways (arêtes 4, 5…).
+    """
+    w, h = width_m, height_m
+    tags = side_tags or [None] * 4
+    sides = [
+        way(1, [1, 2], [(0, 0), (w, 0)], tags[0]),
+        way(2, [2, 3], [(w, 0), (w, h)], tags[1]),
+        way(3, [3, 4], [(w, h), (0, h)], tags[2]),
+        way(4, [4, 1], [(0, h), (0, 0)], tags[3]),
+    ]
+    return OsmData(sides + list(extra or []), [])

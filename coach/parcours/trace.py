@@ -1,0 +1,260 @@
+"""Trace d'un chemin du graphe : points, GPX, contrôle de fiabilité, proposition.
+
+Le contrôle (spec 6.6) décide si un parcours candidat est rejeté (chemin repris,
+demi-tour, tronçon interdit) ou simplement hors tolérance (distance, D+).
+"""
+
+import math
+from collections import Counter
+from dataclasses import dataclass, field
+
+import gpxpy.gpx
+
+from coach.analysis.gpx import analyze_gpx, profile
+from coach.parcours.geo import LocalProjection
+from coach.parcours.graph import Graph, Point3
+from coach.parcours.models import RouteProposal, RouteRequest
+
+Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
+
+ATTRIBUTION = "© contributeurs OpenStreetMap"
+GPX_NAME = "Parcours CoachCloclo"
+TRUNK_MAX_M = 500.0
+REUSE_MAX_LOOP = 0.10
+DISTANCE_TOL = 0.05
+D_PLUS_TOL = 0.15
+D_PLUS_SMALL_TARGET = 200
+D_PLUS_SMALL_TOL_M = 30
+SIMPLIFY_M = 3.0
+_CAR_FREE = ("car_free", "steps")
+
+
+# -- points et GPX -------------------------------------------------------------------
+
+
+def _step_points(graph: Graph, step: Step) -> list[Point3]:
+    e = graph.edge(step[0])
+    return e.points if step[1] else e.points[::-1]
+
+
+def points_of(graph: Graph, path: list[Step]) -> list[Point3]:
+    """Points (lat, lon, alt) du chemin, sans doubler le point de chaque jonction."""
+    out: list[Point3] = []
+    for step in path:
+        pts = _step_points(graph, step)
+        out.extend(pts[1:] if out else pts)
+    return out
+
+
+def to_gpx(points: list[Point3], name: str) -> str:
+    """GPX 1.1 d'une trace unique ; altitudes au décimètre, sans horodatage."""
+    gpx = gpxpy.gpx.GPX()
+    gpx.creator = "CoachCloclo"
+    gpx.description = ATTRIBUTION  # écrit dans <metadata><desc>
+    track = gpxpy.gpx.GPXTrack(name=name)
+    segment = gpxpy.gpx.GPXTrackSegment()
+    segment.points = [
+        gpxpy.gpx.GPXTrackPoint(
+            latitude=round(lat, 7), longitude=round(lon, 7), elevation=round(alt, 1)
+        )
+        for lat, lon, alt in points
+    ]
+    track.segments.append(segment)
+    gpx.tracks.append(track)
+    return gpx.to_xml(version="1.1")
+
+
+# -- contrôle --------------------------------------------------------------------------
+
+
+@dataclass
+class Check:
+    distance_km: float
+    d_plus_m: int
+    d_minus_m: int
+    reused_share: float
+    car_free_share: float
+    forest_share: float
+    u_turns: int
+    forbidden: int
+    conforming: bool
+    rejected: bool
+    issues: list[str] = field(default_factory=list)
+
+
+def _round_half_up(x: float) -> int:
+    """Arrondi à l'entier, les demis s'éloignant de zéro (7,5 → 8, −7,5 → −8)."""
+    return int(math.copysign(math.floor(abs(x) + 0.5), x))
+
+
+def _fr(x: float, decimals: int = 1) -> str:
+    return f"{x:.{decimals}f}".replace(".", ",")
+
+
+def _fr_request(x: float) -> str:
+    """Valeur demandée : sans décimale si entière, sinon au dixième."""
+    return f"{x:.0f}" if float(x).is_integer() else _fr(x)
+
+
+def _gap(obtained: float, requested: float) -> str:
+    pct = _round_half_up((obtained - requested) / requested * 100)
+    return f"{pct:+d} %"
+
+
+def _trunk_length(graph: Graph, path: list[Step]) -> float:
+    """Longueur du tronc de départ : premiers pas réempruntés à rebours par les derniers."""
+    n = len(path)
+    length = 0.0
+    for i in range(n // 2):
+        (e1, s1), (e2, s2) = path[i], path[n - 1 - i]
+        if e1 != e2 or s1 == s2:
+            break
+        length += graph.edge(e1).length_m
+    return length
+
+
+def _end_node(graph: Graph, step: Step) -> int:
+    e = graph.edge(step[0])
+    return e.v if step[1] else e.u
+
+
+def _u_turns(graph: Graph, path: list[Step]) -> int:
+    return sum(
+        1
+        for a, b in zip(path, path[1:])
+        if a[0] == b[0] and a[1] != b[1] and graph.degree(_end_node(graph, a)) > 1
+    )
+
+
+def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
+    """Mesure le chemin et le confronte aux tolérances de la demande."""
+    summary = analyze_gpx(to_gpx(points_of(graph, path), GPX_NAME).encode())
+    d_plus = summary.d_plus_m or 0
+    d_minus = summary.d_minus_m or 0
+    loop = req.kind == "loop"
+
+    edges = [graph.edge(eid) for eid, _ in path]
+    total = sum(e.length_m for e in edges)
+    seen: Counter[int] = Counter()
+    reused_m = 0.0
+    for e in edges:
+        if seen[e.id]:
+            reused_m += e.length_m
+        seen[e.id] += 1
+    if loop:
+        reused_m -= min(_trunk_length(graph, path), TRUNK_MAX_M)
+    reused_m = max(reused_m, 0.0)
+
+    def share(m: float) -> float:
+        return m / total if total > 0 else 0.0
+
+    reused_share = share(reused_m)
+    car_free_share = share(sum(e.length_m for e in edges if e.cls in _CAR_FREE))
+    forest_share = share(sum(e.length_m * e.forest_share for e in edges))
+    u_turns = _u_turns(graph, path)
+    forbidden = sum(1 for e in edges if e.cls is None)
+
+    issues: list[str] = []
+    out_of_tolerance = False
+    if loop and req.distance_km:
+        asked = req.distance_km
+        if abs(summary.distance_km - asked) > DISTANCE_TOL * asked:
+            out_of_tolerance = True
+            issues.append(
+                f"Distance {_fr(summary.distance_km)} km pour {_fr_request(asked)} km "
+                f"demandés ({_gap(summary.distance_km, asked)})"
+            )
+    goal = req.elevation
+    if goal.mode == "target" and goal.d_plus_m is not None:
+        target = goal.d_plus_m
+        tol = D_PLUS_SMALL_TOL_M if target < D_PLUS_SMALL_TARGET else D_PLUS_TOL * target
+        if abs(d_plus - target) > tol:
+            out_of_tolerance = True
+            gap = f" ({_gap(d_plus, target)})" if target > 0 else ""
+            issues.append(f"D+ {d_plus} m pour {target} m demandés{gap}")
+
+    reuse_bad = reused_share > REUSE_MAX_LOOP if loop else reused_share > 0
+    if reuse_bad:
+        issues.append(
+            f"{_round_half_up(reused_share * 100)} % du parcours repris"
+            if loop
+            else "Tronçon emprunté deux fois"
+        )
+    if u_turns:
+        issues.append("Demi-tour sur le parcours")
+    if forbidden:
+        issues.append("Tronçon non autorisé sur le parcours")
+
+    rejected = reuse_bad or u_turns > 0 or forbidden > 0
+    return Check(
+        distance_km=summary.distance_km,
+        d_plus_m=d_plus,
+        d_minus_m=d_minus,
+        reused_share=reused_share,
+        car_free_share=car_free_share,
+        forest_share=forest_share,
+        u_turns=u_turns,
+        forbidden=forbidden,
+        conforming=not rejected and not out_of_tolerance,
+        rejected=rejected,
+        issues=issues,
+    )
+
+
+# -- proposition -----------------------------------------------------------------------
+
+
+def _simplify(
+    points: list[tuple[float, float]], tolerance_m: float = SIMPLIFY_M
+) -> list[tuple[float, float]]:
+    """Douglas–Peucker (itératif) en mètres locaux ; garde les extrémités."""
+    if len(points) < 3:
+        return list(points)
+    proj = LocalProjection(points[0])
+    xy = [proj.to_xy(lat, lon) for lat, lon in points]
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        i, j = stack.pop()
+        (ax, ay), (bx, by) = xy[i], xy[j]
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        best, best_k = -1.0, -1
+        for k in range(i + 1, j):
+            px, py = xy[k]
+            if l2 > 0:
+                t = min(max(((px - ax) * dx + (py - ay) * dy) / l2, 0.0), 1.0)
+                d = math.hypot(px - ax - t * dx, py - ay - t * dy)
+            else:
+                d = math.hypot(px - ax, py - ay)
+            if d > best:
+                best, best_k = d, k
+        if best > tolerance_m:
+            keep[best_k] = True
+            stack.append((i, best_k))
+            stack.append((best_k, j))
+    return [p for p, k in zip(points, keep) if k]
+
+
+def to_proposal(
+    graph: Graph, path: list[Step], check: Check, pid: str
+) -> tuple[RouteProposal, str]:
+    """Proposition affichable et texte GPX du chemin."""
+    points = points_of(graph, path)
+    gpx_text = to_gpx(points, GPX_NAME)
+    prof = profile(gpx_text.encode()) or []
+    proposal = RouteProposal(
+        id=pid,
+        distance_km=check.distance_km,
+        d_plus_m=check.d_plus_m,
+        d_minus_m=check.d_minus_m,
+        car_free_share=round(check.car_free_share, 3),
+        reused_share=round(check.reused_share, 3),
+        forest_share=round(check.forest_share, 3),
+        conforming=check.conforming,
+        issues=list(check.issues),
+        geometry=_simplify([(lat, lon) for lat, lon, _ in points]),
+        profile=prof,
+    )
+    return proposal, gpx_text

@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.engine import Engine
@@ -67,7 +67,10 @@ from coach.plan.repo import (
     upcoming_goals_stmt,
     week_session_activities_stmt,
 )
+from coach.parcours import geocode
+from coach.parcours.models import RouteRequest, ZoneUnavailable
 from coach.services import CoachError
+from coach.services.parcours import ParcoursRunner
 from coach.services import garmin_export as export
 from coach.services.goals import (
     ChangeResult,
@@ -346,6 +349,7 @@ def _register_errors(app: FastAPI) -> None:
     add(LLMTimeout, 502, "llm_timeout", "Claude a mis trop de temps à répondre")
     add(LLMInvalidResponse, 502, "llm_invalid", "Claude a renvoyé une réponse invalide")
     add(LLMError, 502, "llm_error")  # après les sous-classes (la plus précise l'emporte)
+    add(ZoneUnavailable, 503, "parcours_unavailable")  # avant CoachError, dont elle hérite
     add(CoachError, 422, "invalid")  # inclut GoalError et ExportError
     add(GpxError, 422, "invalid_gpx")
     add(SchemaTooNew, 409, "schema_too_new", SCHEMA_TOO_NEW_MSG)
@@ -413,6 +417,7 @@ def create_app(
     extra_hosts: set[str] | frozenset[str] = frozenset(),
     desktop: Desktop | None = None,
     source_for: Callable[[Settings], DataSource] = source_from_settings,
+    parcours_runner: ParcoursRunner | None = None,
 ) -> FastAPI:
     """`login_client` (start_login/finish_login), `clock` et `source_for` sont injectables pour les tests."""
     if lan and not load_settings().pin_hash:
@@ -425,6 +430,7 @@ def create_app(
     app.state.llm_factory = llm_factory
     app.state.repo = None  # None : base cloud indisponible (voir `storage_error`)
     app.state.history = None
+    app.state.parcours = parcours_runner or ParcoursRunner()
     app.state.storage_error = None  # (statut HTTP, code, message) tant que la base est indisponible
     app.state.storage_retry_at = 0.0
     app.state.schema_check_at = 0.0
@@ -1340,6 +1346,45 @@ def create_app(
         finally:
             left.dispose()
         return storage_view()
+
+    # --- générateur de parcours ------------------------------------------------------------
+
+    @api.post("/parcours/jobs", status_code=202)
+    def parcours_start(body: RouteRequest):
+        return {"id": app.state.parcours.start(body)}
+
+    @api.get("/parcours/jobs/{job_id}")
+    def parcours_state(job_id: str):
+        job = app.state.parcours.state(job_id)
+        if job is None:
+            return _error(404, "not_found", "Génération introuvable")
+        return {
+            "id": job.id,
+            "status": job.status,
+            "stage": job.stage,
+            "error": job.error,
+            "result": job.result.model_dump(mode="json") if job.result else None,
+        }
+
+    @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
+    def parcours_gpx(job_id: str, proposal_id: str):
+        gpx = app.state.parcours.gpx(job_id, proposal_id)
+        if gpx is None:
+            return _error(404, "not_found", "Parcours introuvable")
+        return Response(
+            gpx,
+            media_type="application/gpx+xml",
+            headers={"Content-Disposition": f'attachment; filename="parcours-{proposal_id}.gpx"'},
+        )
+
+    @api.delete("/parcours/cache")
+    def parcours_clear_cache():
+        app.state.parcours.clear_cache()
+        return {"status": "cleared"}
+
+    @api.get("/parcours/geocode")
+    def parcours_geocode(q: Annotated[str, Query(min_length=2, max_length=200)]):
+        return geocode.search_places(q)  # route synchrone : exécutée hors de la boucle d'événements
 
     app.include_router(api)
     if desktop is not None:

@@ -258,6 +258,46 @@ class ZoneStore:
 
     # --- Chargement ---
 
+    def elevation_tiles(
+        self,
+        bbox: Bbox,
+        progress: Callable[[str], None] | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> dict[tuple[int, int], np.ndarray]:
+        """Tuiles d'altitude décodées de l'emprise + 1 tuile de marge, téléchargées si absentes."""
+
+        def avant_telechargement(message: str) -> None:
+            if cancelled():
+                raise JobCancelled()
+            if progress is not None:
+                progress(message)
+
+        # Marge d'une tuile : le flou rend les bords inutilisables.
+        inner = tiles_for_bbox(*bbox, z=ZOOM)
+        xs = [x for x, _ in inner]
+        ys = [y for _, y in inner]
+        tuiles = [
+            (x, y)
+            for y in range(min(ys) - 1, max(ys) + 2)
+            for x in range(min(xs) - 1, max(xs) + 2)
+        ]
+        grilles: dict[tuple[int, int], np.ndarray] = {}
+        a_telecharger = []
+        for t in tuiles:
+            en_cache, data = self._read_tile(*t)
+            if not en_cache:
+                a_telecharger.append(t)
+            elif data is not None:
+                grilles[t] = data
+        for k, t in enumerate(a_telecharger, 1):
+            avant_telechargement(f"Téléchargement de l'altitude ({k}/{len(a_telecharger)})")
+            data = self._fetch_tile(*t)
+            if data is not None:
+                grilles[t] = data
+        if not grilles:
+            raise ZoneUnavailable(SANS_ALTITUDE)
+        return grilles
+
     def load(
         self,
         bbox: Bbox,
@@ -291,30 +331,7 @@ class ZoneStore:
                 # Périmé mais utilisable : mieux vaut d'anciennes données que rien.
         osm = _fusionner([parse_overpass(payloads[c]) for c in cases])
 
-        # Altitude : emprise + 1 tuile de marge (le flou rend les bords inutilisables).
-        inner = tiles_for_bbox(*bbox, z=ZOOM)
-        xs = [x for x, _ in inner]
-        ys = [y for _, y in inner]
-        tuiles = [
-            (x, y)
-            for y in range(min(ys) - 1, max(ys) + 2)
-            for x in range(min(xs) - 1, max(xs) + 2)
-        ]
-        grilles: dict[tuple[int, int], np.ndarray] = {}
-        a_telecharger = []
-        for t in tuiles:
-            en_cache, data = self._read_tile(*t)
-            if not en_cache:
-                a_telecharger.append(t)
-            elif data is not None:
-                grilles[t] = data
-        for k, t in enumerate(a_telecharger, 1):
-            avant_telechargement(f"Téléchargement de l'altitude ({k}/{len(a_telecharger)})")
-            data = self._fetch_tile(*t)
-            if data is not None:
-                grilles[t] = data
-        if not grilles:
-            raise ZoneUnavailable(SANS_ALTITUDE)
+        grilles = self.elevation_tiles(bbox, progress, cancelled)
         return osm, ElevationGrid.from_tiles(grilles, z=ZOOM)
 
     def clear(self) -> None:

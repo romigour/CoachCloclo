@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
+from pathlib import Path
 
 import typer
 import uvicorn
@@ -20,6 +22,8 @@ from coach.doctor import DEFAULT_PORT, fix, run_checks
 from coach.garmin.client import GarminClient
 from coach.garmin.port import GarminAuthRequired, GarminRateLimited, GarminUnavailable
 from coach.llm.provider import provider_from_settings
+from coach.parcours.calibration import SIGMAS, calibrate
+from coach.parcours.zone import default_store
 
 app = typer.Typer(help="CoachCloclo : plans running/trail à partir de tes données Garmin.",
                   no_args_is_help=True, add_completion=False)
@@ -113,6 +117,29 @@ def login_garmin_flow() -> None:
 def login_garmin():
     """Connecte CoachCloclo à ton compte Garmin."""
     login_garmin_flow()
+
+
+@app.command("parcours-calage")
+def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX exportées de Garmin Connect")):
+    """Compare le D+ calculé (par flou σ) au D+ de la montre pour régler le générateur de parcours."""
+    rows, scores = calibrate(
+        list(fichiers), default_store(), SIGMAS, warn=lambda m: typer.echo(f"Attention : {m}")
+    )
+    if not rows:
+        typer.echo("Aucun fichier exploitable.")
+        raise typer.Exit(1)
+    head = f"{'Fichier':<32}{'D+ montre':>10}" + "".join(f"{'σ=' + str(s):>10}" for s in SIGMAS)
+    typer.echo(head)
+    for r in rows:
+        typer.echo(
+            f"{r.file[:31]:<32}{r.reference_m:>10}" + "".join(f"{r.computed_m[s]:>10}" for s in SIGMAS)
+        )
+    typer.echo("")
+    for s in SIGMAS:
+        typer.echo(f"Écart moyen σ={s} : {scores[s] * 100:.1f} %")
+    best = min((s for s in SIGMAS if not math.isnan(scores[s])), key=lambda s: scores[s])
+    typer.echo(f"σ conseillé : {best}")
+    typer.echo("Objectif : écart moyen ≤ 10 %")
 
 
 REPO = "romigour/CoachCloclo"

@@ -64,13 +64,20 @@ def _up_down(points: list[Point3]) -> tuple[float, float]:
 
 @dataclass
 class Graph:
+    """Graphe des tronçons.
+
+    Invariant : `edges[i].id == i` pour toute arête, y compris après `snap` (scission
+    en place) et dans un sous-graphe (`component_with`), qui partage la liste
+    complète des arêtes ; seules celles atteignables par `adj` en font partie.
+    """
+
     nodes: dict[int, tuple[float, float]] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
     adj: dict[int, list[tuple[int, bool]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self._by_id: dict[int, Edge] = {}
         self._incident: dict[int, set[int]] = {}
+        self._members: set[int] = set()  # ids des arêtes de ce graphe
         self._next_node = -1
         self._index: dict[tuple[int, int], set[int]] | None = None
         edges, self.edges, self.adj = self.edges, [], {}
@@ -83,10 +90,17 @@ class Graph:
     # -- construction --------------------------------------------------------
 
     def add_edge(self, e: Edge) -> None:
+        """Ajoute une arête ; son id doit être sa position (`len(edges)`)."""
+        if e.id != len(self.edges):
+            raise ValueError(f"id d'arête {e.id} ≠ position {len(self.edges)}")
         self.edges.append(e)
-        self._by_id[e.id] = e
-        for n in (e.u, e.v):
-            self.nodes.setdefault(n, (e.points[0][:2] if n == e.u else e.points[-1][:2]))
+        self._attach(e)
+
+    def _attach(self, e: Edge) -> None:
+        """Rattache une arête déjà présente dans `edges` aux nœuds de ce graphe."""
+        self._members.add(e.id)
+        for n, p in ((e.u, e.points[0]), (e.v, e.points[-1])):
+            self.nodes.setdefault(n, (p[0], p[1]))
             self.adj.setdefault(n, [])
             self._incident.setdefault(n, set()).add(e.id)
         self.adj[e.u].append((e.id, True))
@@ -95,16 +109,20 @@ class Graph:
         if self._index is not None:
             self._index_edge(e)
 
-    def _remove_edge(self, eid: int) -> Edge:
-        e = self._by_id.pop(eid)
-        self.edges.remove(e)
+    def _detach(self, eid: int) -> Edge:
+        """Retire l'arête de `adj` et de l'incidence ; elle reste dans `edges`."""
+        e = self.edges[eid]
+        self._members.discard(eid)
         for n in (e.u, e.v):
             self.adj[n] = [a for a in self.adj[n] if a[0] != eid]
             self._incident[n].discard(eid)
         return e
 
-    def _new_edge_id(self) -> int:
-        return max(self._by_id, default=-1) + 1
+    def _replace_edge(self, e: Edge) -> None:
+        """Remplace en place l'arête de même id."""
+        self._detach(e.id)
+        self.edges[e.id] = e
+        self._attach(e)
 
     def _new_node_id(self) -> int:
         while self._next_node in self.nodes:
@@ -116,18 +134,21 @@ class Graph:
     # -- requêtes ------------------------------------------------------------
 
     def edge(self, edge_id: int) -> Edge:
-        return self._by_id[edge_id]
+        return self.edges[edge_id]
 
     def degree(self, node: int) -> int:
-        """Nombre d'arêtes distinctes incidentes, sens interdits compris."""
-        return len(self._incident.get(node, ()))
+        """Arêtes incidentes, sens interdits compris ; une boucle (u == v) compte 2."""
+        return sum(
+            2 if self.edges[eid].u == self.edges[eid].v else 1
+            for eid in self._incident.get(node, ())
+        )
 
     def edge_up(self, edge_id: int, forward: bool) -> float:
-        e = self._by_id[edge_id]
+        e = self.edges[edge_id]
         return e.up_m if forward else e.down_m
 
     def edge_down(self, edge_id: int, forward: bool) -> float:
-        e = self._by_id[edge_id]
+        e = self.edges[edge_id]
         return e.down_m if forward else e.up_m
 
     # -- index spatial (pour snap) ------------------------------------------
@@ -142,10 +163,11 @@ class Graph:
             self._index.setdefault(self._cell(lat, lon), set()).add(e.id)
 
     def _candidates(self, lat: float, lon: float, radius_m: float) -> set[int]:
+        """Arêtes de ce graphe susceptibles d'être à moins de `radius_m` du point."""
         if self._index is None:
             self._index = {}
-            for e in self.edges:
-                self._index_edge(e)
+            for eid in self._members:
+                self._index_edge(self.edges[eid])
         dlat = radius_m / _M_PAR_DEG_LAT
         dlon = radius_m / (_M_PAR_DEG_LAT * max(math.cos(math.radians(lat)), 1e-6))
         i0, j0 = self._cell(lat - dlat, lon - dlon)
@@ -154,7 +176,9 @@ class Graph:
         for i in range(i0, i1 + 1):
             for j in range(j0, j1 + 1):
                 out |= self._index.get((i, j), set())
-        return {eid for eid in out if eid in self._by_id}
+        # L'index peut garder des ids d'arêtes scindées depuis : leur nouvelle
+        # géométrie est un sous-ensemble de l'ancienne, le filtre reste correct.
+        return out & self._members
 
 
 # -- construction du graphe ---------------------------------------------------
@@ -209,13 +233,18 @@ def build_graph(
     n'est pas couvert est écartée (`sample` n'est jamais appelé hors couverture).
     Le tag `oneway` est ignoré (piéton) ; seul `oneway:foot` restreint le sens.
     """
-    usage = Counter(n for w in osm.ways for n in w.nodes)
+    kept = [
+        (w, cls)
+        for w in osm.ways
+        if (cls := classify(w.tags)) is not None
+        and len(w.nodes) >= 2
+        and len(w.nodes) == len(w.coords)
+    ]
+    # Seules les voies retenues comptent : un nœud partagé avec une voie exclue
+    # n'est pas une intersection.
+    usage = Counter(n for w, _ in kept for n in w.nodes)
     graph = Graph()
-    next_id = 0
-    for w in osm.ways:
-        cls = classify(w.tags)
-        if cls is None or len(w.nodes) < 2 or len(w.nodes) != len(w.coords):
-            continue
+    for w, cls in kept:
         covered = [elevation.covers(lat, lon) for lat, lon in w.coords]
         last = len(w.nodes) - 1
         cuts = [
@@ -248,7 +277,7 @@ def build_graph(
             up, down = _up_down(points)
             graph.add_edge(
                 Edge(
-                    id=next_id,
+                    id=len(graph.edges),
                     u=nodes[0],
                     v=nodes[1],
                     length_m=length,
@@ -262,12 +291,17 @@ def build_graph(
                     oneway=sens != 0,
                 )
             )
-            next_id += 1
     return graph
 
 
 def component_with(graph: Graph, node: int) -> Graph:
-    """Sous-graphe connexe (sens ignorés) contenant `node` ; ids d'arêtes conservés."""
+    """Sous-graphe connexe (sens ignorés) contenant `node`.
+
+    Il partage les objets `Edge` du graphe dans une copie de la liste complète
+    (invariant `edges[i].id == i`) ; les arêtes hors composante y restent mais ne sont
+    atteignables ni par `adj` ni par `snap`. Une accroche sur le sous-graphe ne
+    modifie pas le graphe d'origine.
+    """
     if node not in graph.nodes:
         raise KeyError(node)
     seen = {node}
@@ -282,10 +316,10 @@ def component_with(graph: Graph, node: int) -> Graph:
                 if m not in seen:
                     seen.add(m)
                     queue.append(m)
-    sub = Graph(
-        nodes={n: graph.nodes[n] for n in seen},
-        edges=[e for e in graph.edges if e.id in edge_ids],
-    )
+    sub = Graph(nodes={n: graph.nodes[n] for n in seen})
+    sub.edges = list(graph.edges)
+    for eid in sorted(edge_ids):
+        sub._attach(sub.edges[eid])
     sub._next_node = graph._next_node
     return sub
 
@@ -349,7 +383,7 @@ def snap(graph: Graph, point: tuple[float, float]) -> int:
     graph.nodes[new] = first[-1][:2]
     total = _length(p[:2] for p in pts)
     share = _length(p[:2] for p in first) / total if total > 0 else 0.5
-    graph._remove_edge(eid)
+    # Première moitié en place (même id), seconde ajoutée en fin de liste.
     for i, (part, u, v, length) in enumerate(
         (
             (first, e.u, new, e.length_m * share),
@@ -357,20 +391,22 @@ def snap(graph: Graph, point: tuple[float, float]) -> int:
         )
     ):
         up, down = _up_down(part)
-        graph.add_edge(
-            Edge(
-                id=eid if i == 0 else graph._new_edge_id(),
-                u=u,
-                v=v,
-                length_m=length,
-                up_m=up,
-                down_m=down,
-                cls=e.cls,
-                forest_share=e.forest_share,
-                name=e.name,
-                way_id=e.way_id,
-                points=list(part),
-                oneway=e.oneway,
-            )
+        half = Edge(
+            id=eid if i == 0 else len(graph.edges),
+            u=u,
+            v=v,
+            length_m=length,
+            up_m=up,
+            down_m=down,
+            cls=e.cls,
+            forest_share=e.forest_share,
+            name=e.name,
+            way_id=e.way_id,
+            points=list(part),
+            oneway=e.oneway,
         )
+        if i == 0:
+            graph._replace_edge(half)
+        else:
+            graph.add_edge(half)
     return new

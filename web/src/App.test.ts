@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App.svelte";
+
+vi.mock("./components/parcours/RouteMap.svelte", () => import("./test/RouteMapStub.svelte"));
 import { load } from "./lib/cache";
 
 const calls: { url: string; method: string }[] = [];
@@ -1047,4 +1049,14 @@ test("sous-page de statistiques : lien direct gardé, changement d'onglet sans r
   location.hash = "#/stats/inconnu";
   window.dispatchEvent(new HashChangeEvent("hashchange"));
   await waitFor(() => expect(screen.getByRole("link", { name: "Aperçu" })).toHaveAttribute("aria-current", "page"));
+});
+
+test("la page Parcours s'ouvre depuis son adresse, même sans objectif", async () => {
+  syncInstant = true;
+  statusBody = { ...statusBody, ...noGoal };
+  location.hash = "#/parcours";
+  render(App);
+  expect(await screen.findByText("Parcours", { selector: "h1" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Parcours" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("application", { name: "Carte du parcours" })).toBeInTheDocument();
 });

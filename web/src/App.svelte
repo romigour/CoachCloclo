@@ -17,11 +17,12 @@
   import Race from "./routes/Race.svelte";
   import Stats from "./routes/Stats.svelte";
 
-  type Route = "week" | "program" | "race" | "stats" | "goal" | "setup" | "proposal" | "welcome" | "connection";
+  type Route =
+    | "week" | "program" | "race" | "stats" | "goal" | "setup" | "proposal" | "welcome" | "connection" | "parcours";
   // En lecture seule (PWA mobile) : seules les pages de consultation et la connexion existent.
   const ROUTES: readonly Route[] = READONLY
     ? ["week", "program", "race", "stats", "connection"]
-    : ["week", "program", "race", "stats", "goal", "setup", "proposal", "welcome"];
+    : ["week", "program", "race", "stats", "goal", "setup", "proposal", "welcome", "parcours"];
   // anciennes adresses (Aujourd'hui, Programme) : fusionnées dans « Ma semaine »
   const ALIASES: Record<string, Route> = { today: "week", plan: "week" };
 
@@ -394,7 +395,8 @@
     {#if ready && !(error && (error as { code?: string }).code === "pin_required")}
       <!-- Autre base : la page affichée repart de zéro (les Réglages gardent leur message). -->
       {#key route === "setup" ? 0 : base}
-        {#if storageError && route !== "setup" && route !== "welcome" && route !== "connection"}
+        <!-- La page Parcours n'utilise pas la base : elle reste ouverte même si celle-ci est indisponible. -->
+        {#if storageError && route !== "setup" && route !== "welcome" && route !== "connection" && route !== "parcours"}
           <section class="card stack" role="alert">
             <h2>Données indisponibles</h2>
             <p>{storageError.detail}</p>
@@ -414,6 +416,16 @@
           {:catch}
             <section class="card stack" role="alert">
               <p>Impossible de charger l'écran de connexion.</p>
+              <div class="row"><button type="button" class="primary" onclick={() => location.reload()}>Réessayer</button></div>
+            </section>
+          {/await}
+        {:else if !READONLY && route === "parcours"}
+          <!-- Import dynamique gardé par READONLY : la page et Leaflet restent hors du build mobile. -->
+          {#await import("./routes/Parcours.svelte") then { default: Parcours }}
+            <Parcours />
+          {:catch}
+            <section class="card stack" role="alert">
+              <p>Impossible de charger la page Parcours.</p>
               <div class="row"><button type="button" class="primary" onclick={() => location.reload()}>Réessayer</button></div>
             </section>
           {/await}

@@ -17,6 +17,8 @@
     next: "M9 6l6 6-6 6",
     // deux roues, cadre et guidon
     bike: "M6 14a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7M18 14a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7M6 17.5l4-8h6l2 8M10 9.5l3 8M9 7h3",
+    // carte pliée en trois volets
+    map: "M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
     upload: "M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3",
   } as const;
 

@@ -1,0 +1,322 @@
+"""Zone : emprise d'une requête, carreaux de 0,1°, cache disque et téléchargement.
+
+Les données OSM (Overpass) sont mises en cache par carreau fixe de 0,1° × 0,1°
+(`osm/<i>_<j>.json.gz`, périmé après 90 jours) ; les tuiles d'altitude Terrarium
+(`elevation/13/<x>/<y>.png`) ne sont jamais périmées. Une tuile absente côté serveur
+(404 : mer, pas de données) est mémorisée par un fichier vide `<y>.none`.
+"""
+
+import gzip
+import json
+import math
+import os
+import shutil
+import tempfile
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+import numpy as np
+
+from coach.config import data_dir
+from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tiles_for_bbox
+from coach.parcours.geo import R_TERRE_M
+from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.osm import SATURE, OsmData, OsmWay, overpass_query, parse_overpass
+from coach.version import app_version
+
+TILE_DEG = 0.1
+OSM_MAX_AGE = timedelta(days=90)
+
+LOOP_SIDE_MIN_KM = 6.0
+LOOP_SIDE_MAX_KM = 30.0
+A_TO_B_MARGIN_KM = 2.0
+
+OVERPASS_PRIMARY = "https://overpass-api.de/api/interpreter"
+OVERPASS_FALLBACK = "https://overpass.kumi.systems/api/interpreter"
+TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+OVERPASS_TIMEOUT_S = 120.0
+TILE_TIMEOUT_S = 30.0
+
+HORS_LIGNE = "Pas de connexion Internet : impossible de télécharger la zone"
+SANS_ALTITUDE = "Aucune donnée d'altitude pour cette zone"
+
+Bbox = tuple[float, float, float, float]  # (sud, ouest, nord, est)
+
+_KM_PAR_DEGRE = math.radians(1) * R_TERRE_M / 1000
+
+
+class JobCancelled(Exception):
+    """Le chargement a été annulé par l'appelant (exception interne, non CoachError)."""
+
+
+def _dlat(km: float) -> float:
+    return km / _KM_PAR_DEGRE
+
+
+def _dlon(km: float, lat: float) -> float:
+    return km / (_KM_PAR_DEGRE * math.cos(math.radians(lat)))
+
+
+def request_bbox(req: RouteRequest) -> Bbox:
+    """Emprise (sud, ouest, nord, est) à charger pour la requête."""
+    if req.kind == "loop":
+        side = min(max(req.distance_km / 2, LOOP_SIDE_MIN_KM), LOOP_SIDE_MAX_KM)
+        lat, lon = req.start.lat, req.start.lon
+        dlat, dlon = _dlat(side / 2), _dlon(side / 2, lat)
+        return lat - dlat, lon - dlon, lat + dlat, lon + dlon
+    a, b = req.start, req.end
+    south, north = min(a.lat, b.lat), max(a.lat, b.lat)
+    west, east = min(a.lon, b.lon), max(a.lon, b.lon)
+    dlat = _dlat(A_TO_B_MARGIN_KM)
+    # Marge en longitude calculée à la latitude la plus éloignée de l'équateur (la plus large).
+    dlon = _dlon(A_TO_B_MARGIN_KM, max(abs(south), abs(north)) + dlat)
+    return south - dlat, west - dlon, north + dlat, east + dlon
+
+
+def _indice(v: float) -> int:
+    # Arrondi préalable : 45.3 / 0.1 vaut 452.99999999999994 en flottant.
+    return math.floor(round(v / TILE_DEG, 9))
+
+
+def carreaux(bbox: Bbox) -> list[tuple[int, int]]:
+    """Carreaux (floor(lat/0,1), floor(lon/0,1)) couvrant l'emprise."""
+    south, west, north, east = bbox
+    return [
+        (i, j)
+        for i in range(_indice(south), _indice(north) + 1)
+        for j in range(_indice(west), _indice(east) + 1)
+    ]
+
+
+class Downloader(Protocol):
+    def overpass(self, query: str) -> dict: ...
+
+    def elevation_tile(self, z: int, x: int, y: int) -> bytes | None:
+        """Octets PNG de la tuile, ou None si le serveur n'a pas de données (404)."""
+        ...
+
+
+class HttpDownloader:
+    """Téléchargements HTTP : Overpass (principal puis repli) et tuiles Terrarium."""
+
+    def __init__(
+        self,
+        transport: httpx.BaseTransport | None = None,
+        overpass_urls: tuple[str, ...] = (OVERPASS_PRIMARY, OVERPASS_FALLBACK),
+    ):
+        self._client = httpx.Client(
+            transport=transport,
+            headers={"User-Agent": f"CoachCloclo/{app_version()}"},
+            follow_redirects=True,
+        )
+        self._overpass_urls = overpass_urls
+
+    def overpass(self, query: str) -> dict:
+        """Une tentative par serveur ; repli sur 429, 5xx, délai ou réponse illisible."""
+        hors_ligne = True
+        for url in self._overpass_urls:
+            try:
+                r = self._client.post(url, data={"data": query}, timeout=OVERPASS_TIMEOUT_S)
+            except httpx.TimeoutException:
+                hors_ligne = False
+                continue
+            except httpx.TransportError:
+                continue
+            hors_ligne = False
+            if r.status_code != 200:
+                continue
+            try:
+                payload = r.json()
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                return payload
+        raise ZoneUnavailable(HORS_LIGNE if hors_ligne else SATURE)
+
+    def elevation_tile(self, z: int, x: int, y: int) -> bytes | None:
+        url = TERRARIUM_URL.format(z=z, x=x, y=y)
+        try:
+            r = self._client.get(url, timeout=TILE_TIMEOUT_S)
+        except httpx.TimeoutException as e:
+            raise ZoneUnavailable(SATURE) from e
+        except httpx.TransportError as e:
+            raise ZoneUnavailable(HORS_LIGNE) from e
+        if r.status_code == 404:
+            return None
+        if r.status_code != 200:
+            raise ZoneUnavailable(SATURE)
+        return r.content
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Écrit dans un fichier temporaire du même dossier puis renomme."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ZoneStore:
+    """Cache disque des carreaux OSM et des tuiles d'altitude."""
+
+    def __init__(
+        self,
+        root: Path,
+        downloader: Downloader,
+        now: Callable[[], datetime] = _utc_now,
+    ):
+        self.root = Path(root)
+        self.downloader = downloader
+        self._now = now
+
+    # --- OSM ---
+
+    def _osm_path(self, i: int, j: int) -> Path:
+        return self.root / "osm" / f"{i}_{j}.json.gz"
+
+    def _read_osm(self, path: Path) -> dict | None:
+        """Charge un carreau en cache encore frais, None s'il manque, est périmé ou illisible."""
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                doc = json.load(f)
+            fetched_at = datetime.fromisoformat(doc["fetched_at"])
+            payload = doc["payload"]
+        except (OSError, ValueError, KeyError, TypeError, EOFError):
+            return None
+        if self._now() - fetched_at > OSM_MAX_AGE:
+            return None
+        return payload
+
+    def _fetch_osm(self, i: int, j: int) -> dict:
+        south, west = i * TILE_DEG, j * TILE_DEG
+        payload = self.downloader.overpass(
+            overpass_query(south, west, south + TILE_DEG, west + TILE_DEG)
+        )
+        parse_overpass(payload)  # lève ZoneUnavailable sur réponse tronquée : jamais en cache
+        doc = {"fetched_at": self._now().isoformat(), "payload": payload}
+        _write_atomic(
+            self._osm_path(i, j),
+            gzip.compress(json.dumps(doc, separators=(",", ":")).encode("utf-8")),
+        )
+        return payload
+
+    # --- Altitude ---
+
+    def _tile_path(self, x: int, y: int) -> Path:
+        return self.root / "elevation" / str(ZOOM) / str(x) / f"{y}.png"
+
+    def _read_tile(self, x: int, y: int) -> tuple[bool, np.ndarray | None]:
+        """(en cache, altitudes) ; (True, None) pour une tuile connue sans données."""
+        path = self._tile_path(x, y)
+        if path.with_suffix(".none").exists():
+            return True, None
+        try:
+            return True, decode_terrarium(path.read_bytes())
+        except Exception:  # absent ou illisible : à télécharger
+            return False, None
+
+    def _fetch_tile(self, x: int, y: int) -> np.ndarray | None:
+        png = self.downloader.elevation_tile(ZOOM, x, y)
+        path = self._tile_path(x, y)
+        if png is None:
+            _write_atomic(path.with_suffix(".none"), b"")
+            return None
+        try:
+            tile = decode_terrarium(png)
+        except Exception as e:
+            raise ZoneUnavailable(SATURE) from e
+        _write_atomic(path, png)
+        return tile
+
+    # --- Chargement ---
+
+    def load(
+        self,
+        bbox: Bbox,
+        progress: Callable[[str], None] | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> tuple[OsmData, ElevationGrid]:
+        """Chemins et altitude de l'emprise, en ne téléchargeant que ce qui manque."""
+
+        def avant_telechargement(message: str) -> None:
+            if cancelled():
+                raise JobCancelled()
+            if progress is not None:
+                progress(message)
+
+        # OSM : un appel Overpass par carreau manquant ou périmé, séquentiellement.
+        cases = carreaux(bbox)
+        payloads = {c: self._read_osm(self._osm_path(*c)) for c in cases}
+        manquants = [c for c in cases if payloads[c] is None]
+        for k, c in enumerate(manquants, 1):
+            avant_telechargement(f"Téléchargement des chemins ({k}/{len(manquants)})")
+            payloads[c] = self._fetch_osm(*c)
+        osm = _fusionner([parse_overpass(payloads[c]) for c in cases])
+
+        # Altitude : emprise + 1 tuile de marge (le flou rend les bords inutilisables).
+        inner = tiles_for_bbox(*bbox, z=ZOOM)
+        xs = [x for x, _ in inner]
+        ys = [y for _, y in inner]
+        tuiles = [
+            (x, y)
+            for y in range(min(ys) - 1, max(ys) + 2)
+            for x in range(min(xs) - 1, max(xs) + 2)
+        ]
+        grilles: dict[tuple[int, int], np.ndarray] = {}
+        a_telecharger = []
+        for t in tuiles:
+            en_cache, data = self._read_tile(*t)
+            if not en_cache:
+                a_telecharger.append(t)
+            elif data is not None:
+                grilles[t] = data
+        for k, t in enumerate(a_telecharger, 1):
+            avant_telechargement(f"Téléchargement de l'altitude ({k}/{len(a_telecharger)})")
+            data = self._fetch_tile(*t)
+            if data is not None:
+                grilles[t] = data
+        if not grilles:
+            raise ZoneUnavailable(SANS_ALTITUDE)
+        return osm, ElevationGrid.from_tiles(grilles, z=ZOOM)
+
+    def clear(self) -> None:
+        """Vide le cache (le dossier racine est conservé)."""
+        if not self.root.exists():
+            return
+        for p in self.root.iterdir():
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+
+
+def _fusionner(parts: list[OsmData]) -> OsmData:
+    """Fusionne les carreaux : voies dédoublonnées par id, forêts par anneau."""
+    ways: dict[int, OsmWay] = {}
+    forests: list[list[tuple[float, float]]] = []
+    vus: set[tuple[tuple[float, float], ...]] = set()
+    for part in parts:
+        for w in part.ways:
+            ways.setdefault(w.id, w)
+        for ring in part.forests:
+            key = tuple(ring)
+            if key not in vus:
+                vus.add(key)
+                forests.append(ring)
+    return OsmData(list(ways.values()), forests)
+
+
+def default_store() -> ZoneStore:
+    return ZoneStore(data_dir() / "parcours", HttpDownloader())

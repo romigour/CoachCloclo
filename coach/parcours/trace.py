@@ -27,6 +27,8 @@ D_PLUS_SMALL_TARGET = 200
 D_PLUS_SMALL_TOL_M = 30
 SIMPLIFY_M = 3.0
 _CAR_FREE = ("car_free", "steps")
+# Marge relative des comparaisons aux bornes : une valeur pile à la tolérance passe.
+_EPS = 1e-9
 
 
 # -- points et GPX -------------------------------------------------------------------
@@ -118,6 +120,29 @@ def _end_node(graph: Graph, step: Step) -> int:
     return e.v if step[1] else e.u
 
 
+def _start_node(graph: Graph, step: Step) -> int:
+    e = graph.edge(step[0])
+    return e.u if step[1] else e.v
+
+
+def _breaks(graph: Graph, path: list[Step], loop: bool) -> int:
+    """Ruptures de continuité : pas qui ne repart pas du nœud d'arrivée du précédent,
+    et, pour une boucle, arrivée ailleurs qu'au nœud de départ."""
+    n = sum(
+        1
+        for a, b in zip(path, path[1:])
+        if _end_node(graph, a) != _start_node(graph, b)
+    )
+    if loop and path and _end_node(graph, path[-1]) != _start_node(graph, path[0]):
+        n += 1
+    return n
+
+
+def _beyond(gap: float, tol: float) -> bool:
+    """Écart hors tolérance, une valeur pile à la borne restant admise."""
+    return abs(gap) > tol * (1 + _EPS)
+
+
 def _u_turns(graph: Graph, path: list[Step]) -> int:
     return sum(
         1
@@ -152,13 +177,15 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     car_free_share = share(sum(e.length_m for e in edges if e.cls in _CAR_FREE))
     forest_share = share(sum(e.length_m * e.forest_share for e in edges))
     u_turns = _u_turns(graph, path)
-    forbidden = sum(1 for e in edges if e.cls is None)
+    breaks = _breaks(graph, path, loop)
+    # Un saut en ligne droite ne doit jamais passer pour un parcours : rejet.
+    forbidden = sum(1 for e in edges if e.cls is None) + breaks
 
     issues: list[str] = []
     out_of_tolerance = False
     if loop and req.distance_km:
         asked = req.distance_km
-        if abs(summary.distance_km - asked) > DISTANCE_TOL * asked:
+        if _beyond(summary.distance_km - asked, DISTANCE_TOL * asked):
             out_of_tolerance = True
             issues.append(
                 f"Distance {_fr(summary.distance_km)} km pour {_fr_request(asked)} km "
@@ -168,7 +195,7 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     if goal.mode == "target" and goal.d_plus_m is not None:
         target = goal.d_plus_m
         tol = D_PLUS_SMALL_TOL_M if target < D_PLUS_SMALL_TARGET else D_PLUS_TOL * target
-        if abs(d_plus - target) > tol:
+        if _beyond(d_plus - target, tol):
             out_of_tolerance = True
             gap = f" ({_gap(d_plus, target)})" if target > 0 else ""
             issues.append(f"D+ {d_plus} m pour {target} m demandés{gap}")
@@ -182,8 +209,10 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
         )
     if u_turns:
         issues.append("Demi-tour sur le parcours")
-    if forbidden:
+    if forbidden > breaks:
         issues.append("Tronçon non autorisé sur le parcours")
+    if breaks:
+        issues.append("Parcours discontinu")
 
     rejected = reuse_bad or u_turns > 0 or forbidden > 0
     return Check(

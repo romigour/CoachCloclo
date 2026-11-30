@@ -4,6 +4,7 @@ import pytest
 
 from coach.analysis.gpx import analyze_gpx
 from coach.parcours.graph import build_graph
+from coach.parcours.osm import OsmData
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
 from coach.parcours.trace import Check, check, points_of, to_gpx, to_proposal
 from tests.parcours.factories import FlatGrid, RampGrid, pt, rect_osm, way, xy
@@ -119,13 +120,13 @@ def test_reuse_beyond_trunk_counts_fully():
 
 
 def test_reuse_share_issue_string():
-    # Carré + côté sud refait (1 km) : 1 / 5 km = 20 %, sans tronc (le début n'est pas
-    # repris à rebours) ni demi-tour.
+    # Carré parcouru deux fois : 4 / 8 km repris, sans tronc (le dernier pas n'est pas
+    # le premier à rebours) ni demi-tour.
     g = square()
-    c = check(g, [*SQUARE, (0, True)], loop_req(km=5))
-    assert c.reused_share == pytest.approx(0.2, rel=1e-3)
-    assert c.u_turns == 0
-    assert c.rejected and c.issues == ["20 % du parcours repris"]
+    c = check(g, [*SQUARE, *SQUARE], loop_req(km=8))
+    assert c.reused_share == pytest.approx(0.5, rel=1e-3)
+    assert c.u_turns == 0 and c.forbidden == 0
+    assert c.rejected and c.issues == ["50 % du parcours repris"]
 
 
 def test_dead_end_u_turn_allowed():
@@ -143,6 +144,24 @@ def test_distance_out_of_tolerance_flagged():
     c = check(g, SQUARE, loop_req(km=4))
     assert not c.conforming and not c.rejected
     assert c.issues == ["Distance 4,3 km pour 4 km demandés (+8 %)"]
+
+
+def test_distance_exactly_at_5_percent_is_conforming():
+    g = build_graph(rect_osm(1100, 1000), FlatGrid(200))  # 4,20 km : +5 % pile
+    c = check(g, SQUARE, loop_req(km=4))
+    assert c.distance_km == 4.2 and c.conforming and c.issues == []
+    g = build_graph(rect_osm(1105, 1000), FlatGrid(200))  # 4,21 km
+    c = check(g, SQUARE, loop_req(km=4))
+    assert c.distance_km == 4.21 and not c.conforming
+    assert c.issues == ["Distance 4,2 km pour 4 km demandés (+5 %)"]
+
+
+def test_d_plus_exactly_at_bands_is_conforming():
+    g, path = _ramp_loop(0.125)  # 125 m
+    assert check(g, path, loop_req(km=3, d_plus=95)).conforming  # +30 m pile
+    g, path = _ramp_loop(0.5)  # 500 m ; 500 / 1,15 n'est pas entier : bornes voisines
+    assert check(g, path, loop_req(km=3, d_plus=435)).conforming  # +14,9 %
+    assert not check(g, path, loop_req(km=3, d_plus=434)).conforming  # +15,2 %
 
 
 def test_distance_issue_formats_decimal_request_and_negative_gap():
@@ -200,6 +219,41 @@ def test_forbidden_edge_rejects():
     g.edge(2).cls = None
     c = check(g, SQUARE, loop_req(km=4))
     assert c.forbidden == 1 and c.rejected
+
+
+def test_discontinuous_path_is_rejected():
+    g = square()
+    c = check(g, [(0, True), (2, True), (3, True)], loop_req(km=3))  # saut 2 → 3
+    assert c.forbidden == 1 and c.rejected
+    assert c.issues[-1] == "Parcours discontinu"
+
+
+def test_loop_that_does_not_close_is_rejected():
+    g = square()
+    c = check(g, [(0, True), (1, True), (2, True)], loop_req(km=3))
+    assert c.forbidden == 1 and c.rejected and "Parcours discontinu" in c.issues
+    # Le même chemin est continu pour un A→B.
+    assert check(g, [(0, True), (1, True), (2, True)], a_to_b_req()).forbidden == 0
+
+
+def test_loop_entirely_trunk_to_dead_end():
+    osm = OsmData(
+        [way(1, [1, 2], [(0, 0), (400, 0)]), way(2, [2, 3], [(400, 0), (800, 0)])], []
+    )
+    g = build_graph(osm, FlatGrid(200))
+    c = check(g, [(0, True), (1, True), (1, False), (0, False)], loop_req(km=3))
+    assert c.u_turns == 0  # demi-tour au cul-de-sac (nœud 3, degré 1)
+    assert c.reused_share == pytest.approx(300 / 1600, rel=1e-3)
+    assert c.rejected and "19 % du parcours repris" in c.issues
+
+
+def test_edge_used_three_times_counts_twice():
+    g = square()
+    # A→B (arrivée au nœud 2, pas de tronc) : côté sud 2 × 1 km repris, trois autres
+    # côtés 1 km chacun.
+    c = check(g, [*SQUARE, *SQUARE, (0, True)], a_to_b_req())
+    assert c.forbidden == 0
+    assert c.reused_share == pytest.approx(5000 / 9000, rel=1e-3)
 
 
 def test_a_to_b_ignores_distance_and_rejects_any_reuse():

@@ -1,0 +1,228 @@
+import time
+
+import pytest
+
+from coach.parcours.geo import haversine_m
+from coach.parcours.graph import (
+    SAMPLE_STEP_M,
+    SNAP_MAX_M,
+    build_graph,
+    component_with,
+    snap,
+)
+from coach.parcours.models import ParcoursError
+from coach.parcours.osm import ForestIndex, OsmData
+from coach.parcours.zone import _fusionner
+from tests.parcours.factories import (
+    CENTER,
+    SMALL_ISLAND_NODES,
+    START,
+    FlatGrid,
+    RampGrid,
+    cross_osm,
+    pt,
+    straight_osm,
+    two_islands_osm,
+    way,
+    xy,
+)
+
+
+def test_constants():
+    assert SAMPLE_STEP_M == 20 and SNAP_MAX_M == 300
+
+
+def test_ways_split_at_shared_nodes():
+    g = build_graph(cross_osm(), FlatGrid(100))
+    assert len(g.edges) == 4 and g.degree(CENTER) == 4
+    assert {g.degree(n) for n in (1, 2, 3, 4)} == {1}
+    assert all(e.length_m == pytest.approx(200, abs=0.5) for e in g.edges)
+    assert all(e.up_m == 0 and e.down_m == 0 for e in g.edges)
+
+
+def test_split_at_node_repeated_in_same_way():
+    # Way en « raquette » : 1 → 2 → 3 → 4 → 2 ; le nœud 2 est une intersection.
+    osm = OsmData(
+        [way(1, [1, 2, 3, 4, 2], [(0, 0), (100, 0), (200, 0), (200, 100), (100, 0)])],
+        [],
+    )
+    g = build_graph(osm, FlatGrid(0))
+    assert len(g.edges) == 2
+    assert g.degree(2) == 2
+
+
+def test_up_down_per_direction_on_ramp():
+    g = build_graph(straight_osm(length_m=1000), RampGrid(slope=0.05))  # +50 m vers l'est
+    e = g.edges[0]
+    assert (e.u, e.v) == (1, 2)
+    assert g.edge_up(e.id, True) == pytest.approx(50, abs=1)
+    assert g.edge_up(e.id, False) == pytest.approx(0, abs=1)
+    assert g.edge_down(e.id, True) == pytest.approx(0, abs=1)
+    assert g.edge_down(e.id, False) == pytest.approx(50, abs=1)
+
+
+def test_points_every_20m():
+    g = build_graph(straight_osm(length_m=1000), RampGrid(slope=0.05))
+    e = g.edges[0]
+    assert len(e.points) == 51
+    assert e.points[0][:2] == g.nodes[e.u] and e.points[-1][:2] == g.nodes[e.v]
+    for a, b in zip(e.points, e.points[1:]):
+        assert haversine_m(a[:2], b[:2]) == pytest.approx(20, abs=0.5)
+    assert e.points[25][2] == pytest.approx(25, abs=0.5)
+    assert e.length_m == pytest.approx(1000, abs=0.5)
+
+
+def test_edge_metadata():
+    osm = straight_osm(200, tags={"highway": "residential", "name": "Rue Haute"})
+    e = build_graph(osm, FlatGrid(0)).edges[0]
+    assert e.cls == "small_road" and e.name == "Rue Haute" and e.way_id == 1
+    assert e.forest_share == 0
+
+
+def test_oneway_foot_respected():
+    osm = straight_osm(200, tags={"highway": "path", "oneway:foot": "yes"})
+    g = build_graph(osm, FlatGrid(0))
+    eid = g.edges[0].id
+    assert g.adj[1] == [(eid, True)]
+    assert g.adj[2] == []
+    assert g.degree(2) == 1
+
+
+def test_plain_oneway_ignored():
+    osm = straight_osm(200, tags={"highway": "residential", "oneway": "yes"})
+    g = build_graph(osm, FlatGrid(0))
+    eid = g.edges[0].id
+    assert g.adj[2] == [(eid, False)]
+
+
+def test_component_with_start_not_largest():
+    g = build_graph(two_islands_osm(small_has_start=True), FlatGrid(0))
+    sub = component_with(g, START)
+    assert set(sub.nodes) == SMALL_ISLAND_NODES
+    assert len(sub.edges) == 1
+    e = sub.edges[0]
+    assert sub.edge_up(e.id, True) == 0 and set(sub.adj) == SMALL_ISLAND_NODES
+
+
+def test_component_with_big_island():
+    g = build_graph(two_islands_osm(), FlatGrid(0))
+    sub = component_with(g, 10)
+    assert set(sub.nodes) == {10, 11, 12, 13}
+    assert len(sub.edges) == 5
+
+
+def test_snap_inserts_node_mid_edge():
+    g = build_graph(straight_osm(200), RampGrid(slope=0.1))
+    total_up = g.edges[0].up_m
+    n = snap(g, pt(100, 10))
+    assert n < 0
+    assert xy(*g.nodes[n]) == pytest.approx((100, 0), abs=1)
+    assert len(g.edges) == 2
+    assert sorted(e.length_m for e in g.edges) == pytest.approx([100, 100], abs=1)
+    assert sum(e.up_m for e in g.edges) == pytest.approx(total_up, abs=0.01)
+    assert g.degree(n) == 2 and g.degree(1) == 1 and g.degree(2) == 1
+    # Adjacence cohérente : depuis 1 on atteint n, depuis 2 on atteint n.
+    for node in (1, 2):
+        ((eid, fwd),) = g.adj[node]
+        e = next(e for e in g.edges if e.id == eid)
+        assert (e.v if fwd else e.u) == n
+    for e in g.edges:
+        assert e.points[0][:2] == g.nodes[e.u] and e.points[-1][:2] == g.nodes[e.v]
+    assert len({e.id for e in g.edges}) == 2
+    # Deuxième accroche : nouvel identifiant négatif distinct.
+    n2 = snap(g, pt(50, -5))
+    assert n2 < 0 and n2 != n and len(g.edges) == 3
+
+
+def test_snap_reuses_existing_node():
+    g = build_graph(cross_osm(), FlatGrid(0))
+    assert snap(g, pt(0.5, 30)) == -1  # au milieu d'une branche
+    g = build_graph(cross_osm(), FlatGrid(0))
+    assert snap(g, pt(0.3, 0.4)) == CENTER
+    assert len(g.edges) == 4
+    assert snap(g, pt(-200, 50)) == 1
+
+
+def test_snap_respects_oneway():
+    osm = straight_osm(200, tags={"highway": "path", "oneway:foot": "yes"})
+    g = build_graph(osm, FlatGrid(0))
+    n = snap(g, pt(100, 5))
+    assert [len(g.adj[k]) for k in (1, n, 2)] == [1, 1, 0]
+
+
+def test_snap_too_far():
+    g = build_graph(straight_osm(200), FlatGrid(0))
+    with pytest.raises(ParcoursError, match="Aucun chemin praticable"):
+        snap(g, pt(100, 400))
+
+
+def test_graph_connected_across_tiles():
+    # Le way 2 traverse la limite des carreaux : présent dans les deux réponses.
+    tile_a = OsmData(
+        [way(1, [1, 2], [(0, 0), (500, 0)]), way(2, [2, 3, 4], [(500, 0), (900, 0), (1300, 0)])],
+        [],
+    )
+    tile_b = OsmData(
+        [way(2, [2, 3, 4], [(500, 0), (900, 0), (1300, 0)]), way(3, [4, 5], [(1300, 0), (1800, 0)])],
+        [],
+    )
+    g = build_graph(_fusionner([tile_a, tile_b]), FlatGrid(0))
+    assert len(g.edges) == 3
+    assert set(component_with(g, 1).nodes) == {1, 2, 4, 5}
+
+
+def test_forest_share():
+    forest = [pt(200, -50), pt(600, -50), pt(600, 50), pt(200, 50), pt(200, -50)]
+    g = build_graph(straight_osm(400), FlatGrid(0), ForestIndex([forest]))
+    assert g.edges[0].forest_share == pytest.approx(0.5, abs=0.05)
+
+
+def test_partially_covered_way_is_cut():
+    # Altitude disponible seulement pour x ≤ 250 m.
+    grid = FlatGrid(0, covered=lambda lat, lon: xy(lat, lon)[0] <= 250)
+    osm = OsmData(
+        [way(1, [1, 2, 3, 4, 5], [(0, 0), (100, 0), (200, 0), (300, 0), (400, 0)])], []
+    )
+    g = build_graph(osm, grid)
+    assert grid.calls_outside == 0
+    assert [(e.u, e.v) for e in g.edges] == [(1, 3)]
+    assert g.edges[0].length_m == pytest.approx(200, abs=0.5)
+    assert set(g.nodes) == {1, 3}
+
+
+def test_uncovered_sample_drops_edge():
+    # Extrémités couvertes mais trou au milieu de l'arête.
+    grid = FlatGrid(0, covered=lambda lat, lon: not 90 <= xy(lat, lon)[0] <= 110)
+    g = build_graph(straight_osm(200), grid)
+    assert grid.calls_outside == 0
+    assert g.edges == [] and g.nodes == {}
+
+
+def test_fully_uncovered_way_dropped():
+    grid = FlatGrid(0, covered=lambda lat, lon: xy(lat, lon)[1] < 1000)
+    osm = OsmData(
+        straight_osm(200).ways + [way(2, [7, 8], [(0, 2000), (200, 2000)])], []
+    )
+    g = build_graph(osm, grid)
+    assert grid.calls_outside == 0
+    assert [e.way_id for e in g.edges] == [1]
+
+
+def test_build_performance_grid():
+    # Grille de 41 × 41 ways de 4 km (≈ 330 km de voies) : quelques secondes au plus.
+    n, step = 41, 100
+    ways = []
+    for i in range(n):
+        ways.append(
+            way(1000 + i, [i * n + j for j in range(n)], [(j * step, i * step) for j in range(n)])
+        )
+        ways.append(
+            way(2000 + i, [j * n + i for j in range(n)], [(i * step, j * step) for j in range(n)])
+        )
+    t0 = time.perf_counter()
+    g = build_graph(OsmData(ways, []), RampGrid(0.01))
+    assert time.perf_counter() - t0 < 15
+    assert len(g.edges) == 2 * n * (n - 1)
+    t0 = time.perf_counter()
+    snap(g, pt(2050, 2030))
+    assert time.perf_counter() - t0 < 1

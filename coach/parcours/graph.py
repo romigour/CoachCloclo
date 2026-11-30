@@ -1,0 +1,376 @@
+"""Graphe des tronçons praticables : nœuds OSM, arêtes échantillonnées en altitude.
+
+Chaque arête porte son profil (un point tous les 20 m) et son dénivelé dans le sens
+u → v ; le sens v → u s'en déduit en échangeant montée et descente.
+"""
+
+import math
+from collections import Counter, deque
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+
+from coach.parcours.geo import LocalProjection, haversine_m, resample
+from coach.parcours.models import ParcoursError
+from coach.parcours.osm import CostClass, ForestIndex, OsmData, classify
+
+SAMPLE_STEP_M = 20
+SNAP_MAX_M = 300
+# Accroche sur un nœud existant s'il est à moins de cette distance (m).
+SNAP_REUSE_M = 1.0
+# Côté (degrés) des cellules de l'index spatial utilisé par snap().
+_CELL_DEG = 0.005
+_M_PAR_DEG_LAT = 111_195.0
+MSG_TROP_LOIN = "Aucun chemin praticable près de ce point"
+
+
+class ElevationSource(Protocol):
+    def sample(self, lat: float, lon: float) -> float: ...
+
+    def covers(self, lat: float, lon: float) -> bool: ...
+
+
+Point3 = tuple[float, float, float]
+
+
+@dataclass
+class Edge:
+    id: int
+    u: int
+    v: int
+    length_m: float
+    up_m: float  # sens u → v
+    down_m: float  # sens u → v
+    cls: CostClass
+    forest_share: float
+    name: str | None
+    way_id: int
+    points: list[Point3]  # (lat, lon, alt) tous les 20 m, de u vers v
+    oneway: bool = False  # True : seul le sens u → v est praticable
+
+
+def _up_down(points: list[Point3]) -> tuple[float, float]:
+    up = down = 0.0
+    for a, b in zip(points, points[1:]):
+        d = b[2] - a[2]
+        if d > 0:
+            up += d
+        else:
+            down -= d
+    return up, down
+
+
+@dataclass
+class Graph:
+    nodes: dict[int, tuple[float, float]] = field(default_factory=dict)
+    edges: list[Edge] = field(default_factory=list)
+    adj: dict[int, list[tuple[int, bool]]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._by_id: dict[int, Edge] = {}
+        self._incident: dict[int, set[int]] = {}
+        self._next_node = -1
+        self._index: dict[tuple[int, int], set[int]] | None = None
+        edges, self.edges, self.adj = self.edges, [], {}
+        for n in self.nodes:
+            self.adj.setdefault(n, [])
+            self._incident.setdefault(n, set())
+        for e in edges:
+            self.add_edge(e)
+
+    # -- construction --------------------------------------------------------
+
+    def add_edge(self, e: Edge) -> None:
+        self.edges.append(e)
+        self._by_id[e.id] = e
+        for n in (e.u, e.v):
+            self.nodes.setdefault(n, (e.points[0][:2] if n == e.u else e.points[-1][:2]))
+            self.adj.setdefault(n, [])
+            self._incident.setdefault(n, set()).add(e.id)
+        self.adj[e.u].append((e.id, True))
+        if not e.oneway:
+            self.adj[e.v].append((e.id, False))
+        if self._index is not None:
+            self._index_edge(e)
+
+    def _remove_edge(self, eid: int) -> Edge:
+        e = self._by_id.pop(eid)
+        self.edges.remove(e)
+        for n in (e.u, e.v):
+            self.adj[n] = [a for a in self.adj[n] if a[0] != eid]
+            self._incident[n].discard(eid)
+        return e
+
+    def _new_edge_id(self) -> int:
+        return max(self._by_id, default=-1) + 1
+
+    def _new_node_id(self) -> int:
+        while self._next_node in self.nodes:
+            self._next_node -= 1
+        n = self._next_node
+        self._next_node -= 1
+        return n
+
+    # -- requêtes ------------------------------------------------------------
+
+    def edge(self, edge_id: int) -> Edge:
+        return self._by_id[edge_id]
+
+    def degree(self, node: int) -> int:
+        """Nombre d'arêtes distinctes incidentes, sens interdits compris."""
+        return len(self._incident.get(node, ()))
+
+    def edge_up(self, edge_id: int, forward: bool) -> float:
+        e = self._by_id[edge_id]
+        return e.up_m if forward else e.down_m
+
+    def edge_down(self, edge_id: int, forward: bool) -> float:
+        e = self._by_id[edge_id]
+        return e.down_m if forward else e.up_m
+
+    # -- index spatial (pour snap) ------------------------------------------
+
+    @staticmethod
+    def _cell(lat: float, lon: float) -> tuple[int, int]:
+        return math.floor(lat / _CELL_DEG), math.floor(lon / _CELL_DEG)
+
+    def _index_edge(self, e: Edge) -> None:
+        assert self._index is not None
+        for lat, lon, _ in e.points:
+            self._index.setdefault(self._cell(lat, lon), set()).add(e.id)
+
+    def _candidates(self, lat: float, lon: float, radius_m: float) -> set[int]:
+        if self._index is None:
+            self._index = {}
+            for e in self.edges:
+                self._index_edge(e)
+        dlat = radius_m / _M_PAR_DEG_LAT
+        dlon = radius_m / (_M_PAR_DEG_LAT * max(math.cos(math.radians(lat)), 1e-6))
+        i0, j0 = self._cell(lat - dlat, lon - dlon)
+        i1, j1 = self._cell(lat + dlat, lon + dlon)
+        out: set[int] = set()
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                out |= self._index.get((i, j), set())
+        return {eid for eid in out if eid in self._by_id}
+
+
+# -- construction du graphe ---------------------------------------------------
+
+
+def _profile(
+    coords: list[tuple[float, float]],
+    elevation: ElevationSource,
+) -> list[Point3] | None:
+    """Points tous les 20 m avec altitude, ou None si l'altitude manque quelque part."""
+    samples = resample(coords, SAMPLE_STEP_M)
+    # Évite un dernier pas quasi nul quand la longueur tombe sur un multiple de 20 m.
+    if len(samples) > 2 and haversine_m(samples[-2], samples[-1]) < SNAP_REUSE_M:
+        del samples[-2]
+    out: list[Point3] = []
+    for lat, lon in samples:
+        if not elevation.covers(lat, lon):
+            return None
+        out.append((lat, lon, elevation.sample(lat, lon)))
+    return out
+
+
+def _forest_share(points: list[Point3], forests: ForestIndex | None) -> float:
+    if forests is None or not points:
+        return 0.0
+    inside = sum(1 for lat, lon, _ in points if forests.contains(lat, lon))
+    return inside / len(points)
+
+
+def _length(coords: Iterable[tuple[float, float]]) -> float:
+    c = list(coords)
+    return sum(haversine_m(a, b) for a, b in zip(c, c[1:]))
+
+
+def _oneway(tags: dict[str, str]) -> int:
+    """1 : sens du way seul ; -1 : sens inverse seul ; 0 : double sens."""
+    v = tags.get("oneway:foot")
+    if v in ("yes", "true", "1"):
+        return 1
+    if v == "-1":
+        return -1
+    return 0
+
+
+def build_graph(
+    osm: OsmData, elevation: ElevationSource, forests: ForestIndex | None = None
+) -> Graph:
+    """Graphe des tronçons : ways coupés aux nœuds partagés et aux extrémités.
+
+    Seules les portions où l'altitude est disponible sont gardées : un way est aussi
+    coupé aux nœuds où la couverture change, et toute arête dont un échantillon
+    n'est pas couvert est écartée (`sample` n'est jamais appelé hors couverture).
+    Le tag `oneway` est ignoré (piéton) ; seul `oneway:foot` restreint le sens.
+    """
+    usage = Counter(n for w in osm.ways for n in w.nodes)
+    graph = Graph()
+    next_id = 0
+    for w in osm.ways:
+        cls = classify(w.tags)
+        if cls is None or len(w.nodes) < 2 or len(w.nodes) != len(w.coords):
+            continue
+        covered = [elevation.covers(lat, lon) for lat, lon in w.coords]
+        last = len(w.nodes) - 1
+        cuts = [
+            i
+            for i in range(len(w.nodes))
+            if i in (0, last)
+            or usage[w.nodes[i]] >= 2
+            or covered[i] != covered[i - 1]
+            or covered[i] != covered[i + 1]
+        ]
+        sens = _oneway(w.tags)
+        name = w.tags.get("name")
+        for a, b in zip(cuts, cuts[1:]):
+            if not all(covered[a : b + 1]):
+                continue
+            coords = w.coords[a : b + 1]
+            nodes = (w.nodes[a], w.nodes[b])
+            length = _length(coords)
+            if nodes[0] == nodes[1] and length < SNAP_REUSE_M:
+                continue  # boucle dégénérée
+            if sens == -1:
+                coords = coords[::-1]
+                nodes = nodes[::-1]
+            points = _profile(coords, elevation)
+            if points is None:
+                continue
+            # Les extrémités sont exactement les nœuds OSM.
+            points[0] = (*coords[0], points[0][2])
+            points[-1] = (*coords[-1], points[-1][2])
+            up, down = _up_down(points)
+            graph.add_edge(
+                Edge(
+                    id=next_id,
+                    u=nodes[0],
+                    v=nodes[1],
+                    length_m=length,
+                    up_m=up,
+                    down_m=down,
+                    cls=cls,
+                    forest_share=_forest_share(points, forests),
+                    name=name,
+                    way_id=w.id,
+                    points=points,
+                    oneway=sens != 0,
+                )
+            )
+            next_id += 1
+    return graph
+
+
+def component_with(graph: Graph, node: int) -> Graph:
+    """Sous-graphe connexe (sens ignorés) contenant `node` ; ids d'arêtes conservés."""
+    if node not in graph.nodes:
+        raise KeyError(node)
+    seen = {node}
+    edge_ids: set[int] = set()
+    queue = deque([node])
+    while queue:
+        n = queue.popleft()
+        for eid in graph._incident.get(n, ()):
+            edge_ids.add(eid)
+            e = graph.edge(eid)
+            for m in (e.u, e.v):
+                if m not in seen:
+                    seen.add(m)
+                    queue.append(m)
+    sub = Graph(
+        nodes={n: graph.nodes[n] for n in seen},
+        edges=[e for e in graph.edges if e.id in edge_ids],
+    )
+    sub._next_node = graph._next_node
+    return sub
+
+
+# -- accroche -------------------------------------------------------------------
+
+
+def _nearest_on_edge(
+    proj: LocalProjection, e: Edge
+) -> tuple[float, int, float]:
+    """(distance m, indice du segment, fraction t) du point du tracé le plus proche."""
+    xy = np.array([proj.to_xy(lat, lon) for lat, lon, _ in e.points])
+    a, b = xy[:-1], xy[1:]
+    d = b - a
+    l2 = (d**2).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = np.where(l2 > 0, -(a * d).sum(axis=1) / l2, 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    p = a + d * t[:, None]
+    dist = np.hypot(p[:, 0], p[:, 1])
+    k = int(np.argmin(dist))
+    return float(dist[k]), k, float(t[k])
+
+
+def snap(graph: Graph, point: tuple[float, float]) -> int:
+    """Nœud d'accroche du point ; scinde l'arête la plus proche si besoin.
+
+    Modifie le graphe en place. Un nœud existant à moins de 1 m est réutilisé ;
+    sinon un nœud d'id négatif est inséré au point le plus proche de l'arête.
+    """
+    lat, lon = point
+    proj = LocalProjection(point)
+    best: tuple[float, int, int, float] | None = None
+    # Marge d'un pas d'échantillonnage : un segment peut traverser une cellule vide.
+    for eid in graph._candidates(lat, lon, SNAP_MAX_M + SAMPLE_STEP_M):
+        dist, k, t = _nearest_on_edge(proj, graph.edge(eid))
+        if best is None or dist < best[0]:
+            best = (dist, eid, k, t)
+    if best is None or best[0] > SNAP_MAX_M:
+        raise ParcoursError(MSG_TROP_LOIN)
+    _, eid, k, t = best
+    e = graph.edge(eid)
+    pts = e.points
+    a, b = pts[k], pts[k + 1]
+    q = (
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    )
+    for n in (e.u, e.v):
+        if haversine_m(q[:2], graph.nodes[n]) < SNAP_REUSE_M:
+            return n
+    # Coupe : réutilise un échantillon intérieur s'il est confondu avec q.
+    if haversine_m(q[:2], a[:2]) < SNAP_REUSE_M and k > 0:
+        first, second = pts[: k + 1], pts[k:]
+    elif haversine_m(q[:2], b[:2]) < SNAP_REUSE_M and k + 1 < len(pts) - 1:
+        first, second = pts[: k + 2], pts[k + 1 :]
+    else:
+        first, second = pts[: k + 1] + [q], [q] + pts[k + 1 :]
+    new = graph._new_node_id()
+    graph.nodes[new] = first[-1][:2]
+    total = _length(p[:2] for p in pts)
+    share = _length(p[:2] for p in first) / total if total > 0 else 0.5
+    graph._remove_edge(eid)
+    for i, (part, u, v, length) in enumerate(
+        (
+            (first, e.u, new, e.length_m * share),
+            (second, new, e.v, e.length_m * (1 - share)),
+        )
+    ):
+        up, down = _up_down(part)
+        graph.add_edge(
+            Edge(
+                id=eid if i == 0 else graph._new_edge_id(),
+                u=u,
+                v=v,
+                length_m=length,
+                up_m=up,
+                down_m=down,
+                cls=e.cls,
+                forest_share=e.forest_share,
+                name=e.name,
+                way_id=e.way_id,
+                points=list(part),
+                oneway=e.oneway,
+            )
+        )
+    return new

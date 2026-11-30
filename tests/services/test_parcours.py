@@ -259,6 +259,24 @@ def test_job_unexpected_error_is_logged(caplog):
     assert "boum" in caplog.text
 
 
+class _Abort(BaseException):
+    """Hors de la hiérarchie Exception (comme SystemExit / KeyboardInterrupt)."""
+
+
+def test_base_exception_still_closes_job(monkeypatch):
+    relayed = threading.Event()  # l'exception est relayée hors du thread, pas avalée
+    monkeypatch.setattr(
+        threading, "excepthook", lambda a: relayed.set() if a.exc_type is _Abort else None
+    )
+    store = FailingStore(_Abort())  # type: ignore[arg-type]
+    runner = ParcoursRunner(lambda: store)
+    s = _wait(runner, runner.start(loop_req(km=5, start=pt(0, 0))))
+    assert s.status == "error" and s.error == "Erreur inattendue pendant la génération"
+    runner.clear_cache()  # le job est bien compté comme terminé
+    assert store.cleared == 1
+    assert relayed.wait(5)
+
+
 def test_new_job_cancels_previous():
     slow = SlowStore()
     runner = ParcoursRunner(lambda: slow)

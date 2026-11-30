@@ -184,6 +184,11 @@ class ParcoursRunner:
         except Exception:
             log.exception("Génération de parcours échouée")
             self._finish(job, "error", error=MSG_INATTENDUE)
+        except BaseException:
+            # SystemExit, KeyboardInterrupt… : le job est clos (compteur `_active`) puis on relaie.
+            log.exception("Génération de parcours interrompue")
+            self._finish(job, "error", error=MSG_INATTENDUE)
+            raise
         else:
             self._finish(job, "done", result=result, gpx=gpx)
 

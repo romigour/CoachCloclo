@@ -184,3 +184,34 @@ def shortcut_osm(detour: float, direct_tags: dict[str, str]) -> OsmData:
         ],
         [],
     )
+
+
+def mixed_grid_osm(
+    n: int = 20, step_m: float = 200, trail_detour: float = 1.4
+) -> OsmData:
+    """Grille n × n : rangées et colonnes paires en route résidentielle, impaires en
+    sentier sinueux, plus long que la route d'un facteur `trail_detour` entre deux
+    nœuds (point de forme intermédiaire décalé de côté)."""
+    road = {"highway": "residential"}
+    offset = step_m / 2 * math.sqrt(trail_detour**2 - 1)
+    shape_id = 1_000_000
+    ways = []
+    for kind in ("row", "col"):
+        for i in range(n):
+            nodes: list[int] = []
+            coords: list[tuple[float, float]] = []
+            for j in range(n):
+                if i % 2 and j:  # sentier : point de forme avant chaque nœud
+                    a = (j - 0.5) * step_m
+                    shape_id += 1
+                    nodes.append(shape_id)
+                    coords.append(
+                        (a, i * step_m + offset) if kind == "row" else (i * step_m + offset, a)
+                    )
+                nodes.append(grid_node(i, j, n) if kind == "row" else grid_node(j, i, n))
+                coords.append(
+                    (j * step_m, i * step_m) if kind == "row" else (i * step_m, j * step_m)
+                )
+            tags = None if i % 2 else road
+            ways.append(way(len(ways) + 1, nodes, coords, tags))
+    return OsmData(ways, [])

@@ -1,0 +1,309 @@
+"""Service du générateur de parcours : de bout en bout sur une zone réelle (fixture
+Fontainebleau, aucun accès réseau) et tâche de fond annulable."""
+
+import gzip
+import json
+import shutil
+import threading
+import time
+
+import pytest
+
+from coach.analysis.gpx import analyze_gpx
+from coach.parcours.models import LatLon, ParcoursError, RouteRequest, TerrainPrefs
+from coach.parcours.osm import OsmData, classify
+from coach.parcours.zone import JobCancelled, ZoneStore
+from coach.services import CoachError
+from coach.services import parcours as svc
+from coach.services.parcours import JobState, ParcoursRunner, generate_routes
+from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
+from tests.parcours.factories import FlatGrid, cross_osm, pt, way
+
+# Hors de la fixture : aucun chemin de la zone synthétique à moins de 300 m.
+FAR_POINT = pt(2000, 2000)
+# Arrivée d'un A→B dans la fixture (~ 700 m au nord-est du départ).
+FIXTURE_END = (48.4500, 2.6550)
+
+
+class FixtureDownloader:
+    """La fixture doit tout contenir : tout téléchargement est une erreur."""
+
+    def overpass(self, query):
+        raise AssertionError("Téléchargement Overpass inattendu")
+
+    def elevation_tile(self, z, x, y):
+        raise AssertionError(f"Téléchargement de tuile inattendu : {z}/{x}/{y}")
+
+
+@pytest.fixture
+def fixture_store(tmp_path):
+    """Fabrique de ZoneStore sur une copie du cache de la fixture (jamais écrit dans le dépôt)."""
+
+    def make():
+        root = tmp_path / "cache"
+        if not root.exists():
+            shutil.copytree(FIXTURE_DIR, root)
+        return ZoneStore(root, FixtureDownloader(), now=lambda: FIXTURE_NOW)
+
+    return make
+
+
+class SyntheticStore:
+    """Zone synthétique (croix de 400 m autour de factories.ORIGIN), altitude plate."""
+
+    def __init__(self, osm: OsmData | None = None):
+        self.osm = osm or cross_osm()
+        self.cleared = 0
+
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        return self.osm, FlatGrid(100.0)
+
+    def clear(self):
+        self.cleared += 1
+
+
+class SlowStore(SyntheticStore):
+    """Le chargement attend `release` ou l'annulation du job."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        while not self.release.wait(0.01):
+            if cancelled():
+                raise JobCancelled()
+        return super().load(bbox, progress, cancelled)
+
+
+class FailingStore(SyntheticStore):
+    def __init__(self, exc: Exception):
+        super().__init__()
+        self.exc = exc
+
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        raise self.exc
+
+
+def loop_req(km=5.0, start=FIXTURE_START, car_free=True) -> RouteRequest:
+    return RouteRequest(
+        kind="loop",
+        start=LatLon(lat=start[0], lon=start[1]),
+        distance_km=km,
+        terrain=TerrainPrefs(car_free=car_free),
+    )
+
+
+def a_to_b_req(start, end) -> RouteRequest:
+    return RouteRequest(
+        kind="a_to_b",
+        start=LatLon(lat=start[0], lon=start[1]),
+        end=LatLon(lat=end[0], lon=end[1]),
+    )
+
+
+def _wait(runner: ParcoursRunner, jid: str, timeout: float = 60.0) -> JobState:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        s = runner.state(jid)
+        if s is not None and s.status != "running":
+            return s
+        time.sleep(0.01)
+    raise AssertionError(f"job {jid} toujours en cours")
+
+
+# -- generate_routes sur données réelles -------------------------------------------
+
+
+def test_generate_loop_end_to_end_on_fixture(fixture_store):
+    res, gpx = generate_routes(loop_req(km=5), store=fixture_store(), seed=1)
+    assert 3 <= len(res.proposals) <= 5
+    assert res.message is None
+    assert len({p.id for p in res.proposals}) == len(res.proposals)
+    for p in res.proposals:
+        assert p.conforming and p.car_free_share > 0.5 and p.id in gpx
+        assert analyze_gpx(gpx[p.id].encode()).distance_km == pytest.approx(p.distance_km, abs=0.01)
+    assert set(gpx) == {p.id for p in res.proposals}
+
+
+def _forbidden_way_ids() -> set[int]:
+    with gzip.open(FIXTURE_DIR / "osm" / "484_26.json.gz", "rt", encoding="utf-8") as f:
+        payload = json.load(f)["payload"]
+    return {
+        el["id"]
+        for el in payload["elements"]
+        if el.get("type") == "way"
+        and "highway" in el.get("tags", {})
+        and classify(el["tags"]) is None
+    }
+
+
+def test_no_forbidden_way_used(fixture_store, monkeypatch):
+    forbidden = _forbidden_way_ids()
+    assert forbidden  # la fixture contient bien des voies exclues (privées, foot=no…)
+    used: set[int] = set()
+    real = svc.to_proposal
+
+    def spy(graph, path, check, pid):
+        used.update(graph.edge(eid).way_id for eid, _ in path)
+        return real(graph, path, check, pid)
+
+    monkeypatch.setattr(svc, "to_proposal", spy)
+    res, _ = generate_routes(loop_req(km=5), store=fixture_store(), seed=1)
+    assert res.proposals and used
+    assert not used & forbidden
+
+
+def test_progress_stages_in_order(fixture_store):
+    stages = []
+    generate_routes(loop_req(km=5), store=fixture_store(), progress=stages.append, seed=1)
+    assert stages == ["zone", "graphe", "recherche"]
+
+
+def test_generate_a_to_b_on_fixture(fixture_store):
+    res, gpx = generate_routes(a_to_b_req(FIXTURE_START, FIXTURE_END), store=fixture_store())
+    assert 1 <= len(res.proposals) <= 3
+    for p in res.proposals:
+        assert p.conforming and p.id in gpx
+
+
+def test_cancelled_before_start_raises(fixture_store):
+    with pytest.raises(JobCancelled):
+        generate_routes(loop_req(km=5), store=fixture_store(), cancelled=lambda: True)
+
+
+# -- generate_routes : erreurs et messages (zone synthétique) ------------------------
+
+
+def test_start_too_far_from_paths():
+    with pytest.raises(ParcoursError) as e:
+        generate_routes(loop_req(km=5, start=FAR_POINT), store=SyntheticStore())
+    assert str(e.value) == "Aucun chemin praticable près de ce point"
+
+
+def test_end_too_far_from_paths():
+    with pytest.raises(ParcoursError) as e:
+        generate_routes(a_to_b_req(pt(-200, 0), FAR_POINT), store=SyntheticStore())
+    assert str(e.value) == "Aucun chemin praticable près de ce point"
+
+
+def test_end_not_connected_to_start():
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (400, 0)]),
+            way(2, [3, 4], [(0, 2000), (400, 2000)]),  # îlot sans lien avec le départ
+        ],
+        [],
+    )
+    with pytest.raises(ParcoursError) as e:
+        generate_routes(a_to_b_req(pt(0, 0), pt(400, 2000)), store=SyntheticStore(osm))
+    assert str(e.value) == "L'arrivée n'est pas reliée au départ par des chemins praticables"
+
+
+@pytest.mark.parametrize(
+    ("km", "car_free", "message"),
+    [
+        (12, True, "Aucune boucle de 12 km ici ; essaie une autre distance ou décoche Sans voiture"),
+        (12.5, True, "Aucune boucle de 12,5 km ici ; essaie une autre distance ou décoche Sans voiture"),
+        (12, False, "Aucune boucle de 12 km ici ; essaie une autre distance"),
+    ],
+)
+def test_no_loop_message(monkeypatch, km, car_free, message):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    res, gpx = generate_routes(loop_req(km=km, start=pt(0, 0), car_free=car_free), store=SyntheticStore())
+    assert res.proposals == [] and gpx == {}
+    assert res.message == message
+
+
+def test_no_a_to_b_message(monkeypatch):
+    monkeypatch.setattr(svc, "search_a_to_b", lambda *a, **k: [])
+    res, _ = generate_routes(a_to_b_req(pt(-200, 0), pt(200, 0)), store=SyntheticStore())
+    assert res.proposals == []
+    assert res.message == "Aucun itinéraire praticable entre ces deux points"
+
+
+# -- ParcoursRunner ------------------------------------------------------------------
+
+
+def test_job_done_and_gpx_lookup(fixture_store):
+    runner = ParcoursRunner(fixture_store)
+    jid = runner.start(loop_req(km=5))
+    s = _wait(runner, jid)
+    assert s.status == "done" and s.error is None and s.stage == "recherche"
+    assert s.result is not None and len(s.result.proposals) >= 3
+    pid = s.result.proposals[0].id
+    assert runner.gpx(jid, pid).startswith("<?xml")
+    assert runner.gpx(jid, "inconnu") is None
+    assert runner.gpx("inconnu", pid) is None
+    assert runner.state("inconnu") is None
+
+
+def test_job_error_message():
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    jid = runner.start(loop_req(km=5, start=FAR_POINT))
+    s = _wait(runner, jid)
+    assert s.status == "error" and s.error == "Aucun chemin praticable près de ce point"
+    assert s.result is None
+
+
+def test_job_coach_error_message():
+    runner = ParcoursRunner(lambda: FailingStore(CoachError("Zone indisponible")))
+    s = _wait(runner, runner.start(loop_req(km=5, start=pt(0, 0))))
+    assert s.status == "error" and s.error == "Zone indisponible"
+
+
+def test_job_unexpected_error_is_logged(caplog):
+    runner = ParcoursRunner(lambda: FailingStore(RuntimeError("boum")))
+    s = _wait(runner, runner.start(loop_req(km=5, start=pt(0, 0))))
+    assert s.status == "error" and s.error == "Erreur inattendue pendant la génération"
+    assert "boum" in caplog.text
+
+
+def test_new_job_cancels_previous():
+    slow = SlowStore()
+    runner = ParcoursRunner(lambda: slow)
+    req = loop_req(km=5, start=pt(0, 0))
+    a = runner.start(req)
+    assert runner.state(a).status == "running"
+    b = runner.start(req)
+    slow.release.set()
+    assert _wait(runner, b).status == "done"
+    assert _wait(runner, a).status == "cancelled"
+
+
+def test_only_last_two_jobs_are_known():
+    store = SyntheticStore()
+    runner = ParcoursRunner(lambda: store)
+    req = loop_req(km=5, start=pt(0, 0))
+    ids = []
+    for _ in range(3):
+        ids.append(runner.start(req))
+        _wait(runner, ids[-1])
+    assert runner.state(ids[0]) is None
+    assert runner.state(ids[1]) is not None and runner.state(ids[2]) is not None
+
+
+def test_gpx_kept_only_for_last_job(fixture_store):
+    runner = ParcoursRunner(fixture_store)
+    first = runner.start(loop_req(km=5))
+    pid = _wait(runner, first).result.proposals[0].id
+    assert runner.gpx(first, pid) is not None
+    second = runner.start(loop_req(km=5))
+    _wait(runner, second)
+    assert runner.state(first).status == "done"
+    assert runner.gpx(first, pid) is None
+    assert runner.gpx(second, "p1") is not None
+
+
+def test_clear_cache_refused_while_running():
+    slow = SlowStore()
+    runner = ParcoursRunner(lambda: slow)
+    jid = runner.start(loop_req(km=5, start=pt(0, 0)))
+    with pytest.raises(ParcoursError) as e:
+        runner.clear_cache()
+    assert str(e.value) == "Une génération est en cours"
+    assert slow.cleared == 0
+    slow.release.set()
+    _wait(runner, jid)
+    runner.clear_cache()
+    assert slow.cleared == 1

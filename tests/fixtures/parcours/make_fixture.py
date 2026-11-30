@@ -5,6 +5,8 @@ le départ est centré dans le carreau OSM (484, 26) pour que l'emprise d'une bo
 5 km (6 km de côté) tienne dans ce seul carreau. Les fichiers sont écrits par un vrai
 `ZoneStore` dans `cache/`, au format du cache de l'appli.
 
+Données © contributeurs OpenStreetMap, licence ODbL (https://www.openstreetmap.org/copyright) ; altitude : Tilezen / Mapzen terrain tiles
+
 Lancer : `uv run python tests/fixtures/parcours/make_fixture.py`
 """
 

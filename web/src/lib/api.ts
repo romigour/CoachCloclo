@@ -577,6 +577,43 @@ export type GoalChange = PlanChange & { goal: Goal };
 /** Corps de PATCH /api/goals/{id} : seuls les champs modifiés. */
 export type GoalUpdate = { race_date?: string; target_time?: string; priority?: Priority; notes?: string };
 
+/** Générateur de parcours : miroirs de `coach/parcours/models.py` et de l'état d'une génération. */
+export type LatLon = { lat: number; lon: number };
+export type RouteRequest = {
+  kind: "loop" | "a_to_b";
+  start: LatLon;
+  end?: LatLon | null;
+  /** Boucle : 3 à 60 km ; A→B : `null`. */
+  distance_km?: number | null;
+  elevation: { mode: "target" | "flat" | "max"; d_plus_m?: number | null };
+  terrain: { car_free: boolean; forest: boolean };
+  count: number;
+};
+export type RouteProposal = {
+  id: string;
+  distance_km: number;
+  d_plus_m: number;
+  d_minus_m: number;
+  /** Parts de 0 à 1. */
+  car_free_share: number;
+  reused_share: number;
+  forest_share: number;
+  conforming: boolean;
+  issues: string[];
+  /** Points (lat, lon). */
+  geometry: [number, number][];
+  profile: { km: number; ele_m: number }[];
+};
+export type RouteResult = { proposals: RouteProposal[]; message: string | null };
+export type JobState = {
+  id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  stage: "zone" | "graphe" | "recherche" | null;
+  error: string | null;
+  result: RouteResult | null;
+};
+export type Place = { name: string; lat: number; lon: number };
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (method === "GET") return send<T>(method, path, body);
   try {
@@ -775,6 +812,13 @@ const rawApi = {
   deleteEvent: (id: number) => del<{ status: string }>(`/events/${id}`),
   resumeInjury: (id: number, date: string) => post<EventResult>(`/events/${id}/resume`, { date }),
   importHistory: () => post<{ status: string }>("/history/import"),
+  parcoursStart: (req: RouteRequest) => post<{ id: string }>("/parcours/jobs", req),
+  parcoursState: (id: string) => get<JobState>(`/parcours/jobs/${encodeURIComponent(id)}`),
+  /** Adresse de téléchargement (lien simple, GET). */
+  parcoursGpxUrl: (jobId: string, pid: string) =>
+    `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,
+  parcoursClearCache: () => del<{ status: string }>("/parcours/cache"),
+  parcoursGeocode: (q: string) => get<Place[]>(`/parcours/geocode?q=${encodeURIComponent(q)}`),
 };
 
 /** Lectures servies par Turso et lectures sans objet (null) : tout le reste est refusé en lecture seule. */

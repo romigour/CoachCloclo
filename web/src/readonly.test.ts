@@ -80,7 +80,7 @@ test("Stats : aucune action d'import ni de compétition", async () => {
 test("readonly sidebar shows the Jour J link (liens de lecture seulement)", () => {
   render(Sidebar, { route: "week", status: f.status });
   for (const h of ["week", "race", "stats", "connection"]) expect(document.querySelector(`a[href="#/${h}"]`)).not.toBeNull();
-  for (const h of ["goal", "setup", "proposal", "today", "plan"]) expect(document.querySelector(`a[href="#/${h}"]`)).toBeNull();
+  for (const h of ["goal", "setup", "proposal", "today", "plan", "parcours"]) expect(document.querySelector(`a[href="#/${h}"]`)).toBeNull();
   expect(actions()).toEqual([]);
 });
 
@@ -180,6 +180,8 @@ test("App : un hash de page de bureau est renvoyé vers une route autorisée", a
   render(App);
   await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
   location.hash = "#/setup";
+  await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
+  location.hash = "#/parcours";
   await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
 });
 

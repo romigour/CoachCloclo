@@ -1,0 +1,261 @@
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { JobState, RouteProposal } from "../lib/api";
+
+vi.mock("../components/parcours/RouteMap.svelte", () => import("../test/RouteMapStub.svelte"));
+vi.mock("../components/stats/EChart.svelte", () => import("../test/EChartStub.svelte"));
+
+import Parcours from "./Parcours.svelte";
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
+  return {
+    id, distance_km: 12.2, d_plus_m: 158, d_minus_m: 158, car_free_share: 0.92, reused_share: 0.03, forest_share: 0.4,
+    conforming: true, issues: [],
+    geometry: [[48.84, 2.43], [48.85, 2.44], [48.84, 2.43]],
+    profile: [{ km: 0, ele_m: 50 }, { km: 6, ele_m: 90 }, { km: 12.2, ele_m: 50 }],
+    ...over,
+  };
+}
+
+const running = (stage: JobState["stage"]): JobState => ({ id: "j1", status: "running", stage, error: null, result: null });
+const done = (proposals: RouteProposal[], message: string | null = null): JobState => ({
+  id: "j1", status: "done", stage: null, error: null, result: { proposals, message },
+});
+
+/** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée). */
+let states: JobState[] = [];
+let geocode: (q: string) => Response = () => json([]);
+let startReply: () => Response = () => json({ id: "j1" }, 202);
+const calls: { url: string; method: string; body: unknown }[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  calls.length = 0;
+  states = [done([prop("p1"), prop("p2"), prop("p3")])];
+  geocode = () => json([]);
+  startReply = () => json({ id: "j1" }, 202);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url === "/api/parcours/jobs" && method === "POST") return startReply();
+    if (url === "/api/parcours/jobs/j1") return json(states.length > 1 ? states.shift() : states[0]);
+    if (url.startsWith("/api/parcours/geocode")) return geocode(new URL(url, "http://x").searchParams.get("q") ?? "");
+    if (url === "/api/parcours/cache" && method === "DELETE") return json({ status: "cleared" });
+    return json({}, 404);
+  }));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+const map = () => screen.getByTestId("route-map");
+const clickMap = (lat: number, lon: number) => fireEvent(map(), new CustomEvent("mapclick", { detail: { lat, lon } }));
+const lastBody = (url: string) => calls.filter((c) => c.url === url && c.method !== "GET").at(-1)?.body;
+const stateCalls = () => calls.filter((c) => c.url === "/api/parcours/jobs/j1").length;
+const generateButton = () => screen.getByRole("button", { name: "Générer" });
+const cards = () => screen.queryAllByRole("button", { name: /Proposition \d/ });
+
+async function generate() {
+  await clickMap(48.84, 2.43);
+  await fireEvent.input(screen.getByLabelText(/Distance/), { target: { value: "12" } });
+  await fireEvent.click(generateButton());
+  await flush();
+}
+
+test("génère : envoie la requête attendue", async () => {
+  render(Parcours);
+  await generate();
+  expect(lastBody("/api/parcours/jobs")).toEqual({
+    kind: "loop", start: { lat: 48.84, lon: 2.43 }, distance_km: 12,
+    elevation: { mode: "flat" }, terrain: { car_free: true, forest: false }, count: 5,
+  });
+});
+
+test("D+ cible, forêt, sans voiture décoché : requête envoyée", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await fireEvent.click(screen.getByLabelText("Cible"));
+  await fireEvent.input(screen.getByLabelText(/D\+ visé/), { target: { value: "300" } });
+  await fireEvent.click(screen.getByLabelText("Sans voiture"));
+  await fireEvent.click(screen.getByLabelText("Forêt de préférence"));
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({
+    elevation: { mode: "target", d_plus_m: 300 }, terrain: { car_free: false, forest: true },
+  });
+});
+
+test("Générer désactivé sans départ ou avec une distance hors 3–60 km", async () => {
+  render(Parcours);
+  expect(generateButton()).toBeDisabled();
+  await clickMap(48.84, 2.43);
+  expect(generateButton()).toBeEnabled();
+  const distance = screen.getByLabelText(/Distance/);
+  expect(distance).toHaveAttribute("min", "3");
+  expect(distance).toHaveAttribute("max", "60");
+  await fireEvent.input(distance, { target: { value: "61" } });
+  expect(generateButton()).toBeDisabled();
+  await fireEvent.input(distance, { target: { value: "2" } });
+  expect(generateButton()).toBeDisabled();
+});
+
+test("A→B : distance masquée, second clic = arrivée, requête sans distance", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("A→B"));
+  expect(screen.queryByLabelText(/Distance/)).toBeNull();
+  await clickMap(48.84, 2.43);
+  expect(generateButton()).toBeDisabled(); // arrivée manquante
+  await clickMap(48.86, 2.47);
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+  expect(map().dataset.end).toBe(JSON.stringify({ lat: 48.86, lon: 2.47 }));
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({
+    kind: "a_to_b", start: { lat: 48.84, lon: 2.43 }, end: { lat: 48.86, lon: 2.47 }, distance_km: null, count: 3,
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Effacer les points" }));
+  expect(map().dataset.start).toBe("");
+  expect(map().dataset.end).toBe("");
+});
+
+test("dernier départ mémorisé", async () => {
+  const first = render(Parcours);
+  await clickMap(48.84, 2.43);
+  expect(JSON.parse(localStorage.getItem("parcours.start")!)).toEqual({ lat: 48.84, lon: 2.43 });
+  first.unmount();
+  render(Parcours);
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+});
+
+test("affiche l'étape pendant le calcul puis les fiches", async () => {
+  states = [running("zone"), running("graphe"), running("recherche"), done([prop("p1"), prop("p2"), prop("p3")])];
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Téléchargement de la zone…")).toBeInTheDocument();
+  expect(generateButton()).toBeDisabled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.getByText("Construction du graphe…")).toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.getByText("Recherche des parcours…")).toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(cards()).toHaveLength(3);
+  expect(screen.queryByText("Recherche des parcours…")).toBeNull();
+  const n = stateCalls();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stateCalls()).toBe(n); // sondage arrêté
+});
+
+test("sondage arrêté au démontage", async () => {
+  states = [running("zone")];
+  const { unmount } = render(Parcours);
+  await generate();
+  await vi.advanceTimersByTimeAsync(2000);
+  unmount();
+  const n = stateCalls();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stateCalls()).toBe(n);
+});
+
+test("fiche de contrôle : distance, D+, parts en pourcentage, badge conforme", async () => {
+  render(Parcours);
+  await generate();
+  const card = within(cards()[0]);
+  expect(card.getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
+  expect(card.getByText("✓ conforme")).toBeInTheDocument();
+  expect(card.getByText("sans voiture 92 %")).toBeInTheDocument();
+  expect(card.getByText("repris 3 %")).toBeInTheDocument();
+  expect(card.getByText("forêt 40 %")).toBeInTheDocument();
+});
+
+test("badge hors tolérance avec la raison", async () => {
+  states = [done([prop("p1", { conforming: false, d_plus_m: 380, issues: ["D+ 380 m pour 300 m demandés (+27 %)"] })])];
+  render(Parcours);
+  await generate();
+  const card = within(cards()[0]);
+  expect(card.getByText("⚠ hors tolérance")).toBeInTheDocument();
+  expect(card.getByText("D+ 380 m pour 300 m demandés (+27 %)")).toBeInTheDocument();
+});
+
+test("sélection : la première par défaut, clic sur une autre fiche", async () => {
+  states = [done([prop("p1"), prop("p2", { distance_km: 11.8 }), prop("p3")])];
+  render(Parcours);
+  await generate();
+  expect(cards()[0]).toHaveAttribute("aria-pressed", "true");
+  expect(map().dataset.selected).toBe("p1");
+  expect(map().dataset.proposals).toBe("p1,p2,p3");
+  await fireEvent.click(cards()[1]);
+  expect(cards()[1]).toHaveAttribute("aria-pressed", "true");
+  expect(cards()[0]).toHaveAttribute("aria-pressed", "false");
+  expect(map().dataset.selected).toBe("p2");
+  // profil d'altitude de la proposition choisie
+  const chart = screen.getByRole("img", { name: /Profil/ });
+  expect(JSON.parse(chart.dataset.option!).series[0].data).toEqual([[0, 50], [6, 90], [12.2, 50]]);
+});
+
+test("message quand aucune proposition", async () => {
+  states = [done([], "Aucune boucle de 12 km sans voiture ici ; essaie 10 km ou décoche Sans voiture")];
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Aucune boucle de 12 km sans voiture ici ; essaie 10 km ou décoche Sans voiture")).toBeInTheDocument();
+  expect(cards()).toHaveLength(0);
+  expect(screen.queryByRole("link", { name: "Télécharger le GPX" })).toBeNull();
+});
+
+test("erreur du job affichée", async () => {
+  states = [{ id: "j1", status: "error", stage: null, error: "Aucun chemin praticable près de ce point", result: null }];
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Aucun chemin praticable près de ce point")).toBeInTheDocument();
+  expect(generateButton()).toBeEnabled();
+});
+
+test("erreur de l'API au lancement affichée", async () => {
+  startReply = () => json({ code: "invalid", detail: "Le trajet est trop long" }, 422);
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Le trajet est trop long")).toBeInTheDocument();
+});
+
+test("lien GPX", async () => {
+  states = [done([prop("p1"), prop("p2")])];
+  render(Parcours);
+  await generate();
+  expect(screen.getByRole("link", { name: "Télécharger le GPX" })).toHaveAttribute("href", "/api/parcours/jobs/j1/proposals/p1.gpx");
+  await fireEvent.click(cards()[1]);
+  expect(screen.getByRole("link", { name: "Télécharger le GPX" })).toHaveAttribute("href", "/api/parcours/jobs/j1/proposals/p2.gpx");
+});
+
+test("recherche de lieu : appel après 300 ms, le résultat choisi devient le départ", async () => {
+  geocode = () => json([{ name: "Bois de Vincennes, Paris", lat: 48.83, lon: 2.44 }]);
+  render(Parcours);
+  await fireEvent.input(screen.getByLabelText("Rechercher un lieu"), { target: { value: "Vincennes" } });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(calls.some((c) => c.url.startsWith("/api/parcours/geocode"))).toBe(false);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(calls.filter((c) => c.url.startsWith("/api/parcours/geocode"))).toHaveLength(1);
+  await fireEvent.click(screen.getByRole("button", { name: "Bois de Vincennes, Paris" }));
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.83, lon: 2.44 }));
+});
+
+test("recherche de lieu indisponible : message sous le champ, formulaire utilisable", async () => {
+  geocode = () => json({ code: "parcours_unavailable", detail: "Le service de recherche de lieux est indisponible" }, 503);
+  render(Parcours);
+  await fireEvent.input(screen.getByLabelText("Rechercher un lieu"), { target: { value: "Vincennes" } });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(screen.getByText("Le service de recherche de lieux est indisponible")).toBeInTheDocument();
+  await clickMap(48.84, 2.43);
+  expect(generateButton()).toBeEnabled();
+});
+
+test("vider le cache des zones", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByRole("button", { name: "Vider le cache des zones" }));
+  await flush();
+  expect(calls.some((c) => c.url === "/api/parcours/cache" && c.method === "DELETE")).toBe(true);
+  expect(screen.getByText("Cache des zones vidé")).toBeInTheDocument();
+});

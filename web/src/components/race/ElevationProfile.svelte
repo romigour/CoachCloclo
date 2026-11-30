@@ -67,11 +67,13 @@
 
 {#if profile}
   <EChart {option} height="240px" label="Profil d'altitude du parcours, avec les segments et les ravitaillements" />
-  <ul class="legend">
-    <li><span class="swatch" style:background="var(--z4)"></span>Montée</li>
-    <li><span class="swatch" style:background="var(--z2)"></span>Descente</li>
-    <li><span class="swatch plat"></span>Plat</li>
-  </ul>
+  {#if segments.length}
+    <ul class="legend">
+      <li><span class="swatch" style:background="var(--z4)"></span>Montée</li>
+      <li><span class="swatch" style:background="var(--z2)"></span>Descente</li>
+      <li><span class="swatch plat"></span>Plat</li>
+    </ul>
+  {/if}
 {/if}
 
 <style>

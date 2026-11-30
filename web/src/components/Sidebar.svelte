@@ -50,6 +50,11 @@
     <a href="#/stats" class:active={route === "stats"} aria-current={route === "stats" ? "page" : undefined}>
       <Icon name="chart" /> Statistiques
     </a>
+    {#if !READONLY}
+      <a href="#/parcours" class:active={route === "parcours"} aria-current={route === "parcours" ? "page" : undefined}>
+        <Icon name="map" /> Parcours
+      </a>
+    {/if}
     {#if READONLY}
       <a href="#/connection" class:active={route === "connection"} aria-current={route === "connection" ? "page" : undefined}>
         <Icon name="settings" /> Connexion

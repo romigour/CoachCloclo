@@ -40,3 +40,12 @@ test("synchro en cours : nom, désactivé, icône qui tourne", () => {
   expect(button.getAttribute("aria-busy")).toBe("true");
   expect(button.classList.contains("spinning")).toBe(true);
 });
+
+test("le menu Parcours apparaît hors lecture seule, après Statistiques", () => {
+  render(Sidebar, { route: "parcours", status: null });
+  const link = screen.getByRole("link", { name: "Parcours" });
+  expect(link).toHaveAttribute("href", "#/parcours");
+  expect(link).toHaveAttribute("aria-current", "page");
+  const hrefs = [...document.querySelectorAll(".nav a")].map((a) => a.getAttribute("href"));
+  expect(hrefs.indexOf("#/parcours")).toBe(hrefs.indexOf("#/stats") + 1);
+});

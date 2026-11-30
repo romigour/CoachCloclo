@@ -52,11 +52,11 @@ class JobCancelled(Exception):
     """Le chargement a été annulé par l'appelant (exception interne, non CoachError)."""
 
 
-def _dlat(km: float) -> float:
+def dlat_km(km: float) -> float:
     return km / _KM_PAR_DEGRE
 
 
-def _dlon(km: float, lat: float) -> float:
+def dlon_km(km: float, lat: float) -> float:
     return km / (_KM_PAR_DEGRE * math.cos(math.radians(lat)))
 
 
@@ -65,14 +65,14 @@ def request_bbox(req: RouteRequest) -> Bbox:
     if req.kind == "loop":
         side = min(max(req.distance_km / 2, LOOP_SIDE_MIN_KM), LOOP_SIDE_MAX_KM)
         lat, lon = req.start.lat, req.start.lon
-        dlat, dlon = _dlat(side / 2), _dlon(side / 2, lat)
+        dlat, dlon = dlat_km(side / 2), dlon_km(side / 2, lat)
         return lat - dlat, lon - dlon, lat + dlat, lon + dlon
     a, b = req.start, req.end
     south, north = min(a.lat, b.lat), max(a.lat, b.lat)
     west, east = min(a.lon, b.lon), max(a.lon, b.lon)
-    dlat = _dlat(A_TO_B_MARGIN_KM)
+    dlat = dlat_km(A_TO_B_MARGIN_KM)
     # Marge en longitude calculée à la latitude la plus éloignée de l'équateur (la plus large).
-    dlon = _dlon(A_TO_B_MARGIN_KM, max(abs(south), abs(north)) + dlat)
+    dlon = dlon_km(A_TO_B_MARGIN_KM, max(abs(south), abs(north)) + dlat)
     return south - dlat, west - dlon, north + dlat, east + dlon
 
 

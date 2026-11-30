@@ -16,7 +16,8 @@ from coach.analysis.gpx import GpxError, analyze_gpx
 from coach.parcours.elevation import ZOOM, ElevationGrid
 from coach.parcours.geo import resample
 from coach.parcours.trace import to_gpx
-from coach.parcours.zone import Bbox, ZoneStore, _dlat, _dlon
+from coach.parcours.models import ZoneUnavailable
+from coach.parcours.zone import Bbox, ZoneStore, dlat_km, dlon_km
 
 SIGMAS = (1.0, 1.5, 2.0, 3.0)
 MARGIN_KM = 0.5
@@ -40,7 +41,7 @@ def _bbox(points: list[tuple[float, float]]) -> Bbox:
     lats = [p[0] for p in points]
     lons = [p[1] for p in points]
     mid = (min(lats) + max(lats)) / 2
-    dlat, dlon = _dlat(MARGIN_KM), _dlon(MARGIN_KM, mid)
+    dlat, dlon = dlat_km(MARGIN_KM), dlon_km(MARGIN_KM, mid)
     return min(lats) - dlat, min(lons) - dlon, max(lats) + dlat, max(lons) + dlon
 
 
@@ -65,7 +66,11 @@ def calibrate(
         gpx = gpxpy.parse(data)
         raw = [(p.latitude, p.longitude) for t in gpx.tracks for s in t.segments for p in s.points]
         points = resample(raw, STEP_M)
-        tiles = store.elevation_tiles(_bbox(raw))
+        try:
+            tiles = store.elevation_tiles(_bbox(raw))
+        except ZoneUnavailable as e:
+            warn(f"{Path(path).name} ignoré : {e}")
+            continue
         computed: dict[float, int] = {}
         for sigma in sigmas:
             grid = ElevationGrid.from_tiles(tiles, z=ZOOM, sigma=sigma)

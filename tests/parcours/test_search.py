@@ -1,0 +1,289 @@
+import time
+from itertools import combinations
+from random import Random
+
+import pytest
+
+from coach.parcours.graph import build_graph
+from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
+from coach.parcours.osm import PROFILES
+from coach.parcours.search import (
+    SEARCH_BUDGET_S,
+    CostParams,
+    astar,
+    edge_cost,
+    overlap,
+    rank,
+    search_a_to_b,
+    search_loops,
+)
+from coach.parcours.trace import Check
+from coach.parcours.zone import JobCancelled
+from tests.parcours.factories import (
+    FlatGrid,
+    HillGrid,
+    RampGrid,
+    grid_node,
+    grid_osm,
+    shortcut_osm,
+    straight_osm,
+)
+
+CENTER = grid_node(10, 10)
+
+
+def never() -> bool:
+    return False
+
+
+def params(car_free: bool = True, **kw) -> CostParams:
+    base = dict(
+        profile=PROFILES["car_free" if car_free else "soft"],
+        forest=False,
+        relief_mode="neutral",
+        k=0.0,
+        used={},
+    )
+    base.update(kw)
+    return CostParams(**base)
+
+
+def loop_req(
+    km: float, d_plus: int | None = None, mode: str | None = None, count: int = 5
+) -> RouteRequest:
+    if d_plus is not None:
+        elevation = ElevationGoal(mode="target", d_plus_m=d_plus)
+    else:
+        elevation = ElevationGoal(mode=mode or "flat")
+    return RouteRequest(
+        kind="loop",
+        start=LatLon(lat=45.0, lon=5.0),
+        distance_km=km,
+        elevation=elevation,
+        count=count,
+    )
+
+
+def a_to_b_req(car_free: bool = True) -> RouteRequest:
+    return RouteRequest(
+        kind="a_to_b",
+        start=LatLon(lat=45.0, lon=5.0),
+        end=LatLon(lat=45.01, lon=5.0),
+        terrain=TerrainPrefs(car_free=car_free),
+    )
+
+
+def grid(n: int = 20, step: float = 200, elevation=None):
+    return build_graph(grid_osm(n, step), elevation or FlatGrid(200))
+
+
+def hilly_grid():
+    return build_graph(grid_osm(20, 200), HillGrid(amplitude=40, wavelength_m=1600))
+
+
+def tiny_grid(total_km: float = 3):
+    # Grille 3 × 3 : 12 côtés ; pas = total / 12.
+    return build_graph(grid_osm(3, total_km * 1000 / 12), FlatGrid(200))
+
+
+def mk_check(**kw) -> Check:
+    base = dict(
+        distance_km=6.0,
+        d_plus_m=100,
+        d_minus_m=100,
+        reused_share=0.0,
+        car_free_share=1.0,
+        forest_share=0.0,
+        u_turns=0,
+        forbidden=0,
+        conforming=True,
+        rejected=False,
+        issues=[],
+    )
+    base.update(kw)
+    return Check(**base)
+
+
+# -- coût ------------------------------------------------------------------------
+
+
+def test_edge_cost_formula():
+    g = build_graph(straight_osm(1000, {"highway": "residential"}), RampGrid(0.05))
+    # 1 km à 5 % : 50 m de montée vers l'est.
+    assert edge_cost(g, 0, True, params()) == pytest.approx(1000 * 2.5)
+    p = params(relief_mode="climb", k=6.0)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * (1 - 6 * 0.05), rel=1e-3)
+    assert edge_cost(g, 0, False, p) == pytest.approx(1000 * 2.5)  # descente
+    p = params(relief_mode="climb", k=100.0)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * 0.3)
+    p = params(relief_mode="flat", k=12.0)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * (1 + 12 * 0.05), rel=1e-3)
+    p = params(forest=True, used={0: 4.0})
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * 1.5 * 5)
+
+
+# -- A* --------------------------------------------------------------------------
+
+
+def test_astar_prefers_trails_over_road():
+    g = build_graph(shortcut_osm(1.2, {"highway": "residential"}), FlatGrid(200))
+    path = astar(g, 1, 2, params(car_free=True))
+    assert path and all(g.edges[e].cls == "car_free" for e, _ in path)
+
+
+def test_soft_profile_takes_short_road_but_not_major_road():
+    g = build_graph(shortcut_osm(1.5, {"highway": "residential"}), FlatGrid(200))
+    assert [g.edges[e].cls for e, _ in astar(g, 1, 2, params(car_free=False))] == [
+        "small_road"
+    ]
+    assert all(g.edges[e].cls == "car_free" for e, _ in astar(g, 1, 2, params()))
+    g = build_graph(shortcut_osm(1.5, {"highway": "primary"}), FlatGrid(200))
+    assert all(
+        g.edges[e].cls == "car_free" for e, _ in astar(g, 1, 2, params(car_free=False))
+    )
+
+
+def test_astar_is_optimal_on_grid_and_continuous():
+    g = grid()
+    path = astar(g, grid_node(0, 0), grid_node(5, 7), params())
+    assert sum(g.edges[e].length_m for e, _ in path) == pytest.approx(12 * 200, rel=1e-3)
+    nodes = [g.edges[e].u if f else g.edges[e].v for e, f in path]
+    assert nodes[0] == grid_node(0, 0)
+    last_e, last_f = path[-1]
+    assert (g.edges[last_e].v if last_f else g.edges[last_e].u) == grid_node(5, 7)
+
+
+def test_astar_unreachable_returns_none():
+    g = build_graph(grid_osm(3, 200), FlatGrid(200))
+    other = build_graph(straight_osm(100), FlatGrid(200))
+    for e in other.edges:  # île isolée ajoutée telle quelle
+        e.id = len(g.edges)
+        e.u, e.v = 1, 2
+        g.add_edge(e)
+    assert astar(g, grid_node(0, 0, 3), 2, params()) is None
+
+
+# -- boucles ---------------------------------------------------------------------
+
+
+def test_loop_hits_distance_and_has_no_reuse():
+    res = search_loops(
+        grid(), CENTER, loop_req(km=6), time.monotonic() + 5, never, Random(1)
+    )
+    assert 3 <= len(res) <= 5
+    for _, c in res:
+        assert c.conforming and c.reused_share <= 0.10 and c.u_turns == 0
+        assert c.distance_km == pytest.approx(6, rel=0.05)
+
+
+def test_loops_are_diverse():
+    g = grid()
+    res = search_loops(g, CENTER, loop_req(km=6), time.monotonic() + 5, never, Random(2))
+    assert len(res) >= 3
+    for (a, _), (b, _) in combinations(res, 2):
+        assert overlap(g, a, b) <= 0.5
+
+
+def test_loop_search_is_deterministic():
+    runs = [
+        [p for p, _ in search_loops(grid(), CENTER, loop_req(km=6), time.monotonic() + 5,
+                                    never, Random(7))]
+        for _ in range(2)
+    ]
+    assert runs[0] == runs[1]
+
+
+def test_target_d_plus_on_hilly_grid():
+    res = search_loops(
+        hilly_grid(),
+        CENTER,
+        loop_req(km=6, d_plus=150),
+        time.monotonic() + 8,
+        never,
+        Random(1),
+    )
+    assert any(c.conforming for _, c in res)
+    assert all(abs(c.d_plus_m - 150) <= 30 for _, c in res if c.conforming)
+
+
+def test_flat_and_max_steer_d_plus_on_hilly_grid():
+    g = hilly_grid()
+    flat = search_loops(g, CENTER, loop_req(km=6, mode="flat", count=3),
+                        time.monotonic() + 5, never, Random(3))
+    g = hilly_grid()
+    climb = search_loops(g, CENTER, loop_req(km=6, mode="max", count=3),
+                         time.monotonic() + 5, never, Random(3))
+    assert flat and climb
+    assert max(c.d_plus_m for _, c in flat) < min(c.d_plus_m for _, c in climb)
+
+
+def test_flat_ranks_lowest_d_plus_first():
+    a = ([(0, True)], mk_check(d_plus_m=80, car_free_share=0.5))
+    b = ([(1, True)], mk_check(d_plus_m=20))
+    c = ([(2, True)], mk_check(d_plus_m=20, car_free_share=0.2))
+    d = ([(3, True)], mk_check(d_plus_m=5, conforming=False, issues=["x"]))
+    e = ([(4, True)], mk_check(d_plus_m=0, rejected=True, conforming=False))
+    assert rank([a, b, c, d, e], loop_req(6)) == [b, c, a, d]
+    assert rank([a, b, c, d, e], loop_req(6, mode="max")) == [a, b, c, d]
+
+
+def test_target_ranks_by_relative_gap():
+    near = ([(0, True)], mk_check(distance_km=6.1, d_plus_m=150))
+    far = ([(1, True)], mk_check(distance_km=5.8, d_plus_m=170))
+    assert rank([far, near], loop_req(6, d_plus=150)) == [near, far]
+
+
+def test_loop_no_conforming_returns_flagged_best():
+    res = search_loops(
+        tiny_grid(total_km=3),
+        grid_node(1, 1, 3),
+        loop_req(km=20),
+        time.monotonic() + 5,
+        never,
+        Random(1),
+    )
+    assert len(res) == 1
+    _, c = res[0]
+    assert not c.conforming and not c.rejected and c.issues
+
+
+def test_cancelled_returns_early():
+    with pytest.raises(JobCancelled):
+        search_loops(grid(), CENTER, loop_req(km=6), time.monotonic() + 5,
+                     lambda: True, Random(1))
+
+
+def test_deadline_is_respected():
+    t0 = time.monotonic()
+    search_loops(grid(), CENTER, loop_req(km=6, d_plus=150), t0 + 0.3, never, Random(1))
+    assert time.monotonic() - t0 < 0.3 + 1.0
+
+
+def test_six_km_loop_well_within_budget():
+    t0 = time.monotonic()
+    res = search_loops(grid(), CENTER, loop_req(km=6), t0 + SEARCH_BUDGET_S, never,
+                       Random(4))
+    assert res and time.monotonic() - t0 < SEARCH_BUDGET_S / 2
+
+
+# -- A→B -------------------------------------------------------------------------
+
+
+def test_a_to_b_variants_limited_to_3_and_distinct():
+    g = grid()
+    res = search_a_to_b(
+        g, grid_node(2, 2), grid_node(15, 12), a_to_b_req(), time.monotonic() + 5
+    )
+    assert 2 <= len(res) <= 3
+    for _, c in res:
+        assert not c.rejected and c.reused_share == 0 and c.u_turns == 0
+    for (a, _), (b, _) in combinations(res, 2):
+        assert overlap(g, a, b) <= 0.7
+    first = sum(g.edges[e].length_m for e, _ in res[0][0])
+    assert first == pytest.approx((13 + 10) * 200, rel=1e-3)
+
+
+def test_a_to_b_single_corridor_gives_one_variant():
+    g = build_graph(straight_osm(1000), FlatGrid(200))
+    res = search_a_to_b(g, 1, 2, a_to_b_req(), time.monotonic() + 5)
+    assert len(res) == 1

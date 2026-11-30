@@ -390,3 +390,99 @@ def test_interrupted_write_leaves_no_cache_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX)
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+# --- Correctifs de revue ---
+
+
+def test_overpass_runtime_error_remark_tries_fallback():
+    log = []
+    tronque = {"remark": "runtime error: Query timed out", "elements": []}
+
+    def handler(request):
+        if request.url.host == PRIMARY:
+            return httpx.Response(200, json=tronque)
+        return httpx.Response(200, json={"elements": [{"type": "way", "id": 7}]})
+
+    dl = HttpDownloader(transport=_transport(handler, log))
+    assert dl.overpass("q") == {"elements": [{"type": "way", "id": 7}]}
+    assert [r.url.host for r in log] == [PRIMARY, FALLBACK]
+
+    log.clear()
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json=tronque), log))
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.overpass("q")
+    assert str(exc.value) == SATURE
+    assert len(log) == 2
+
+
+@pytest.mark.parametrize("body", [{}, {"error": "proxy"}, {"elements": None}, [1, 2]])
+def test_overpass_reply_without_elements_list_is_a_failure(body):
+    log = []
+
+    def handler(request):
+        if request.url.host == PRIMARY:
+            return httpx.Response(200, json=body)
+        return httpx.Response(200, json={"elements": []})
+
+    assert HttpDownloader(transport=_transport(handler, log)).overpass("q") == {"elements": []}
+    assert len(log) == 2
+
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.overpass("q")
+    assert str(exc.value) == SATURE
+
+
+def test_reply_without_elements_never_cached(tmp_path):
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    with pytest.raises(ZoneUnavailable):
+        ZoneStore(tmp_path, dl, now=Clock(T0)).load(BBOX)
+    assert not list(tmp_path.rglob("*.json.gz*"))
+
+
+class FailingOverpass(FakeDownloader):
+    def __init__(self):
+        super().__init__()
+        self.fail = False
+
+    def overpass(self, query):
+        if self.fail:
+            self.overpass_calls += 1
+            raise ZoneUnavailable(SATURE)
+        return super().overpass(query)
+
+
+def test_stale_tile_used_when_refresh_fails(tmp_path):
+    fake = FailingOverpass()
+    clock = Clock(T0)
+    store = ZoneStore(tmp_path, fake, now=clock)
+    osm1, _ = store.load(BBOX)
+    fake.fail = True
+    clock.t = T0 + timedelta(days=91)
+    osm2, _ = store.load(BBOX)
+    assert fake.overpass_calls == 2  # le rafraîchissement a bien été tenté
+    assert [w.id for w in osm2.ways] == [w.id for w in osm1.ways]
+    # le fichier périmé est conservé tel quel : nouvel essai au prochain chargement
+    store.load(BBOX)
+    assert fake.overpass_calls == 3
+
+
+def test_missing_tile_still_fails_when_download_fails(tmp_path):
+    fake = FailingOverpass()
+    fake.fail = True
+    with pytest.raises(ZoneUnavailable):
+        ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+
+
+def test_connect_timeout_means_no_connection():
+    def handler(request):
+        raise httpx.ConnectTimeout("injoignable", request=request)
+
+    dl = HttpDownloader(transport=httpx.MockTransport(handler))
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.overpass("q")
+    assert str(exc.value) == HORS_LIGNE
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.elevation_tile(13, 1, 2)
+    assert str(exc.value) == HORS_LIGNE

@@ -115,11 +115,17 @@ class HttpDownloader:
         self._overpass_urls = overpass_urls
 
     def overpass(self, query: str) -> dict:
-        """Une tentative par serveur ; repli sur 429, 5xx, délai ou réponse illisible."""
+        """Une tentative par serveur ; repli sur 429, 5xx, délai ou réponse inexploitable.
+
+        Est inexploitable une réponse qui n'est pas un objet JSON avec une liste
+        `elements`, ou dont le `remark` signale une « runtime error » (Overpass tronqué).
+        """
         hors_ligne = True
         for url in self._overpass_urls:
             try:
                 r = self._client.post(url, data={"data": query}, timeout=OVERPASS_TIMEOUT_S)
+            except httpx.ConnectTimeout:
+                continue  # serveur injoignable : comme une absence de connexion
             except httpx.TimeoutException:
                 hors_ligne = False
                 continue
@@ -132,7 +138,7 @@ class HttpDownloader:
                 payload = r.json()
             except ValueError:
                 continue
-            if isinstance(payload, dict):
+            if _overpass_exploitable(payload):
                 return payload
         raise ZoneUnavailable(HORS_LIGNE if hors_ligne else SATURE)
 
@@ -140,6 +146,8 @@ class HttpDownloader:
         url = TERRARIUM_URL.format(z=z, x=x, y=y)
         try:
             r = self._client.get(url, timeout=TILE_TIMEOUT_S)
+        except httpx.ConnectTimeout as e:
+            raise ZoneUnavailable(HORS_LIGNE) from e
         except httpx.TimeoutException as e:
             raise ZoneUnavailable(SATURE) from e
         except httpx.TransportError as e:
@@ -149,6 +157,14 @@ class HttpDownloader:
         if r.status_code != 200:
             raise ZoneUnavailable(SATURE)
         return r.content
+
+
+def _overpass_exploitable(payload: object) -> bool:
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("elements"), list)
+        and "runtime error" not in str(payload.get("remark") or "")
+    )
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -186,18 +202,18 @@ class ZoneStore:
     def _osm_path(self, i: int, j: int) -> Path:
         return self.root / "osm" / f"{i}_{j}.json.gz"
 
-    def _read_osm(self, path: Path) -> dict | None:
-        """Charge un carreau en cache encore frais, None s'il manque, est périmé ou illisible."""
+    def _read_osm(self, path: Path) -> tuple[dict | None, bool]:
+        """(payload en cache, frais) ; (None, False) s'il manque ou est illisible."""
         try:
             with gzip.open(path, "rt", encoding="utf-8") as f:
                 doc = json.load(f)
             fetched_at = datetime.fromisoformat(doc["fetched_at"])
             payload = doc["payload"]
+            if not isinstance(payload, dict):
+                raise TypeError("payload")
         except (OSError, ValueError, KeyError, TypeError, EOFError):
-            return None
-        if self._now() - fetched_at > OSM_MAX_AGE:
-            return None
-        return payload
+            return None, False
+        return payload, self._now() - fetched_at <= OSM_MAX_AGE
 
     def _fetch_osm(self, i: int, j: int) -> dict:
         south, west = i * TILE_DEG, j * TILE_DEG
@@ -258,11 +274,21 @@ class ZoneStore:
 
         # OSM : un appel Overpass par carreau manquant ou périmé, séquentiellement.
         cases = carreaux(bbox)
-        payloads = {c: self._read_osm(self._osm_path(*c)) for c in cases}
-        manquants = [c for c in cases if payloads[c] is None]
+        payloads: dict[tuple[int, int], dict | None] = {}
+        manquants = []
+        for c in cases:
+            payload, frais = self._read_osm(self._osm_path(*c))
+            payloads[c] = payload
+            if not frais:
+                manquants.append(c)
         for k, c in enumerate(manquants, 1):
             avant_telechargement(f"Téléchargement des chemins ({k}/{len(manquants)})")
-            payloads[c] = self._fetch_osm(*c)
+            try:
+                payloads[c] = self._fetch_osm(*c)
+            except ZoneUnavailable:
+                if payloads[c] is None:
+                    raise  # jamais téléchargé : rien pour se rabattre
+                # Périmé mais utilisable : mieux vaut d'anciennes données que rien.
         osm = _fusionner([parse_overpass(payloads[c]) for c in cases])
 
         # Altitude : emprise + 1 tuile de marge (le flou rend les bords inutilisables).

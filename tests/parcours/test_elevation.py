@@ -67,14 +67,48 @@ def _ramp(offset):
     return np.tile(np.arange(256, dtype=np.float32) + offset, (256, 1))
 
 
+def _vramp(offset):
+    return _ramp(offset).T.copy()
+
+
+X0, Y0 = 4149, 2818
+
+
 def test_sample_bilinear_on_ramp_across_two_tiles():
-    x0, y0 = 4149, 2818
-    grid = ElevationGrid.from_tiles(
-        {(x0, y0): _ramp(0), (x0 + 1, y0): _ramp(256)}, sigma=0
-    )
-    lat, lon = _pixel_latlon(x0, y0, px=255.5, py=10)
-    assert grid.covers(lat, lon)
+    # data[r, c] est au centre de pixel (c + 0.5) : à la frontière (px=256) on attend 255.5
+    grid = ElevationGrid.from_tiles({(X0, Y0): _ramp(0), (X0 + 1, Y0): _ramp(256)}, sigma=0)
+    lat, lon = _pixel_latlon(X0 + 1, Y0, px=0.0, py=10)
     assert grid.sample(lat, lon) == pytest.approx(255.5, abs=0.01)
+    lat, lon = _pixel_latlon(X0, Y0, px=100.5, py=10)  # centre de pixel
+    assert grid.sample(lat, lon) == pytest.approx(100.0, abs=0.01)
+    lat, lon = _pixel_latlon(X0, Y0, px=100.0, py=10)  # entre deux pixels
+    assert grid.sample(lat, lon) == pytest.approx(99.5, abs=0.01)
+
+
+def test_sample_bilinear_on_vertical_ramp_across_two_tiles():
+    grid = ElevationGrid.from_tiles({(X0, Y0): _vramp(0), (X0, Y0 + 1): _vramp(256)}, sigma=0)
+    lat, lon = _pixel_latlon(X0, Y0 + 1, px=10, py=0.0)
+    assert grid.sample(lat, lon) == pytest.approx(255.5, abs=0.01)
+    lat, lon = _pixel_latlon(X0, Y0, px=10, py=50.5)
+    assert grid.sample(lat, lon) == pytest.approx(50.0, abs=0.01)
+
+
+def test_hole_in_mosaic_is_not_covered():
+    grid = ElevationGrid.from_tiles(
+        {(X0, Y0): np.full((256, 256), 50.0), (X0 + 2, Y0): np.full((256, 256), 80.0)}
+    )
+    lat, lon = _pixel_latlon(X0 + 1, Y0, px=128, py=128)
+    assert not grid.covers(lat, lon)
+    with pytest.raises(ValueError):
+        grid.sample(lat, lon)
+    # contamination par le flou : juste à côté du trou, invalide aussi
+    lat, lon = _pixel_latlon(X0, Y0, px=250, py=128)
+    assert not grid.covers(lat, lon)
+    # loin du trou : valeur vraie
+    lat, lon = _pixel_latlon(X0, Y0, px=100, py=128)
+    assert grid.sample(lat, lon) == pytest.approx(50.0)
+    lat, lon = _pixel_latlon(X0 + 2, Y0, px=100, py=128)
+    assert grid.sample(lat, lon) == pytest.approx(80.0)
 
 
 def test_covers_false_outside_mosaic():

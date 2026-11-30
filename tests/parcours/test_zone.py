@@ -1,0 +1,392 @@
+import gzip
+import io
+import json
+import re
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from PIL import Image
+
+from coach.parcours.elevation import tiles_for_bbox
+from coach.parcours.geo import haversine_m
+from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.zone import (
+    OSM_MAX_AGE,
+    TILE_DEG,
+    HttpDownloader,
+    JobCancelled,
+    ZoneStore,
+    carreaux,
+    request_bbox,
+)
+from coach.version import app_version
+
+BBOX = (45.01, 5.01, 45.02, 5.02)  # un seul carreau OSM
+BBOX_TWO_TILES = (45.05, 5.01, 45.15, 5.02)  # deux carreaux OSM (450 et 451)
+T0 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+SATURE = "Le service de cartes est saturé, réessaie dans une minute"
+HORS_LIGNE = "Pas de connexion Internet : impossible de télécharger la zone"
+
+
+def _png(alt=100.0):
+    v = int(round((alt + 32768) * 256))
+    rgb = (v >> 16, (v >> 8) & 255, v & 255)
+    buf = io.BytesIO()
+    Image.new("RGB", (256, 256), rgb).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+PNG = _png()
+
+
+def _way(wid, lat, lon):
+    return {
+        "type": "way", "id": wid, "nodes": [wid * 10, wid * 10 + 1],
+        "tags": {"highway": "path"},
+        "geometry": [{"lat": lat, "lon": lon}, {"lat": lat + 0.001, "lon": lon + 0.001}],
+    }
+
+
+class FakeDownloader:
+    """Sert des réponses figées et compte les appels."""
+
+    def __init__(self, payload=None, missing_tiles=()):
+        self.overpass_calls = 0
+        self.tile_calls = 0
+        self.queries = []
+        self.payload = payload
+        self.missing_tiles = set(missing_tiles)
+
+    def overpass(self, query):
+        self.overpass_calls += 1
+        self.queries.append(query)
+        if self.payload is not None:
+            return self.payload
+        # Une voie propre au carreau + la voie 42 partagée par tous les carreaux.
+        south, west = map(float, re.search(r"\(([-\d.]+),([-\d.]+),", query).groups())
+        return {"elements": [_way(self.overpass_calls, south + 0.01, west + 0.01),
+                             _way(42, 45.1, 5.015)]}
+
+    def elevation_tile(self, z, x, y):
+        self.tile_calls += 1
+        if (x, y) in self.missing_tiles:
+            return None
+        return PNG
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def loop(d):
+    return RouteRequest(kind="loop", start={"lat": 45.0, "lon": 5.0}, distance_km=d)
+
+
+def _side_km(b):
+    s, w, n, e = b
+    mid = (s + n) / 2
+    ns = haversine_m((s, w), (n, w)) / 1000
+    ew = haversine_m((mid, w), (mid, e)) / 1000
+    assert ns == pytest.approx(ew, rel=0.02)
+    return ns
+
+
+def test_constants():
+    assert TILE_DEG == 0.1
+    assert OSM_MAX_AGE == timedelta(days=90)
+
+
+def test_request_bbox_loop_side_is_clamped():
+    assert _side_km(request_bbox(loop(4))) == pytest.approx(6, rel=0.02)
+    assert _side_km(request_bbox(loop(24))) == pytest.approx(12, rel=0.02)
+    assert _side_km(request_bbox(loop(60))) == pytest.approx(30, rel=0.02)
+
+
+def test_request_bbox_loop_centred_on_start():
+    s, w, n, e = request_bbox(loop(24))
+    assert (s + n) / 2 == pytest.approx(45.0)
+    assert (w + e) / 2 == pytest.approx(5.0)
+
+
+def test_request_bbox_a_to_b_margin_2km():
+    req = RouteRequest(kind="a_to_b", start={"lat": 45.0, "lon": 5.0},
+                       end={"lat": 45.1, "lon": 4.9})
+    s, w, n, e = request_bbox(req)
+    assert haversine_m((s, 5.0), (45.0, 5.0)) == pytest.approx(2000, rel=0.02)
+    assert haversine_m((n, 5.0), (45.1, 5.0)) == pytest.approx(2000, rel=0.02)
+    assert haversine_m((45.1, w), (45.1, 4.9)) >= 1990
+    assert haversine_m((45.0, e), (45.0, 5.0)) >= 1990
+
+
+def test_carreaux_cover_bbox():
+    assert carreaux((45.05, 1.95, 45.15, 2.05)) == [(450, 19), (450, 20), (451, 19), (451, 20)]
+
+
+def test_carreaux_float_boundary_and_negative():
+    assert carreaux((45.3, -0.05, 45.35, -0.01)) == [(453, -1)]
+
+
+def test_only_missing_tiles_downloaded(tmp_path):
+    fake = FakeDownloader()
+    store = ZoneStore(tmp_path, fake, now=Clock(T0))
+    osm, grid = store.load(BBOX)
+    n, t = fake.overpass_calls, fake.tile_calls
+    assert n == 1 and t > 0
+    assert (tmp_path / "osm" / "450_50.json.gz").exists()
+    assert grid.covers(45.015, 5.015)
+    assert grid.sample(45.015, 5.015) == pytest.approx(100.0, abs=0.01)
+    store.load(BBOX)
+    assert fake.overpass_calls == n  # tout en cache
+    assert fake.tile_calls == t
+
+
+def test_osm_cache_file_format(tmp_path):
+    ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX)
+    with gzip.open(tmp_path / "osm" / "450_50.json.gz", "rt", encoding="utf-8") as f:
+        doc = json.load(f)
+    assert datetime.fromisoformat(doc["fetched_at"]) == T0
+    assert "elements" in doc["payload"]
+    assert list((tmp_path / "elevation" / "13").glob("*/*.png"))
+
+
+def test_overpass_query_covers_the_tile(tmp_path):
+    fake = FakeDownloader()
+    ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+    assert "(45.000000,5.000000,45.100000,5.100000)" in fake.queries[0]
+
+
+def test_osm_tile_refreshed_after_90_days(tmp_path):
+    fake = FakeDownloader()
+    clock = Clock(T0)
+    store = ZoneStore(tmp_path, fake, now=clock)
+    store.load(BBOX)
+    clock.t = T0 + timedelta(days=89)
+    store.load(BBOX)
+    assert fake.overpass_calls == 1
+    t = fake.tile_calls
+    clock.t = T0 + timedelta(days=91)
+    store.load(BBOX)
+    assert fake.overpass_calls == 2
+    assert fake.tile_calls == t  # l'altitude n'est jamais périmée
+
+
+def test_way_across_tiles_is_stitched(tmp_path):
+    fake_two_tiles = FakeDownloader()
+    osm, _ = ZoneStore(tmp_path, fake_two_tiles, now=Clock(T0)).load(BBOX_TWO_TILES)
+    assert fake_two_tiles.overpass_calls == 2
+    ids = [w.id for w in osm.ways]
+    assert ids.count(42) == 1
+    assert len(ids) == 3
+
+
+def test_elevation_grid_has_one_tile_margin(tmp_path):
+    fake = FakeDownloader()
+    ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+    inner = tiles_for_bbox(*BBOX)
+    xs = {x for x, _ in inner}
+    ys = {y for _, y in inner}
+    expected = (max(xs) - min(xs) + 3) * (max(ys) - min(ys) + 3)
+    assert fake.tile_calls == expected
+
+
+def test_missing_elevation_tile_is_skipped_and_remembered(tmp_path):
+    inner = tiles_for_bbox(*BBOX)
+    x0 = min(x for x, _ in inner) - 1
+    y0 = min(y for _, y in inner) - 1
+    fake = FakeDownloader(missing_tiles={(x0, y0)})  # coin de la marge : mer
+    store = ZoneStore(tmp_path, fake, now=Clock(T0))
+    _, grid = store.load(BBOX)
+    assert grid.covers(45.015, 5.015)
+    t = fake.tile_calls
+    store.load(BBOX)
+    assert fake.tile_calls == t
+
+
+def test_no_elevation_at_all_is_unavailable(tmp_path):
+    inner = tiles_for_bbox(*BBOX)
+    xs = range(min(x for x, _ in inner) - 1, max(x for x, _ in inner) + 2)
+    ys = range(min(y for _, y in inner) - 1, max(y for _, y in inner) + 2)
+    fake = FakeDownloader(missing_tiles={(x, y) for x in xs for y in ys})
+    with pytest.raises(ZoneUnavailable):
+        ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+
+
+def test_runtime_error_payload_is_not_cached(tmp_path):
+    fake = FakeDownloader(payload={"remark": "runtime error: out of memory", "elements": []})
+    store = ZoneStore(tmp_path, fake, now=Clock(T0))
+    with pytest.raises(ZoneUnavailable, match="saturé"):
+        store.load(BBOX)
+    assert not (tmp_path / "osm" / "450_50.json.gz").exists()
+    assert not list(tmp_path.rglob("*.json.gz*"))  # ni cache ni fichier temporaire
+    assert not list(tmp_path.rglob(".tmp-*"))
+    fake.payload = None
+    store.load(BBOX)
+    assert fake.overpass_calls == 2
+
+
+def test_corrupt_cache_file_is_redownloaded(tmp_path):
+    fake = FakeDownloader()
+    store = ZoneStore(tmp_path, fake, now=Clock(T0))
+    store.load(BBOX)
+    (tmp_path / "osm" / "450_50.json.gz").write_bytes(b"pas du gzip")
+    store.load(BBOX)
+    assert fake.overpass_calls == 2
+
+
+def test_progress_reported(tmp_path):
+    messages = []
+    ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX, progress=messages.append)
+    assert messages
+    assert all(isinstance(m, str) for m in messages)
+
+
+def test_cancelled_stops_download(tmp_path):
+    fake = FakeDownloader()
+    store = ZoneStore(tmp_path, fake, now=Clock(T0))
+    with pytest.raises(JobCancelled):
+        store.load(BBOX_TWO_TILES, cancelled=lambda: fake.overpass_calls >= 1)
+    assert fake.overpass_calls == 1
+    assert fake.tile_calls == 0
+
+
+def test_job_cancelled_is_not_a_coach_error():
+    from coach.services import CoachError
+
+    assert not issubclass(JobCancelled, CoachError)
+
+
+def test_clear_empties_cache(tmp_path):
+    root = tmp_path / "parcours"
+    fake = FakeDownloader()
+    store = ZoneStore(root, fake, now=Clock(T0))
+    store.load(BBOX)
+    store.clear()
+    assert root.exists() and not list(root.iterdir())
+    store.load(BBOX)
+    assert fake.overpass_calls == 2
+
+
+def test_default_store(monkeypatch, tmp_path):
+    from coach.parcours.zone import default_store
+
+    monkeypatch.setenv("COACH_HOME", str(tmp_path))
+    store = default_store()
+    assert store.root == tmp_path / "parcours"
+    assert isinstance(store.downloader, HttpDownloader)
+
+
+# --- HttpDownloader (httpx.MockTransport, jamais de réseau) ---
+
+PRIMARY = "overpass-api.de"
+FALLBACK = "overpass.kumi.systems"
+
+
+def _transport(handler, log):
+    def wrapped(request):
+        log.append(request)
+        return handler(request)
+
+    return httpx.MockTransport(wrapped)
+
+
+def test_overpass_fallback_then_error():
+    log = []
+
+    def primary_429(request):
+        if request.url.host == PRIMARY:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"elements": [{"type": "way", "id": 1}]})
+
+    dl = HttpDownloader(transport=_transport(primary_429, log))
+    assert dl.overpass("[out:json];") == {"elements": [{"type": "way", "id": 1}]}
+    assert [r.url.host for r in log] == [PRIMARY, FALLBACK]
+    assert log[0].method == "POST"
+    assert log[0].headers["User-Agent"] == f"CoachCloclo/{app_version()}"
+    assert b"data=" in log[0].content
+
+    log.clear()
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log))
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.overpass("[out:json];")
+    assert str(exc.value) == SATURE
+    assert len(log) == 2  # une tentative par serveur, pas de boucle
+
+
+def test_overpass_primary_ok_no_fallback():
+    log = []
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json={"elements": []}), log))
+    assert dl.overpass("q") == {"elements": []}
+    assert len(log) == 1
+
+
+def test_overpass_timeout_then_fallback():
+    log = []
+
+    def handler(request):
+        if request.url.host == PRIMARY:
+            raise httpx.ReadTimeout("trop long", request=request)
+        return httpx.Response(200, json={"elements": []})
+
+    assert HttpDownloader(transport=_transport(handler, log)).overpass("q") == {"elements": []}
+    assert len(log) == 2
+
+
+def test_overpass_no_connection():
+    def handler(request):
+        raise httpx.ConnectError("pas de réseau", request=request)
+
+    with pytest.raises(ZoneUnavailable) as exc:
+        HttpDownloader(transport=httpx.MockTransport(handler)).overpass("q")
+    assert str(exc.value) == HORS_LIGNE
+
+
+def test_overpass_invalid_json_is_saturated():
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html>")))
+    with pytest.raises(ZoneUnavailable, match="saturé"):
+        dl.overpass("q")
+
+
+def test_elevation_tile_ok_404_and_errors():
+    log = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/13/1/2.png"):
+            return httpx.Response(200, content=PNG)
+        if path.endswith("/13/1/3.png"):
+            return httpx.Response(404)
+        return httpx.Response(503)
+
+    dl = HttpDownloader(transport=_transport(handler, log))
+    assert dl.elevation_tile(13, 1, 2) == PNG
+    assert str(log[0].url) == "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/13/1/2.png"
+    assert log[0].headers["User-Agent"] == f"CoachCloclo/{app_version()}"
+    assert dl.elevation_tile(13, 1, 3) is None
+    with pytest.raises(ZoneUnavailable):
+        dl.elevation_tile(13, 1, 4)
+
+
+def test_elevation_tile_no_connection():
+    def handler(request):
+        raise httpx.ConnectError("pas de réseau", request=request)
+
+    with pytest.raises(ZoneUnavailable) as exc:
+        HttpDownloader(transport=httpx.MockTransport(handler)).elevation_tile(13, 1, 2)
+    assert str(exc.value) == HORS_LIGNE
+
+
+def test_interrupted_write_leaves_no_cache_file(tmp_path, monkeypatch):
+    import coach.parcours.zone as zone
+
+    def boom(src, dst):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(zone.os, "replace", boom)
+    with pytest.raises(OSError):
+        ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX)
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]

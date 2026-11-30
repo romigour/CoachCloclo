@@ -7,6 +7,7 @@ from coach.parcours.osm import (
     overpass_query,
     parse_overpass,
 )
+from coach.parcours.models import ZoneUnavailable
 
 
 @pytest.mark.parametrize(
@@ -34,6 +35,20 @@ from coach.parcours.osm import (
         ({"highway": "path", "disused:highway": "path"}, None),
         ({"highway": "bus_stop"}, None),
         ({"name": "x"}, None),
+        ({"highway": "track", "access": "customers"}, None),
+        ({"highway": "track", "access": "permit"}, None),
+        ({"highway": "service", "access": "delivery"}, None),
+        ({"highway": "track", "access": "agricultural"}, None),
+        ({"highway": "track", "access": "forestry"}, None),
+        ({"highway": "track", "access": "forestry", "foot": "yes"}, "car_free"),
+        ({"highway": "track", "access": "agricultural", "foot": "designated"}, "car_free"),
+        ({"highway": "residential", "access": "permit", "foot": "permissive"}, "car_free"),
+        ({"highway": "residential", "motor_vehicle": "private"}, "car_free"),
+        ({"highway": "residential", "motor_vehicle": "agricultural"}, "car_free"),
+        ({"highway": "unclassified", "motor_vehicle": "forestry"}, "car_free"),
+        ({"highway": "service", "motor_vehicle": "no"}, "car_free"),
+        ({"highway": "residential", "motorcar": "no"}, "car_free"),
+        ({"highway": "residential", "motor_vehicle": "yes"}, "small_road"),
     ],
 )
 def test_classify(tags, expected):
@@ -51,9 +66,22 @@ def test_profiles_never_favour_roads():
 def test_overpass_query():
     q = overpass_query(45.0, 5.0, 45.1, 5.1)
     assert "[out:json][timeout:90]" in q
-    assert "45.0,5.0,45.1,5.1" in q
+    assert "45.000000,5.000000,45.100000,5.100000" in q
     assert "out body geom" in q
     assert '"highway"' in q and "forest" in q and "wood" in q and "relation" in q
+
+
+def test_overpass_query_fixed_decimals_and_server_side_filters():
+    q = overpass_query(45.0, 5.0, 45.1, 0.00001)
+    assert "45.000000,5.000000,45.100000,0.000010" in q
+    assert "e-" not in q
+    assert (
+        'way["highway"]["highway"!~"^(motorway|trunk|motorway_link|trunk_link|'
+        "construction|proposed|raceway|bus_guideway|abandoned|disused|platform|"
+        'bus_stop|elevator|corridor)$"]' in q
+    )
+    assert 'relation["type"="multipolygon"]["landuse"="forest"]' in q
+    assert 'relation["type"="multipolygon"]["natural"="wood"]' in q
 
 
 def _geom(pts):
@@ -88,6 +116,37 @@ def test_parse_overpass_filters_and_collects_forests():
     assert data.ways[0].tags == {"highway": "path"}
     assert len(data.forests) == 2
     assert any(len(r) >= 4 and r[0] == r[-1] for r in data.forests)
+
+
+def test_parse_overpass_runtime_error_is_unavailable():
+    payload = {
+        "remark": "runtime error: Query timed out in \"query\" at line 1 after 91 seconds.",
+        "elements": [
+            {"type": "way", "id": 1, "nodes": [10, 11], "tags": {"highway": "path"},
+             "geometry": _geom([(45.0, 5.0), (45.01, 5.01)])},
+        ],
+    }
+    with pytest.raises(ZoneUnavailable) as exc:
+        parse_overpass(payload)
+    assert str(exc.value) == "Le service de cartes est saturé, réessaie dans une minute"
+
+
+def test_parse_overpass_other_remark_is_fine():
+    assert parse_overpass({"remark": "note", "elements": []}).ways == []
+
+
+def test_parse_overpass_drops_inconsistent_geometry():
+    payload = {
+        "elements": [
+            {"type": "way", "id": 1, "nodes": [10, 11, 12], "tags": {"highway": "path"},
+             "geometry": [{"lat": 45.0, "lon": 5.0}, None, {"lat": 45.02, "lon": 5.02}]},
+            {"type": "way", "id": 2, "nodes": [10, 11, 12], "tags": {"highway": "path"},
+             "geometry": _geom([(45.0, 5.0), (45.01, 5.01)])},
+            {"type": "way", "id": 3, "nodes": [10, 11], "tags": {"highway": "path"},
+             "geometry": _geom([(45.0, 5.0), (45.01, 5.01)])},
+        ]
+    }
+    assert [w.id for w in parse_overpass(payload).ways] == [3]
 
 
 def test_forest_index_contains():

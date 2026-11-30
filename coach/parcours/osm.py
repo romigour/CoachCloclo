@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from coach.parcours.models import ZoneUnavailable
+
 CostClass = Literal[
     "car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"
 ]
@@ -37,6 +39,18 @@ _SMALL = {"residential", "unclassified"}
 _ROAD = {"tertiary", "tertiary_link"}
 _MAJOR = {"secondary", "secondary_link", "primary", "primary_link"}
 _FOOT_OK = {"yes", "designated", "permissive"}
+# Accès restreint : la voie est exclue sauf autorisation explicite des piétons.
+_ACCES_RESTREINT = {
+    "private", "no", "customers", "permit", "delivery", "agricultural", "forestry",
+}
+# Véhicules motorisés interdits ou réservés : voie considérée sans voitures.
+_MOTEUR_RESTREINT = {"private", "agricultural", "forestry", "no"}
+# Valeurs `highway` jamais retenues, filtrées dès la requête Overpass.
+_EXCLUS_SERVEUR = (
+    "motorway|trunk|motorway_link|trunk_link|construction|proposed|raceway|"
+    "bus_guideway|abandoned|disused|platform|bus_stop|elevator|corridor"
+)
+SATURE = "Le service de cartes est saturé, réessaie dans une minute"
 
 
 def classify(tags: dict[str, str]) -> CostClass | None:
@@ -51,7 +65,7 @@ def classify(tags: dict[str, str]) -> CostClass | None:
     foot = tags.get("foot")
     if foot in ("no", "private"):
         return None
-    acces_ferme = tags.get("access") in ("private", "no")
+    acces_ferme = tags.get("access") in _ACCES_RESTREINT
     if acces_ferme and foot not in _FOOT_OK:
         return None
     if hw == "steps":
@@ -63,7 +77,11 @@ def classify(tags: dict[str, str]) -> CostClass | None:
     if not connu:
         return None
     # Accès réservé aux piétons ou interdit aux véhicules motorisés.
-    if tags.get("motor_vehicle") == "no" or acces_ferme:
+    if (
+        tags.get("motor_vehicle") in _MOTEUR_RESTREINT
+        or tags.get("motorcar") == "no"
+        or acces_ferme
+    ):
         return "car_free"
     if hw == "service":
         if tags.get("service") in ("driveway", "parking_aisle"):
@@ -84,14 +102,14 @@ def classify(tags: dict[str, str]) -> CostClass | None:
 
 def overpass_query(south: float, west: float, north: float, east: float) -> str:
     """Requête Overpass : voies `highway` (ids de nœuds + géométrie) et forêts."""
-    bbox = f"{south},{west},{north},{east}"
+    bbox = f"{south:.6f},{west:.6f},{north:.6f},{east:.6f}"
     return (
         "[out:json][timeout:90];("
-        f'way["highway"]({bbox});'
+        f'way["highway"]["highway"!~"^({_EXCLUS_SERVEUR})$"]({bbox});'
         f'way["landuse"="forest"]({bbox});'
         f'way["natural"="wood"]({bbox});'
-        f'relation["landuse"="forest"]({bbox});'
-        f'relation["natural"="wood"]({bbox});'
+        f'relation["type"="multipolygon"]["landuse"="forest"]({bbox});'
+        f'relation["type"="multipolygon"]["natural"="wood"]({bbox});'
         ");out body geom;"
     )
 
@@ -148,15 +166,25 @@ def _joindre_anneaux(
 
 
 def parse_overpass(payload: dict) -> OsmData:
-    """Extrait les voies praticables et les anneaux de forêt d'une réponse Overpass."""
+    """Extrait les voies praticables et les anneaux de forêt d'une réponse Overpass.
+
+    Une réponse tronquée par Overpass (délai ou mémoire dépassés, signalés par un
+    `remark` « runtime error » malgré un HTTP 200) lève ZoneUnavailable.
+    """
+    if "runtime error" in str(payload.get("remark") or ""):
+        raise ZoneUnavailable(SATURE)
     ways: list[OsmWay] = []
     forests: list[list[tuple[float, float]]] = []
     for el in payload.get("elements", []):
         tags = el.get("tags") or {}
         if el.get("type") == "way":
-            coords = _coords(el.get("geometry") or [])
+            geometry = el.get("geometry") or []
+            if any(p is None for p in geometry):
+                continue  # point hors de l'emprise demandée ou géométrie incomplète
+            coords = _coords(geometry)
             if "highway" in tags:
-                if classify(tags) is not None and len(coords) >= 2:
+                coherent = len(el.get("nodes", [])) == len(coords)
+                if classify(tags) is not None and len(coords) >= 2 and coherent:
                     ways.append(OsmWay(el["id"], list(el.get("nodes", [])), coords, tags))
             elif _est_foret(tags) and len(coords) >= 4 and coords[0] == coords[-1]:
                 forests.append(coords)

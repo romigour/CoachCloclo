@@ -63,7 +63,7 @@ Tests miroirs sous `tests/parcours/`, `tests/services/test_parcours.py`, `tests/
 
 ---
 
-### Tâche 1 : modèles, géométrie et dépendances
+### Task 1: modèles, géométrie et dépendances
 
 **Files:**
 - Modify: `pyproject.toml` (ajouter `numpy`, `pillow` aux `dependencies`), `uv.lock` (`uv lock`)
@@ -126,7 +126,7 @@ def test_resample_every_20m_keeps_ends():
 
 ---
 
-### Tâche 2 : altitude (Terrarium, mosaïque, flou, échantillonnage)
+### Task 2: altitude (Terrarium, mosaïque, flou, échantillonnage)
 
 **Files:**
 - Create: `coach/parcours/elevation.py`
@@ -173,7 +173,7 @@ def test_covers_false_outside_mosaic(): ...   # point hors des tuiles → False 
 
 ---
 
-### Tâche 3 : OSM (requête, classification, profils de coût, forêts)
+### Task 3: OSM (requête, classification, profils de coût, forêts)
 
 **Files:**
 - Create: `coach/parcours/osm.py`
@@ -230,7 +230,7 @@ def test_forest_index_contains(): ...                       # carré : centre Tr
 
 ---
 
-### Tâche 4 : zone (carreaux, emprise, cache, téléchargement)
+### Task 4: zone (carreaux, emprise, cache, téléchargement)
 
 **Files:**
 - Create: `coach/parcours/zone.py`
@@ -289,7 +289,7 @@ Annulation : `load` lève `JobCancelled` (exception interne définie dans `zone.
 
 ---
 
-### Tâche 5 : graphe des tronçons
+### Task 5: graphe des tronçons
 
 **Files:**
 - Create: `coach/parcours/graph.py`
@@ -341,7 +341,7 @@ def test_forest_share(): ...                        # moitié d'une arête dans 
 
 ---
 
-### Tâche 6 : trace, GPX et contrôle de fiabilité
+### Task 6: trace, GPX et contrôle de fiabilité
 
 **Files:**
 - Create: `coach/parcours/trace.py`
@@ -403,7 +403,7 @@ def test_car_free_share(): ...                       # moitié path, moitié res
 
 ---
 
-### Tâche 7 : recherche (coût, A\*, A→B, boucles)
+### Task 7: recherche (coût, A\*, A→B, boucles)
 
 **Files:**
 - Create: `coach/parcours/search.py`
@@ -476,7 +476,7 @@ def test_cancelled_returns_early(): ...   # cancelled() vrai dès le départ →
 
 ---
 
-### Tâche 8 : service `generate_routes` et tâche de fond
+### Task 8: service `generate_routes` et tâche de fond
 
 **Files:**
 - Create: `coach/services/parcours.py`, `tests/fixtures/parcours/make_fixture.py`, `tests/fixtures/parcours/` (réponse Overpass `.json.gz` + tuiles PNG d'une petite zone réelle, ~3 × 3 km de chemins forestiers, committées)
@@ -527,7 +527,7 @@ def test_clear_cache_refused_while_running(): ...
 
 ---
 
-### Tâche 9 : API HTTP
+### Task 9: API HTTP
 
 **Files:**
 - Modify: `coach/api/app.py` (création d'un `ParcoursRunner` dans `create_app`, paramètre injectable `parcours_runner: ParcoursRunner | None = None` ; routes dans le routeur `api` existant ; `ParcoursError` est déjà couverte par le gestionnaire `CoachError` → 422 `invalid` ; ajouter `ZoneUnavailable` → 503 `parcours_unavailable` **avant** `CoachError`)
@@ -563,7 +563,7 @@ def test_geocode_proxies_nominatim(make_client): ...       # transport httpx sim
 
 ---
 
-### Tâche 10 : commande de calage du D+
+### Task 10: commande de calage du D+
 
 Écart assumé au spec 6.6 : la commande prend des **fichiers GPX** exportés de Garmin Connect (altitude
 barométrique de la montre) plutôt que de télécharger les activités via `garminconnect`, ce qui évite
@@ -595,7 +595,7 @@ def test_cli_prints_table(cli_runner): ...                  # typer CliRunner ; 
 
 ---
 
-### Tâche 11 : page « Parcours » dans le front
+### Task 11: page « Parcours » dans le front
 
 **Files:**
 - Modify: `web/package.json` (`leaflet`, `@types/leaflet` en devDependencies comme le reste), `web/src/lib/api.ts` (types + fonctions), `web/src/App.svelte` (route `"parcours"`, hors `READONLY`, page chargée par `{#await import("./routes/Parcours.svelte")}` comme `Connection`, pour que le build mobile n'embarque ni la page ni Leaflet), `web/src/components/Sidebar.svelte` (entrée « Parcours » après « Statistiques », hors `READONLY`), `web/src/components/Icon.svelte` (icône `map`)
@@ -635,7 +635,7 @@ test("lien GPX", ...);                                              // href = /a
 
 ---
 
-### Tâche 12 : packaging, documentation, test réel
+### Task 12: packaging, documentation, test réel
 
 **Files:**
 - Modify: `packaging/windows/coachcloclo.spec` (seulement si l'installateur construit échoue à importer numpy/PIL ; sinon ne rien changer), `README.md` (paragraphe « Parcours » : ce qu'il fait, données OSM/Tilezen téléchargées à la demande, cache, mention OSM, `coach parcours-calage`), `ROADMAP.md` (cocher / ajouter « Générateur de parcours autonome » et noter « Parcours depuis une séance » à faire)

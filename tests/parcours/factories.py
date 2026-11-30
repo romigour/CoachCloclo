@@ -1,5 +1,6 @@
 """Petits jeux de données synthétiques pour les tests du graphe."""
 
+import math
 from collections.abc import Callable
 
 from coach.parcours.geo import LocalProjection
@@ -118,3 +119,68 @@ def rect_osm(
         way(4, [4, 1], [(0, h), (0, 0)], tags[3]),
     ]
     return OsmData(sides + list(extra or []), [])
+
+
+# -- grilles pour la recherche ---------------------------------------------------
+
+
+class HillGrid(FlatGrid):
+    """Collines : alt = base + amplitude × sin(2πx/λ) × sin(2πy/λ) (x, y en m)."""
+
+    def __init__(self, amplitude: float, wavelength_m: float, base: float = 300.0):
+        super().__init__(base)
+        self.amplitude = amplitude
+        self.wavelength_m = wavelength_m
+
+    def sample(self, lat: float, lon: float) -> float:
+        self._check(lat, lon)
+        x, y = xy(lat, lon)
+        k = 2 * math.pi / self.wavelength_m
+        return self.alt + self.amplitude * math.sin(k * x) * math.sin(k * y)
+
+
+def grid_node(i: int, j: int, n: int = 20) -> int:
+    """Nœud de la rangée i (y = i × pas) et de la colonne j (x = j × pas)."""
+    return 10_000 + i * n + j
+
+
+def grid_osm(
+    n: int = 20,
+    step_m: float = 200,
+    tags: Callable[[str, int], dict[str, str] | None] | None = None,
+) -> OsmData:
+    """Grille n × n de pas `step_m` : un way par rangée (« row », i) et par colonne
+    (« col », j) ; `tags(kind, index)` donne leurs tags (chemin par défaut)."""
+    ways = []
+    for i in range(n):
+        ways.append(
+            way(
+                1 + i,
+                [grid_node(i, j, n) for j in range(n)],
+                [(j * step_m, i * step_m) for j in range(n)],
+                tags("row", i) if tags else None,
+            )
+        )
+    for j in range(n):
+        ways.append(
+            way(
+                1 + n + j,
+                [grid_node(i, j, n) for i in range(n)],
+                [(j * step_m, i * step_m) for i in range(n)],
+                tags("col", j) if tags else None,
+            )
+        )
+    return OsmData(ways, [])
+
+
+def shortcut_osm(detour: float, direct_tags: dict[str, str]) -> OsmData:
+    """A (nœud 1, (0, 0)) → B (nœud 2, (1000, 0)) : une voie directe de 1 km avec
+    `direct_tags`, et un sentier par le nœud 3 plus long d'un facteur `detour`."""
+    h = 500 * math.sqrt(detour**2 - 1)
+    return OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (1000, 0)], direct_tags),
+            way(2, [1, 3, 2], [(0, 0), (500, h), (1000, 0)]),
+        ],
+        [],
+    )

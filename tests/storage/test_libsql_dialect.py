@@ -109,6 +109,12 @@ def test_httpx_not_loaded_at_startup():
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 
+def test_numpy_not_loaded_at_startup():
+    """Le générateur de parcours (numpy, Pillow) ne se charge qu'à la première génération."""
+    code = "import sys, coach.api.app; sys.exit('numpy' in sys.modules or 'PIL' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
 # --- usage par le dépôt ------------------------------------------------------------------------
 
 

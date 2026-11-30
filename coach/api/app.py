@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
@@ -67,10 +67,8 @@ from coach.plan.repo import (
     upcoming_goals_stmt,
     week_session_activities_stmt,
 )
-from coach.parcours import geocode
 from coach.parcours.models import RouteRequest, ZoneUnavailable
 from coach.services import CoachError
-from coach.services.parcours import ParcoursRunner
 from coach.services import garmin_export as export
 from coach.services.goals import (
     ChangeResult,
@@ -112,6 +110,9 @@ from coach.services.rest_hr import apply_manual, rest_hr_view
 from coach.services.sync import SYNC_KEY, add_pending_done, pending_done_count, remove_pending_done, sync
 from coach.stats.normalize import sport_family, stat_row
 from coach.version import app_version
+
+if TYPE_CHECKING:  # httpx et numpy ne se chargent qu'à la première génération
+    from coach.services.parcours import ParcoursRunner
 
 MFA_TTL_S = 600
 PIN_MAX_FAILURES = 5
@@ -417,7 +418,7 @@ def create_app(
     extra_hosts: set[str] | frozenset[str] = frozenset(),
     desktop: Desktop | None = None,
     source_for: Callable[[Settings], DataSource] = source_from_settings,
-    parcours_runner: ParcoursRunner | None = None,
+    parcours_runner: "ParcoursRunner | None" = None,
 ) -> FastAPI:
     """`login_client` (start_login/finish_login), `clock` et `source_for` sont injectables pour les tests."""
     if lan and not load_settings().pin_hash:
@@ -430,7 +431,7 @@ def create_app(
     app.state.llm_factory = llm_factory
     app.state.repo = None  # None : base cloud indisponible (voir `storage_error`)
     app.state.history = None
-    app.state.parcours = parcours_runner or ParcoursRunner()
+    app.state.parcours = parcours_runner  # créé à la première utilisation (voir `parcours`)
     app.state.storage_error = None  # (statut HTTP, code, message) tant que la base est indisponible
     app.state.storage_retry_at = 0.0
     app.state.schema_check_at = 0.0
@@ -1349,13 +1350,23 @@ def create_app(
 
     # --- générateur de parcours ------------------------------------------------------------
 
+    parcours_lock = threading.Lock()
+
+    def parcours() -> "ParcoursRunner":
+        with parcours_lock:
+            if app.state.parcours is None:
+                from coach.services.parcours import ParcoursRunner
+
+                app.state.parcours = ParcoursRunner()
+            return app.state.parcours
+
     @api.post("/parcours/jobs", status_code=202)
     def parcours_start(body: RouteRequest):
-        return {"id": app.state.parcours.start(body)}
+        return {"id": parcours().start(body)}
 
     @api.get("/parcours/jobs/{job_id}")
     def parcours_state(job_id: str):
-        job = app.state.parcours.state(job_id)
+        job = parcours().state(job_id)
         if job is None:
             return _error(404, "not_found", "Génération introuvable")
         return {
@@ -1368,7 +1379,7 @@ def create_app(
 
     @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
     def parcours_gpx(job_id: str, proposal_id: str):
-        gpx = app.state.parcours.gpx(job_id, proposal_id)
+        gpx = parcours().gpx(job_id, proposal_id)
         if gpx is None:
             return _error(404, "not_found", "Parcours introuvable")
         return Response(
@@ -1379,11 +1390,13 @@ def create_app(
 
     @api.delete("/parcours/cache")
     def parcours_clear_cache():
-        app.state.parcours.clear_cache()
+        parcours().clear_cache()
         return {"status": "cleared"}
 
     @api.get("/parcours/geocode")
     def parcours_geocode(q: Annotated[str, Query(min_length=2, max_length=200)]):
+        from coach.parcours import geocode
+
         return geocode.search_places(q)  # route synchrone : exécutée hors de la boucle d'événements
 
     app.include_router(api)

@@ -22,8 +22,6 @@ from coach.doctor import DEFAULT_PORT, fix, run_checks
 from coach.garmin.client import GarminClient
 from coach.garmin.port import GarminAuthRequired, GarminRateLimited, GarminUnavailable
 from coach.llm.provider import provider_from_settings
-from coach.parcours.calibration import SIGMAS, calibrate
-from coach.parcours.zone import default_store
 
 app = typer.Typer(help="CoachCloclo : plans running/trail à partir de tes données Garmin.",
                   no_args_is_help=True, add_completion=False)
@@ -122,6 +120,10 @@ def login_garmin():
 @app.command("parcours-calage")
 def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX exportées de Garmin Connect")):
     """Compare le D+ calculé (par flou σ) au D+ de la montre pour régler le générateur de parcours."""
+    # Import tardif : numpy, Pillow, httpx et gpxpy ne se chargent que pour cette commande.
+    from coach.parcours.calibration import SIGMAS, calibrate
+    from coach.parcours.zone import default_store
+
     rows, scores = calibrate(
         list(fichiers), default_store(), SIGMAS, warn=lambda m: typer.echo(f"Attention : {m}")
     )
@@ -136,8 +138,12 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
         )
     typer.echo("")
     for s in SIGMAS:
-        typer.echo(f"Écart moyen σ={s} : {scores[s] * 100:.1f} %")
-    best = min((s for s in SIGMAS if not math.isnan(scores[s])), key=lambda s: scores[s])
+        typer.echo(f"Écart moyen σ={s} : " + ("n/a" if math.isnan(scores[s]) else f"{scores[s] * 100:.1f} %"))
+    comparables = [s for s in SIGMAS if not math.isnan(scores[s])]
+    if not comparables:
+        typer.echo("Aucun σ comparable : D+ nul sur tous les fichiers.")
+        raise typer.Exit(1)
+    best = min(comparables, key=lambda s: scores[s])
     typer.echo(f"σ conseillé : {best}")
     typer.echo("Objectif : écart moyen ≤ 10 %")
 

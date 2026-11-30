@@ -1,0 +1,94 @@
+"""Modèles de requête et de résultat du générateur de parcours."""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+from coach.analysis.gpx import ProfilePoint
+from coach.parcours.geo import haversine_m
+from coach.services import CoachError
+
+DISTANCE_MIN_KM = 3.0
+DISTANCE_MAX_KM = 60.0
+# Rapport entre la distance réelle d'un A→B et la distance à vol d'oiseau.
+FACTEUR_DETOUR = 1.5
+
+
+class ParcoursError(CoachError):
+    """Erreur du générateur dont le message est destiné à l'utilisateur."""
+
+
+class ZoneUnavailable(ParcoursError):
+    """Données de la zone indisponibles (réseau ou service externe)."""
+
+
+class LatLon(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class ElevationGoal(BaseModel):
+    mode: Literal["target", "flat", "max"]
+    d_plus_m: int | None = None
+
+    @model_validator(mode="after")
+    def _cible_requise(self):
+        if self.mode == "target" and (self.d_plus_m is None or self.d_plus_m < 0):
+            raise ValueError("Un dénivelé positif cible (≥ 0) est requis.")
+        return self
+
+
+class TerrainPrefs(BaseModel):
+    car_free: bool = True
+    forest: bool = False
+
+
+class RouteRequest(BaseModel):
+    kind: Literal["loop", "a_to_b"]
+    start: LatLon
+    end: LatLon | None = None
+    distance_km: float | None = None
+    elevation: ElevationGoal = ElevationGoal(mode="flat")
+    terrain: TerrainPrefs = TerrainPrefs()
+    count: int = Field(default=5, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _coherence(self):
+        if self.kind == "loop":
+            d = self.distance_km
+            if d is None or not DISTANCE_MIN_KM <= d <= DISTANCE_MAX_KM:
+                raise ValueError(
+                    f"La distance d'une boucle doit être comprise entre "
+                    f"{DISTANCE_MIN_KM:g} et {DISTANCE_MAX_KM:g} km."
+                )
+        else:
+            if self.end is None:
+                raise ValueError("L'arrivée est requise pour un trajet A→B.")
+            vol_oiseau_km = haversine_m(
+                (self.start.lat, self.start.lon), (self.end.lat, self.end.lon)
+            ) / 1000
+            if vol_oiseau_km * FACTEUR_DETOUR > DISTANCE_MAX_KM:
+                raise ValueError(
+                    f"Le trajet est trop long : au plus {DISTANCE_MAX_KM:g} km "
+                    f"estimés (distance à vol d'oiseau × {FACTEUR_DETOUR:g})."
+                )
+        return self
+
+
+class RouteProposal(BaseModel):
+    id: str
+    distance_km: float
+    d_plus_m: int
+    d_minus_m: int
+    car_free_share: float
+    reused_share: float
+    forest_share: float
+    conforming: bool
+    issues: list[str]
+    geometry: list[tuple[float, float]]  # (lat, lon)
+    profile: list[ProfilePoint]
+
+
+class RouteResult(BaseModel):
+    proposals: list[RouteProposal]
+    message: str | None = None

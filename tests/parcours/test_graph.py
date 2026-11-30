@@ -28,6 +28,18 @@ from tests.parcours.factories import (
 )
 
 
+def reachable_edge_ids(g) -> set[int]:
+    return {eid for lst in g.adj.values() for eid, _ in lst}
+
+
+def assert_ids_are_positions(g) -> None:
+    for eid in reachable_edge_ids(g):
+        assert g.edges[eid].id == eid
+        e = g.edges[eid]
+        assert e.u in g.nodes and e.v in g.nodes
+    assert all(e.id == i for i, e in enumerate(g.edges))
+
+
 def test_constants():
     assert SAMPLE_STEP_M == 20 and SNAP_MAX_M == 300
 
@@ -48,7 +60,7 @@ def test_split_at_node_repeated_in_same_way():
     )
     g = build_graph(osm, FlatGrid(0))
     assert len(g.edges) == 2
-    assert g.degree(2) == 2
+    assert g.degree(2) == 3  # la boucle compte deux fois
 
 
 def test_up_down_per_direction_on_ramp():
@@ -99,8 +111,8 @@ def test_component_with_start_not_largest():
     g = build_graph(two_islands_osm(small_has_start=True), FlatGrid(0))
     sub = component_with(g, START)
     assert set(sub.nodes) == SMALL_ISLAND_NODES
-    assert len(sub.edges) == 1
-    e = sub.edges[0]
+    assert reachable_edge_ids(sub) == {5}
+    e = sub.edges[5]
     assert sub.edge_up(e.id, True) == 0 and set(sub.adj) == SMALL_ISLAND_NODES
 
 
@@ -108,7 +120,7 @@ def test_component_with_big_island():
     g = build_graph(two_islands_osm(), FlatGrid(0))
     sub = component_with(g, 10)
     assert set(sub.nodes) == {10, 11, 12, 13}
-    assert len(sub.edges) == 5
+    assert reachable_edge_ids(sub) == {0, 1, 2, 3, 4}
 
 
 def test_snap_inserts_node_mid_edge():
@@ -226,3 +238,66 @@ def test_build_performance_grid():
     t0 = time.perf_counter()
     snap(g, pt(2050, 2030))
     assert time.perf_counter() - t0 < 1
+
+
+def test_edge_ids_are_list_positions_after_snaps():
+    g = build_graph(cross_osm(), RampGrid(0.05))
+    assert_ids_are_positions(g)
+    a = snap(g, pt(-100, 3))  # arête 0 (1 → CENTER)
+    b = snap(g, pt(5, 150))  # arête 3 (CENTER → 4)
+    c = snap(g, pt(-50, -2))  # moitié déjà scindée
+    assert len({a, b, c}) == 3 and len(g.edges) == 7
+    assert_ids_are_positions(g)
+    # Chaque entrée d'adjacence part bien du nœud qui la porte.
+    for node, lst in g.adj.items():
+        for eid, fwd in lst:
+            e = g.edges[eid]
+            assert (e.u if fwd else e.v) == node
+
+
+def test_component_with_shares_id_indexed_edges():
+    g = build_graph(two_islands_osm(), FlatGrid(0))
+    snap(g, pt(150, 2))
+    sub = component_with(g, START)
+    assert_ids_are_positions(sub)
+    assert len(sub.edges) == len(g.edges)
+    assert sub.edges[5] is g.edges[5]
+    # L'accroche sur le sous-graphe ignore les arêtes hors composante...
+    with pytest.raises(ParcoursError, match="Aucun chemin praticable"):
+        snap(sub, pt(150, 10))
+    # ...scinde l'arête de la composante sans toucher au graphe d'origine.
+    n_before = len(g.edges)
+    n = snap(sub, pt(2050, 4))
+    assert n < 0 and n not in g.nodes
+    assert reachable_edge_ids(sub) == {5, len(sub.edges) - 1}
+    assert_ids_are_positions(sub)
+    assert len(g.edges) == n_before and g.edges[5].v == 501
+    assert degree_sum(sub) == 2 * len(reachable_edge_ids(sub))
+
+
+def degree_sum(g) -> int:
+    return sum(g.degree(n) for n in g.nodes)
+
+
+def test_usage_counts_only_kept_ways():
+    # Le sentier touche en son milieu le nœud 9 d'une autoroute (exclue) :
+    # pas de coupure à ce nœud.
+    osm = OsmData(
+        [
+            way(1, [1, 9, 2], [(0, 0), (100, 0), (200, 0)]),
+            way(2, [9, 8], [(100, 0), (100, 300)], {"highway": "motorway"}),
+        ],
+        [],
+    )
+    g = build_graph(osm, FlatGrid(0))
+    assert [(e.u, e.v) for e in g.edges] == [(1, 2)]
+    assert 9 not in g.nodes
+
+
+def test_isolated_closed_circuit_is_not_dead_end():
+    osm = OsmData(
+        [way(1, [1, 2, 3, 1], [(0, 0), (100, 0), (100, 100), (0, 0)])], []
+    )
+    g = build_graph(osm, FlatGrid(0))
+    assert len(g.edges) == 1 and g.edges[0].u == g.edges[0].v == 1
+    assert g.degree(1) == 2

@@ -66,8 +66,9 @@ def gaussian_blur(grid: np.ndarray, sigma: float) -> np.ndarray:
 class ElevationGrid:
     """Mosaïque rectangulaire de tuiles, lissée, échantillonnable en (lat, lon)."""
 
-    def __init__(self, data: np.ndarray, x0: int, y0: int, z: int):
+    def __init__(self, data: np.ndarray, valid: np.ndarray, x0: int, y0: int, z: int):
         self._data = data
+        self._valid = valid  # False là où l'altitude est absente ou contaminée par le flou
         self._x0 = x0  # indice de la tuile en haut à gauche
         self._y0 = y0
         self._z = z
@@ -82,39 +83,58 @@ class ElevationGrid:
         xs = [x for x, _ in tiles]
         ys = [y for _, y in tiles]
         x0, y0 = min(xs), min(ys)
-        mosaic = np.full(
-            ((max(ys) - y0 + 1) * TILE_PX, (max(xs) - x0 + 1) * TILE_PX),
-            np.nan,
-            dtype=np.float64,
-        )
+        shape = ((max(ys) - y0 + 1) * TILE_PX, (max(xs) - x0 + 1) * TILE_PX)
+        mosaic = np.zeros(shape, dtype=np.float64)
+        valid = np.zeros(shape, dtype=bool)
         for (x, y), tile in tiles.items():
             r, c = (y - y0) * TILE_PX, (x - x0) * TILE_PX
             mosaic[r : r + TILE_PX, c : c + TILE_PX] = tile
-        # Tuiles manquantes dans le rectangle : altitude nulle (mer / hors données).
-        mosaic = np.nan_to_num(mosaic, nan=0.0)
-        return cls(gaussian_blur(mosaic, sigma), x0, y0, z)
+            valid[r : r + TILE_PX, c : c + TILE_PX] = True
+        # Les trous sont remplis par la moyenne (évite des falaises) mais restent invalides.
+        mosaic[~valid] = mosaic[valid].mean()
+        blurred = gaussian_blur(mosaic, sigma)
+        # Un pixel dont la fenêtre de flou touche un trou est invalide (support carré).
+        radius = math.ceil(3 * sigma) if sigma > 0 else 0
+        for axis in (0, 1):
+            pad = [(0, 0), (0, 0)]
+            pad[axis] = (radius, radius)
+            padded = np.pad(valid, pad, mode="constant", constant_values=True)
+            n = valid.shape[axis]
+            out = valid.copy()
+            for i in range(2 * radius + 1):
+                out &= padded[i : i + n, :] if axis == 0 else padded[:, i : i + n]
+            valid = out
+        return cls(blurred, valid, x0, y0, z)
 
     def _pixel(self, lat: float, lon: float) -> tuple[float, float]:
+        """Coordonnées continues dans la mosaïque ; data[r, c] est en (c + 0.5, r + 0.5)."""
         fx, fy = _mercator_fraction(lat, lon)
         n = 2**self._z
         px = fx * n * TILE_PX - self._x0 * TILE_PX
         py = fy * n * TILE_PX - self._y0 * TILE_PX
         return px, py
 
-    def covers(self, lat: float, lon: float) -> bool:
+    def _neighbours(self, lat: float, lon: float):
+        """(c0, r0, dx, dy) ou None si hors mosaïque ou voisin invalide."""
         px, py = self._pixel(lat, lon)
+        u, v = px - 0.5, py - 0.5
         h, w = self._data.shape
-        return 0 <= px <= w - 1 and 0 <= py <= h - 1
+        if not (0 <= u <= w - 1 and 0 <= v <= h - 1):
+            return None
+        c0, r0 = min(int(u), w - 2), min(int(v), h - 2)
+        if not self._valid[r0 : r0 + 2, c0 : c0 + 2].all():
+            return None
+        return c0, r0, u - c0, v - r0
+
+    def covers(self, lat: float, lon: float) -> bool:
+        return self._neighbours(lat, lon) is not None
 
     def sample(self, lat: float, lon: float) -> float:
-        """Altitude (m) par interpolation bilinéaire ; ValueError hors mosaïque."""
-        if not self.covers(lat, lon):
+        """Altitude (m) par interpolation bilinéaire ; ValueError si non couvert."""
+        nb = self._neighbours(lat, lon)
+        if nb is None:
             raise ValueError("Point hors de la zone d'altitude chargée")
-        px, py = self._pixel(lat, lon)
-        h, w = self._data.shape
-        c0, r0 = min(int(px), w - 2), min(int(py), h - 2)
-        c0, r0 = max(c0, 0), max(r0, 0)
-        dx, dy = px - c0, py - r0
+        c0, r0, dx, dy = nb
         d = self._data
         top = d[r0, c0] * (1 - dx) + d[r0, c0 + 1] * dx
         bot = d[r0 + 1, c0] * (1 - dx) + d[r0 + 1, c0 + 1] * dx

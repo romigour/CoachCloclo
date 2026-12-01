@@ -31,37 +31,56 @@
 
   const distanceOk = $derived(typeof distance === "number" && distance >= 3 && distance <= 60);
   const dPlusOk = $derived(elevation !== "target" || (typeof dPlus === "number" && dPlus >= 0));
+
+  // Un A→B n'a pas de D+ cible (seulement Plat ou Max).
+  $effect(() => {
+    if (kind === "a_to_b" && elevation === "target") elevation = "flat";
+  });
   const pointsOk = $derived(!!start && (kind === "loop" || !!end));
   const ready = $derived(pointsOk && (kind === "a_to_b" || distanceOk) && dPlusOk && !busy);
 
-  // --- recherche d'un lieu (300 ms d'attente après la dernière frappe) ---
+  // --- recherche d'un lieu : sur Entrée ou « Rechercher » seulement (la politique de
+  // Nominatim interdit l'autocomplétion pendant la frappe) ---
   let query = $state("");
   let places = $state<Place[]>([]);
   let searchError = $state("");
   let searches = 0; // numéro de la dernière recherche : une réponse plus ancienne est ignorée
 
-  function search(e: Event) {
+  function edit(e: Event) {
     query = (e.currentTarget as HTMLInputElement).value;
+    searches++; // une réponse encore en vol ne concerne plus le texte saisi
+    places = [];
+    searchError = "";
   }
 
-  $effect(() => {
+  async function searchPlaces() {
     const q = query.trim();
     const mine = ++searches;
     places = [];
     searchError = "";
-    if (q.length < 2) return;
-    const timer = setTimeout(async () => {
-      try {
-        const found = await api.parcoursGeocode(q);
-        if (mine !== searches) return;
-        places = found;
-        if (!found.length) searchError = "Aucun lieu trouvé";
-      } catch (err) {
-        if (mine === searches) searchError = err instanceof Error ? err.message : "Recherche indisponible";
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  });
+    if (q.length < 2) {
+      searchError = "Saisis au moins deux caractères";
+      return;
+    }
+    try {
+      const found = await api.parcoursGeocode(q);
+      if (mine !== searches) return;
+      places = found;
+      if (!found.length) searchError = "Aucun lieu trouvé";
+    } catch (err) {
+      if (mine === searches) searchError = err instanceof Error ? err.message : "Recherche indisponible";
+    }
+  }
+
+  /** Entrée lance la recherche (sans soumettre le formulaire) ; Échap ferme la liste des lieux. */
+  function searchKeys(e: KeyboardEvent) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void searchPlaces();
+      return;
+    }
+    closeOnEscape(e);
+  }
 
   /** Échap ferme la liste des lieux (sans vider le champ). */
   function closeOnEscape(e: KeyboardEvent) {
@@ -127,17 +146,20 @@
       <label><input type="radio" bind:group={kind} value="a_to_b" /><span>A→B</span></label>
     </div>
     <div class="search">
-      <label class="sr-label">
-        <span class="sr">Rechercher un lieu</span>
-        <input
-          type="search"
-          placeholder="Rechercher un lieu"
-          value={query}
-          oninput={search}
-          onkeydown={closeOnEscape}
-          autocomplete="off"
-        />
-      </label>
+      <div class="search-row">
+        <label class="sr-label">
+          <span class="sr">Rechercher un lieu</span>
+          <input
+            type="search"
+            placeholder="Rechercher un lieu"
+            value={query}
+            oninput={edit}
+            onkeydown={searchKeys}
+            autocomplete="off"
+          />
+        </label>
+        <button type="button" onclick={searchPlaces}>Rechercher</button>
+      </div>
       {#if places.length}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <ul class="plain places" onkeydown={closeOnEscape}>
@@ -179,7 +201,9 @@
       <span class="field-label">Dénivelé</span>
       <div class="segmented" role="radiogroup" aria-label="Dénivelé">
         <label><input type="radio" bind:group={elevation} value="flat" /><span>Plat</span></label>
-        <label><input type="radio" bind:group={elevation} value="target" /><span>Cible</span></label>
+        {#if kind === "loop"}
+          <label><input type="radio" bind:group={elevation} value="target" /><span>Cible</span></label>
+        {/if}
         <label><input type="radio" bind:group={elevation} value="max" /><span>Max</span></label>
       </div>
     </div>
@@ -204,7 +228,8 @@
 <style>
   .search { position: relative; flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .search input { width: 100%; box-sizing: border-box; }
-  .sr-label { display: block; }
+  .search-row { display: flex; gap: 6px; min-width: 0; }
+  .sr-label { display: block; flex: 1 1 auto; min-width: 0; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .places {
     position: absolute; top: 100%; left: 0; right: 0; z-index: 1000; margin-top: 4px; padding: 4px;

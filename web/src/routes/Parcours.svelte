@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { api, type JobState, type LatLon, type RouteRequest } from "../lib/api";
+  import { api, ApiError, type JobState, type LatLon, type RouteRequest } from "../lib/api";
   import { STAGES } from "../lib/parcours";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
@@ -69,7 +69,11 @@
   let polls = 0; // numéro de la génération suivie : la réponse d'une génération plus ancienne est ignorée
   let destroyed = false;
 
-  async function poll(id: string, mine: number) {
+  /** Panne passagère (réseau coupé, erreur serveur) : la lecture suivante a des chances de réussir. */
+  const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500);
+  const RETRIES = 2;
+
+  async function poll(id: string, mine: number, failures = 0) {
     try {
       const next = await api.parcoursState(id);
       if (mine !== polls || destroyed) return;
@@ -77,7 +81,14 @@
       if (next.status === "running") timer = setTimeout(() => poll(id, mine), 1000);
       else selectedId = next.result?.proposals[0]?.id ?? null;
     } catch (e) {
-      if (mine === polls && !destroyed) error = e;
+      if (mine !== polls || destroyed) return;
+      if (transient(e) && failures < RETRIES) {
+        timer = setTimeout(() => poll(id, mine, failures + 1), 1000);
+        return;
+      }
+      // génération introuvable (404) ou panne qui dure : le suivi s'arrête, les boutons reviennent
+      job = null;
+      error = e;
     }
   }
 
@@ -92,8 +103,7 @@
     try {
       const { id } = await api.parcoursStart(req);
       if (mine !== polls || destroyed) return;
-      starting = false;
-      await poll(id, mine);
+      await poll(id, mine); // « starting » reste vrai jusqu'à la première réponse : Générer reste désactivé
     } catch (e) {
       if (mine === polls && !destroyed) error = e;
     } finally {

@@ -63,6 +63,14 @@
     return () => clearTimeout(timer);
   });
 
+  /** Échap ferme la liste des lieux (sans vider le champ). */
+  function closeOnEscape(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !places.length) return;
+    e.preventDefault();
+    searches++; // une réponse encore en vol ne rouvre pas la liste
+    places = [];
+  }
+
   function choose(p: Place) {
     onpick({ lat: p.lat, lon: p.lon });
     searches++; // la saisie suivante relance une recherche ; celle-ci est terminée
@@ -121,10 +129,18 @@
     <div class="search">
       <label class="sr-label">
         <span class="sr">Rechercher un lieu</span>
-        <input type="search" placeholder="Rechercher un lieu" value={query} oninput={search} autocomplete="off" />
+        <input
+          type="search"
+          placeholder="Rechercher un lieu"
+          value={query}
+          oninput={search}
+          onkeydown={closeOnEscape}
+          autocomplete="off"
+        />
       </label>
       {#if places.length}
-        <ul class="plain places">
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <ul class="plain places" onkeydown={closeOnEscape}>
           {#each places as p (`${p.lat},${p.lon},${p.name}`)}
             <li><button type="button" class="small ghost" onclick={() => choose(p)}>{p.name}</button></li>
           {/each}
@@ -156,7 +172,7 @@
     {#if kind === "loop"}
       <label class="num">
         Distance (km)
-        <input type="number" min="3" max="60" step="0.5" bind:value={distance} />
+        <input type="number" min="3" max="60" step="0.1" bind:value={distance} />
       </label>
     {/if}
     <div class="elevation">
@@ -170,7 +186,7 @@
     {#if elevation === "target"}
       <label class="num">
         D+ visé (m)
-        <input type="number" min="0" step="10" bind:value={dPlus} />
+        <input type="number" min="0" step="1" bind:value={dPlus} />
       </label>
     {/if}
   </div>

@@ -37,7 +37,8 @@
       const [mod] = await Promise.all([import("leaflet"), import("leaflet/dist/leaflet.css")]);
       if (destroyed || !el) return;
       const lib = ((mod as unknown as { default?: typeof Leaflet }).default ?? mod) as typeof Leaflet;
-      const m = lib.map(el, { zoomControl: true });
+      // Pas de zoom au double-clic : ses deux clics déplaceraient le départ.
+      const m = lib.map(el, { zoomControl: true, doubleClickZoom: false });
       lib.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIBUTION }).addTo(m);
       if (start) m.setView([start.lat, start.lon], 14);
       else m.setView([46.6, 2.4], 6); // France entière
@@ -71,11 +72,11 @@
 
     for (const p of proposals) {
       if (p.id === selected) continue;
-      lib.polyline(p.geometry, { color: GREY, weight: 3, opacity: 0.7 }).addTo(layers);
+      lib.polyline(p.geometry, { color: GREY, weight: 3, opacity: 0.7, interactive: false }).addTo(layers);
     }
     const chosen = proposals.find((p) => p.id === selected);
     if (chosen) {
-      const line = lib.polyline(chosen.geometry, { color, weight: 5, opacity: 0.95 }).addTo(layers);
+      const line = lib.polyline(chosen.geometry, { color, weight: 5, opacity: 0.95, interactive: false }).addTo(layers);
       for (const mark of kmMarks(chosen.geometry)) {
         lib
           .marker([mark.lat, mark.lon], {
@@ -116,7 +117,10 @@
 
   function point(lib: typeof Leaflet, p: LatLon, fill: string, label: string) {
     lib
-      .circleMarker([p.lat, p.lon], { radius: 8, color: "#ffffff", weight: 2, fillColor: fill, fillOpacity: 1 })
+      .circleMarker([p.lat, p.lon], {
+        radius: 8, color: "#ffffff", weight: 2, fillColor: fill, fillOpacity: 1,
+        bubblingMouseEvents: false, // un clic sur le point ne le déplace pas (l'infobulle reste au survol)
+      })
       .bindTooltip(label, { direction: "top", offset: [0, -8] })
       .addTo(layers!);
   }

@@ -21,7 +21,7 @@ from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTU
 class FixtureDownloader:
     """La fixture doit tout contenir : tout téléchargement est une erreur."""
 
-    def overpass(self, query):
+    def overpass(self, query, cancelled=None):
         raise AssertionError("Téléchargement Overpass inattendu")
 
     def elevation_tile(self, z, x, y):

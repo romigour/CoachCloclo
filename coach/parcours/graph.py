@@ -6,14 +6,14 @@ u → v ; le sens v → u s'en déduit en échangeant montée et descente.
 
 import math
 from collections import Counter, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
 
 from coach.parcours.geo import LocalProjection, haversine_m, resample
-from coach.parcours.models import ParcoursError
+from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.osm import CostClass, ForestIndex, OsmData, classify
 
 SAMPLE_STEP_M = 20
@@ -24,12 +24,25 @@ SNAP_REUSE_M = 1.0
 _CELL_DEG = 0.005
 _M_PAR_DEG_LAT = 111_195.0
 MSG_TROP_LOIN = "Aucun chemin praticable près de ce point"
+# build_graph consulte l'annulation toutes les CANCEL_POLL_WAYS voies.
+CANCEL_POLL_WAYS = 500
+
+
+class SnapTooFar(ParcoursError):
+    """Aucun tronçon (accepté) à moins de SNAP_MAX_M du point à accrocher."""
+
+    def __init__(self, message: str = MSG_TROP_LOIN):
+        super().__init__(message)
 
 
 class ElevationSource(Protocol):
     def sample(self, lat: float, lon: float) -> float: ...
 
     def covers(self, lat: float, lon: float) -> bool: ...
+
+    def sample_or_none(self, lat: float, lon: float) -> float | None:
+        """Altitude, ou None hors couverture (une seule recherche des voisins)."""
+        ...
 
 
 Point3 = tuple[float, float, float]
@@ -143,6 +156,10 @@ class Graph:
             for eid in self._incident.get(node, ())
         )
 
+    def total_length_m(self) -> float:
+        """Longueur cumulée des arêtes de ce graphe."""
+        return sum(self.edges[eid].length_m for eid in self._members)
+
     def edge_up(self, edge_id: int, forward: bool) -> float:
         e = self.edges[edge_id]
         return e.up_m if forward else e.down_m
@@ -195,9 +212,10 @@ def _profile(
         del samples[-2]
     out: list[Point3] = []
     for lat, lon in samples:
-        if not elevation.covers(lat, lon):
+        alt = elevation.sample_or_none(lat, lon)
+        if alt is None:
             return None
-        out.append((lat, lon, elevation.sample(lat, lon)))
+        out.append((lat, lon, alt))
     return out
 
 
@@ -224,7 +242,10 @@ def _oneway(tags: dict[str, str]) -> int:
 
 
 def build_graph(
-    osm: OsmData, elevation: ElevationSource, forests: ForestIndex | None = None
+    osm: OsmData,
+    elevation: ElevationSource,
+    forests: ForestIndex | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Graph:
     """Graphe des tronçons : ways coupés aux nœuds partagés et aux extrémités.
 
@@ -232,6 +253,8 @@ def build_graph(
     coupé aux nœuds où la couverture change, et toute arête dont un échantillon
     n'est pas couvert est écartée (`sample` n'est jamais appelé hors couverture).
     Le tag `oneway` est ignoré (piéton) ; seul `oneway:foot` restreint le sens.
+    Lève JobCancelled si `cancelled()` devient vrai (vérifié toutes les
+    CANCEL_POLL_WAYS voies).
     """
     kept = [
         (w, cls)
@@ -244,7 +267,9 @@ def build_graph(
     # n'est pas une intersection.
     usage = Counter(n for w, _ in kept for n in w.nodes)
     graph = Graph()
-    for w, cls in kept:
+    for k, (w, cls) in enumerate(kept):
+        if cancelled is not None and k % CANCEL_POLL_WAYS == 0 and cancelled():
+            raise JobCancelled()
         covered = [elevation.covers(lat, lon) for lat, lon in w.coords]
         last = len(w.nodes) - 1
         cuts = [
@@ -324,6 +349,32 @@ def component_with(graph: Graph, node: int) -> Graph:
     return sub
 
 
+def component_lengths(graph: Graph) -> tuple[dict[int, int], dict[int, float]]:
+    """(composante de chaque nœud, longueur cumulée de chaque composante), sens ignorés."""
+    label: dict[int, int] = {}
+    length: dict[int, float] = {}
+    for root in graph.nodes:
+        if root in label:
+            continue
+        c = len(length)
+        label[root] = c
+        seen_edges: set[int] = set()
+        queue = deque([root])
+        while queue:
+            n = queue.popleft()
+            for eid in graph._incident.get(n, ()):
+                if eid in seen_edges:
+                    continue
+                seen_edges.add(eid)
+                e = graph.edges[eid]
+                for m in (e.u, e.v):
+                    if m not in label:
+                        label[m] = c
+                        queue.append(m)
+        length[c] = sum(graph.edges[eid].length_m for eid in seen_edges)
+    return label, length
+
+
 # -- accroche -------------------------------------------------------------------
 
 
@@ -344,22 +395,30 @@ def _nearest_on_edge(
     return float(dist[k]), k, float(t[k])
 
 
-def snap(graph: Graph, point: tuple[float, float]) -> int:
+def snap(
+    graph: Graph,
+    point: tuple[float, float],
+    accept: Callable[[Edge], bool] | None = None,
+) -> int:
     """Nœud d'accroche du point ; scinde l'arête la plus proche si besoin.
 
     Modifie le graphe en place. Un nœud existant à moins de 1 m est réutilisé ;
     sinon un nœud d'id négatif est inséré au point le plus proche de l'arête.
+    `accept` restreint les arêtes candidates. Lève SnapTooFar si aucune n'est à
+    moins de SNAP_MAX_M.
     """
     lat, lon = point
     proj = LocalProjection(point)
     best: tuple[float, int, int, float] | None = None
     # Marge d'un pas d'échantillonnage : un segment peut traverser une cellule vide.
     for eid in graph._candidates(lat, lon, SNAP_MAX_M + SAMPLE_STEP_M):
+        if accept is not None and not accept(graph.edge(eid)):
+            continue
         dist, k, t = _nearest_on_edge(proj, graph.edge(eid))
         if best is None or dist < best[0]:
             best = (dist, eid, k, t)
     if best is None or best[0] > SNAP_MAX_M:
-        raise ParcoursError(MSG_TROP_LOIN)
+        raise SnapTooFar()
     _, eid, k, t = best
     e = graph.edge(eid)
     pts = e.points

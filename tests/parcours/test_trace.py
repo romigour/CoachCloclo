@@ -6,7 +6,15 @@ from coach.analysis.gpx import analyze_gpx
 from coach.parcours.graph import build_graph
 from coach.parcours.osm import OsmData
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
-from coach.parcours.trace import Check, check, points_of, to_gpx, to_proposal
+from coach.parcours.trace import (
+    Check,
+    check,
+    gpx_filename,
+    points_of,
+    route_name,
+    to_gpx,
+    to_proposal,
+)
 from tests.parcours.factories import FlatGrid, RampGrid, pt, rect_osm, way, xy
 
 ROAD = {"highway": "residential"}
@@ -25,11 +33,17 @@ def loop_req(km: float, d_plus: int | None = None) -> RouteRequest:
     )
 
 
-def a_to_b_req() -> RouteRequest:
+def a_to_b_req(d_plus: int | None = None) -> RouteRequest:
+    elevation = (
+        ElevationGoal(mode="flat")
+        if d_plus is None
+        else ElevationGoal(mode="target", d_plus_m=d_plus)
+    )
     return RouteRequest(
         kind="a_to_b",
         start=LatLon(lat=45.0, lon=5.0),
         end=LatLon(lat=45.01, lon=5.0),
+        elevation=elevation,
     )
 
 
@@ -276,7 +290,7 @@ def test_a_to_b_has_no_start_trunk():
 def test_to_proposal_simplifies_geometry_and_builds_profile():
     g, path = _ramp_loop(0.125)
     c = check(g, path, loop_req(km=3, d_plus=100))
-    prop, gpx_text = to_proposal(g, path, c, "p1")
+    prop, gpx_text = to_proposal(g, path, c, "p1", "loop")
     assert prop.id == "p1"
     assert prop.distance_km == c.distance_km and prop.d_plus_m == 125
     assert prop.conforming and prop.issues == []
@@ -285,3 +299,44 @@ def test_to_proposal_simplifies_geometry_and_builds_profile():
     assert prop.profile and prop.profile[0].km == 0
     assert max(p.ele_m for p in prop.profile) == pytest.approx(125, abs=0.5)
     assert analyze_gpx(gpx_text.encode()).d_plus_m == 125
+
+
+def test_gpx_track_named_after_the_check():
+    g, path = _ramp_loop(0.125)
+    c = check(g, path, loop_req(km=3, d_plus=100))
+    _, gpx_text = to_proposal(g, path, c, "p1", "loop")
+    assert f"<name>Boucle {c.distance_km:.1f} km · D+ 125 m</name>".replace(".", ",") in gpx_text
+    _, gpx_ab = to_proposal(g, path, c, "p1", "a_to_b")
+    assert "<name>Trajet A→B " in gpx_ab
+
+
+def test_route_name_and_filename():
+    assert route_name("loop", 12.34, 240) == "Boucle 12,3 km · D+ 240 m"
+    assert route_name("a_to_b", 8.36, 120) == "Trajet A→B 8,4 km · D+ 120 m"
+    assert gpx_filename("loop", 12.34, 240) == "boucle-12-3km-dplus-240m.gpx"
+    assert gpx_filename("a_to_b", 8.36, 120) == "trajet-8-4km-dplus-120m.gpx"
+    assert gpx_filename("loop", 5.0, 0) == "boucle-5-0km-dplus-0m.gpx"
+
+
+# -- sens interdits et cible de D+ en A→B ----------------------------------------------
+
+
+def test_oneway_edge_travelled_backwards_is_forbidden():
+    g = build_graph(
+        rect_osm(1000, 1000, side_tags=[{"highway": "path", "oneway:foot": "yes"}, None, None, None]),
+        FlatGrid(200),
+    )
+    assert g.edge(0).oneway
+    ok = check(g, SQUARE, loop_req(km=4))
+    assert ok.forbidden == 0 and ok.conforming
+    reverse = [(3, False), (2, False), (1, False), (0, False)]
+    ko = check(g, reverse, loop_req(km=4))
+    assert ko.forbidden == 1 and ko.rejected
+    assert "Tronçon non autorisé sur le parcours" in ko.issues
+
+
+def test_a_to_b_ignores_d_plus_target():
+    g, path = _ramp_loop(0.5)  # 500 m de D+
+    c = check(g, path[:2], a_to_b_req(d_plus=50))
+    assert c.d_plus_m > 80
+    assert c.conforming and c.issues == []

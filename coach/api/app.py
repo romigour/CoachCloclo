@@ -1373,19 +1373,21 @@ def create_app(
             "id": job.id,
             "status": job.status,
             "stage": job.stage,
+            "detail": job.detail,
             "error": job.error,
             "result": job.result.model_dump(mode="json") if job.result else None,
         }
 
     @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
     def parcours_gpx(job_id: str, proposal_id: str):
-        gpx = parcours().gpx(job_id, proposal_id)
-        if gpx is None:
+        found = parcours().gpx_file(job_id, proposal_id)
+        if found is None:
             return _error(404, "not_found", "Parcours introuvable")
+        filename, gpx = found
         return Response(
             gpx,
             media_type="application/gpx+xml",
-            headers={"Content-Disposition": f'attachment; filename="parcours-{proposal_id}.gpx"'},
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     @api.delete("/parcours/cache")

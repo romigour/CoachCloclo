@@ -131,9 +131,16 @@ class ElevationGrid:
 
     def sample(self, lat: float, lon: float) -> float:
         """Altitude (m) par interpolation bilinéaire ; ValueError si non couvert."""
+        alt = self.sample_or_none(lat, lon)
+        if alt is None:
+            raise ValueError("Point hors de la zone d'altitude chargée")
+        return alt
+
+    def sample_or_none(self, lat: float, lon: float) -> float | None:
+        """Altitude (m) par interpolation bilinéaire, ou None si non couvert."""
         nb = self._neighbours(lat, lon)
         if nb is None:
-            raise ValueError("Point hors de la zone d'altitude chargée")
+            return None
         c0, r0, dx, dy = nb
         d = self._data
         top = d[r0, c0] * (1 - dx) + d[r0, c0 + 1] * dx

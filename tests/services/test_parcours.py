@@ -3,6 +3,7 @@ Fontainebleau, aucun accès réseau) et tâche de fond annulable."""
 
 import gzip
 import json
+import re
 import shutil
 import threading
 import time
@@ -10,17 +11,23 @@ import time
 import pytest
 
 from coach.analysis.gpx import analyze_gpx
-from coach.parcours.models import LatLon, ParcoursError, RouteRequest, TerrainPrefs
+from coach.parcours.models import (
+    ElevationGoal,
+    LatLon,
+    ParcoursError,
+    RouteRequest,
+    TerrainPrefs,
+)
 from coach.parcours.osm import OsmData, classify
 from coach.parcours.zone import JobCancelled, ZoneStore
 from coach.services import CoachError
 from coach.services import parcours as svc
 from coach.services.parcours import JobState, ParcoursRunner, generate_routes
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
-from tests.parcours.factories import FlatGrid, cross_osm, pt, way
+from tests.parcours.factories import FlatGrid, grid_node, grid_osm, pt, way
 
 # Hors de la fixture : aucun chemin de la zone synthétique à moins de 300 m.
-FAR_POINT = pt(2000, 2000)
+FAR_POINT = pt(-2000, -2000)
 # Arrivée d'un A→B dans la fixture (~ 700 m au nord-est du départ).
 FIXTURE_END = (48.4500, 2.6550)
 
@@ -28,7 +35,7 @@ FIXTURE_END = (48.4500, 2.6550)
 class FixtureDownloader:
     """La fixture doit tout contenir : tout téléchargement est une erreur."""
 
-    def overpass(self, query):
+    def overpass(self, query, cancelled=None):
         raise AssertionError("Téléchargement Overpass inattendu")
 
     def elevation_tile(self, z, x, y):
@@ -49,17 +56,22 @@ def fixture_store(tmp_path):
 
 
 class SyntheticStore:
-    """Zone synthétique (croix de 400 m autour de factories.ORIGIN), altitude plate."""
+    """Zone synthétique (grille 20 × 20 de pas 200 m depuis factories.ORIGIN, soit
+    152 km de chemins), altitude plate."""
 
     def __init__(self, osm: OsmData | None = None):
-        self.osm = osm or cross_osm()
+        self.osm = osm or grid_osm()
         self.cleared = 0
+        self.closed = 0
 
     def load(self, bbox, progress=None, cancelled=lambda: False):
         return self.osm, FlatGrid(100.0)
 
     def clear(self):
         self.cleared += 1
+
+    def close(self):
+        self.closed += 1
 
 
 class SlowStore(SyntheticStore):
@@ -144,9 +156,9 @@ def test_no_forbidden_way_used(fixture_store, monkeypatch):
     used: set[int] = set()
     real = svc.to_proposal
 
-    def spy(graph, path, check, pid):
+    def spy(graph, path, check, pid, kind):
         used.update(graph.edge(eid).way_id for eid, _ in path)
-        return real(graph, path, check, pid)
+        return real(graph, path, check, pid, kind)
 
     monkeypatch.setattr(svc, "to_proposal", spy)
     res, _ = generate_routes(loop_req(km=5), store=fixture_store(), seed=1)
@@ -178,13 +190,116 @@ def test_cancelled_before_start_raises(fixture_store):
 def test_start_too_far_from_paths():
     with pytest.raises(ParcoursError) as e:
         generate_routes(loop_req(km=5, start=FAR_POINT), store=SyntheticStore())
-    assert str(e.value) == "Aucun chemin praticable près de ce point"
+    assert str(e.value) == "Aucun chemin praticable près du départ"
 
 
 def test_end_too_far_from_paths():
     with pytest.raises(ParcoursError) as e:
         generate_routes(a_to_b_req(pt(-200, 0), FAR_POINT), store=SyntheticStore())
-    assert str(e.value) == "Aucun chemin praticable près de ce point"
+    assert str(e.value) == "Aucun chemin praticable près de l'arrivée"
+
+
+def _islet_osm(gap_m: float) -> OsmData:
+    """La grille (152 km) et, à `gap_m` à l'ouest de son bord, un îlot de 200 m."""
+    return OsmData(
+        grid_osm().ways + [way(900, [9001, 9002], [(-gap_m - 200, 1000), (-gap_m, 1000)])],
+        [],
+    )
+
+
+def test_start_on_islet_moves_to_larger_component(monkeypatch):
+    seen = {}
+
+    def spy(graph, start, req, *a, **k):
+        seen["start"] = start
+        seen["nodes"] = len(graph.nodes)
+        return []
+
+    monkeypatch.setattr(svc, "search_loops", spy)
+    # Départ à 20 m de l'îlot, à 220 m de la grille.
+    generate_routes(loop_req(km=5, start=pt(-20, 1000)), store=SyntheticStore(_islet_osm(200)))
+    assert seen["nodes"] == 400  # la grille, pas l'îlot
+    assert seen["start"] == grid_node(5, 0)  # (0, 1000) : bord ouest de la grille
+
+
+def test_start_on_islet_without_larger_component_nearby():
+    with pytest.raises(ParcoursError) as e:
+        generate_routes(loop_req(km=5, start=pt(-520, 1000)), store=SyntheticStore(_islet_osm(500)))
+    assert str(e.value) == (
+        "Le départ est sur un îlot de chemins isolé : déplace-le de quelques centaines de mètres"
+    )
+
+
+def test_large_enough_component_is_kept(monkeypatch):
+    seen = {}
+
+    def spy(graph, start, *a, **k):
+        seen["start"] = start
+        return []
+
+    monkeypatch.setattr(svc, "search_loops", spy)
+    # La grille (152 km) suffit : le départ reste au nœud où il est accroché.
+    generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore())
+    assert seen["start"] == 10_000  # coin (0, 0) de la grille
+
+
+def test_default_store_is_used_and_closed(monkeypatch):
+    store = SyntheticStore()
+    monkeypatch.setattr(svc, "default_store", lambda: store)
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    res, _ = generate_routes(loop_req(km=5, start=pt(0, 0)))
+    assert res.message and store.closed == 1
+
+
+def test_download_detail_forwarded_and_cleared():
+    class Chatty(SyntheticStore):
+        def load(self, bbox, progress=None, cancelled=lambda: False):
+            progress("Téléchargement des chemins (1/2)")
+            progress("Téléchargement des chemins (2/2)")
+            return super().load(bbox, progress, cancelled)
+
+    events = []
+    generate_routes(
+        loop_req(km=5, start=pt(0, 0)),
+        store=Chatty(),
+        progress=lambda s: events.append(("stage", s)),
+        detail=lambda d: events.append(("detail", d)),
+        seed=1,
+    )
+    assert events[:4] == [
+        ("stage", "zone"),
+        ("detail", None),
+        ("detail", "Téléchargement des chemins (1/2)"),
+        ("detail", "Téléchargement des chemins (2/2)"),
+    ]
+    assert events[4:6] == [("stage", "graphe"), ("detail", None)]
+
+
+def test_build_graph_receives_cancellation(monkeypatch):
+    seen = {}
+    real = svc.build_graph
+
+    def spy(*a, cancelled=None, **k):
+        seen["cancelled"] = cancelled
+        return real(*a, cancelled=cancelled, **k)
+
+    monkeypatch.setattr(svc, "build_graph", spy)
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    flag = lambda: False  # noqa: E731
+    generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore(), cancelled=flag)
+    assert seen["cancelled"] is flag
+
+
+def test_a_to_b_ignores_d_plus_target(fixture_store):
+    req = RouteRequest(
+        kind="a_to_b",
+        start=LatLon(lat=FIXTURE_START[0], lon=FIXTURE_START[1]),
+        end=LatLon(lat=FIXTURE_END[0], lon=FIXTURE_END[1]),
+        elevation=ElevationGoal(mode="target", d_plus_m=2000),
+    )
+    res, _ = generate_routes(req, store=fixture_store())
+    assert res.proposals
+    assert all(p.conforming and not p.issues for p in res.proposals)
 
 
 def test_end_not_connected_to_start():
@@ -230,9 +345,16 @@ def test_job_done_and_gpx_lookup(fixture_store):
     jid = runner.start(loop_req(km=5))
     s = _wait(runner, jid)
     assert s.status == "done" and s.error is None and s.stage == "recherche"
+    assert s.detail is None
     assert s.result is not None and len(s.result.proposals) >= 3
-    pid = s.result.proposals[0].id
+    p = s.result.proposals[0]
+    pid = p.id
     assert runner.gpx(jid, pid).startswith("<?xml")
+    name, text = runner.gpx_file(jid, pid)
+    assert re.fullmatch(r"boucle-\d+-\dkm-dplus-\d+m\.gpx", name)
+    assert name == f"boucle-{p.distance_km:.1f}km-dplus-{p.d_plus_m}m.gpx".replace(".", "-", 1)
+    assert "<name>Boucle " in text
+    assert runner.gpx_file(jid, "inconnu") is None
     assert runner.gpx(jid, "inconnu") is None
     assert runner.gpx("inconnu", pid) is None
     assert runner.state("inconnu") is None
@@ -242,7 +364,7 @@ def test_job_error_message():
     runner = ParcoursRunner(lambda: SyntheticStore())
     jid = runner.start(loop_req(km=5, start=FAR_POINT))
     s = _wait(runner, jid)
-    assert s.status == "error" and s.error == "Aucun chemin praticable près de ce point"
+    assert s.status == "error" and s.error == "Aucun chemin praticable près du départ"
     assert s.result is None
 
 
@@ -325,3 +447,35 @@ def test_clear_cache_refused_while_running():
     _wait(runner, jid)
     runner.clear_cache()
     assert slow.cleared == 1
+
+
+def test_job_detail_visible_while_downloading():
+    class Downloading(SlowStore):
+        def load(self, bbox, progress=None, cancelled=lambda: False):
+            progress("Téléchargement des chemins (1/3)")
+            return super().load(bbox, progress, cancelled)
+
+    store = Downloading()
+    runner = ParcoursRunner(lambda: store)
+    jid = runner.start(loop_req(km=5, start=pt(0, 0)))
+    t0 = time.monotonic()
+    while runner.state(jid).detail is None and time.monotonic() - t0 < 10:
+        time.sleep(0.01)
+    s = runner.state(jid)
+    assert s.stage == "zone" and s.detail == "Téléchargement des chemins (1/3)"
+    store.release.set()
+    done = _wait(runner, jid)
+    assert done.status == "done" and done.detail is None
+
+
+def test_runner_closes_its_stores():
+    stores = []
+
+    def factory():
+        stores.append(SyntheticStore())
+        return stores[-1]
+
+    runner = ParcoursRunner(factory)
+    _wait(runner, runner.start(loop_req(km=5, start=pt(0, 0))))
+    runner.clear_cache()
+    assert [s.closed for s in stores] == [1, 1]

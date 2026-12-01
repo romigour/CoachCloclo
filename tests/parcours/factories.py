@@ -55,6 +55,9 @@ class FlatGrid:
         self._check(lat, lon)
         return float(self.alt)
 
+    def sample_or_none(self, lat: float, lon: float) -> float | None:
+        return self.sample(lat, lon) if self.covers(lat, lon) else None
+
 
 class RampGrid(FlatGrid):
     """Altitude croissante vers l'est : alt = slope × x (m depuis ORIGIN)."""

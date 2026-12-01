@@ -14,12 +14,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
-from coach.parcours.graph import build_graph, component_with, snap
-from coach.parcours.models import ParcoursError, RouteRequest, RouteResult
+from coach.parcours.graph import (
+    Graph,
+    SnapTooFar,
+    build_graph,
+    component_lengths,
+    component_with,
+    snap,
+)
+from coach.parcours.models import JobCancelled, LatLon, ParcoursError, RouteRequest, RouteResult
 from coach.parcours.osm import ForestIndex
 from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b, search_loops
-from coach.parcours.trace import to_proposal
-from coach.parcours.zone import JobCancelled, ZoneStore, default_store, request_bbox
+from coach.parcours.trace import gpx_filename, to_proposal
+from coach.parcours.zone import ZoneStore, default_store, request_bbox
 from coach.services import CoachError
 
 log = logging.getLogger(__name__)
@@ -31,6 +38,12 @@ MSG_NON_RELIEE = "L'arrivée n'est pas reliée au départ par des chemins pratic
 MSG_SANS_ITINERAIRE = "Aucun itinéraire praticable entre ces deux points"
 MSG_EN_COURS = "Une génération est en cours"
 MSG_INATTENDUE = "Erreur inattendue pendant la génération"
+MSG_DEPART_LOIN = "Aucun chemin praticable près du départ"
+MSG_ARRIVEE_LOIN = "Aucun chemin praticable près de l'arrivée"
+MSG_ILOT = (
+    "Le départ est sur un îlot de chemins isolé : "
+    "déplace-le de quelques centaines de mètres"
+)
 JOBS_KEPT = 2
 
 
@@ -54,37 +67,80 @@ def _check_cancelled(cancelled: Callable[[], bool]) -> None:
         raise JobCancelled()
 
 
+def _snap(graph: Graph, p: LatLon, message: str) -> int:
+    try:
+        return snap(graph, (p.lat, p.lon))
+    except SnapTooFar:
+        raise ParcoursError(message) from None
+
+
+def _leave_islet(full: Graph, p: LatLon, goal_m: float) -> int:
+    """Accroche du départ sur une composante assez longue pour la boucle, à ≤ 300 m.
+
+    Le départ est tombé sur un îlot (composante plus courte que la boucle demandée,
+    qui ne peut donc pas la contenir sans reprise) ; lève ParcoursError sinon.
+    """
+    label, length = component_lengths(full)
+    try:
+        return snap(full, (p.lat, p.lon), accept=lambda e: length[label[e.u]] >= goal_m)
+    except SnapTooFar:
+        raise ParcoursError(MSG_ILOT) from None
+
+
 def generate_routes(
     req: RouteRequest,
     *,
-    store: ZoneStore,
+    store: ZoneStore | None = None,
     progress: Callable[[Stage], None] = lambda stage: None,
+    detail: Callable[[str | None], None] = lambda text: None,
     cancelled: Callable[[], bool] = lambda: False,
     seed: int | None = None,
 ) -> tuple[RouteResult, dict[str, str]]:
     """Propositions de parcours et leur GPX (par id de proposition).
 
-    Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
+    `store` vaut par défaut le cache des zones de l'application (`default_store()`,
+    fermé en fin d'appel). `progress` reçoit chaque étape ; `detail` la progression
+    du téléchargement (« Téléchargement des chemins (2/6) »), puis None à chaque
+    nouvelle étape. Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
-    _check_cancelled(cancelled)
-    progress("zone")
-    osm, elevation = store.load(request_bbox(req), cancelled=cancelled)
+    if store is None:
+        own = default_store()
+        try:
+            return generate_routes(
+                req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed
+            )
+        finally:
+            own.close()
+
+    def stage(s: Stage) -> None:
+        progress(s)
+        detail(None)
 
     _check_cancelled(cancelled)
-    progress("graphe")
-    full = build_graph(osm, elevation, ForestIndex(osm.forests))
+    stage("zone")
+    osm, elevation = store.load(request_bbox(req), progress=detail, cancelled=cancelled)
+
+    _check_cancelled(cancelled)
+    stage("graphe")
+    full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
     # Accroches sur le graphe complet, avant d'isoler la composante du départ.
-    start = snap(full, (req.start.lat, req.start.lon))
+    start = _snap(full, req.start, MSG_DEPART_LOIN)
     end = None
     if req.kind == "a_to_b":
         assert req.end is not None
-        end = snap(full, (req.end.lat, req.end.lon))
+        end = _snap(full, req.end, MSG_ARRIVEE_LOIN)
     graph = component_with(full, start)
+    if req.kind == "loop":
+        assert req.distance_km is not None
+        goal_m = req.distance_km * 1000
+        if graph.total_length_m() < goal_m:
+            start = _leave_islet(full, req.start, goal_m)
+            graph = component_with(full, start)
     if end is not None and end not in graph.nodes:
         raise ParcoursError(MSG_NON_RELIEE)
 
     _check_cancelled(cancelled)
-    progress("recherche")
+    stage("recherche")
     deadline = time.monotonic() + SEARCH_BUDGET_S
     if end is None:
         cands = search_loops(graph, start, req, deadline, cancelled, random.Random(seed))
@@ -94,7 +150,7 @@ def generate_routes(
     proposals = []
     gpx: dict[str, str] = {}
     for k, (path, check) in enumerate(cands, 1):
-        proposal, text = to_proposal(graph, path, check, f"p{k}")
+        proposal, text = to_proposal(graph, path, check, f"p{k}", req.kind)
         proposals.append(proposal)
         gpx[proposal.id] = text
     message = None if proposals else _no_proposal_message(req)
@@ -106,6 +162,7 @@ class JobState:
     id: str
     status: JobStatus
     stage: Stage | None = None
+    detail: str | None = None  # progression du téléchargement dans l'étape « zone »
     error: str | None = None
     result: RouteResult | None = None
 
@@ -115,6 +172,7 @@ class _Job:
     state: JobState
     cancel: threading.Event = field(default_factory=threading.Event)
     gpx: dict[str, str] = field(default_factory=dict)
+    filenames: dict[str, str] = field(default_factory=dict)
 
 
 class ParcoursRunner:
@@ -134,6 +192,7 @@ class ParcoursRunner:
             for old in self._jobs.values():
                 old.cancel.set()
                 old.gpx = {}  # le GPX n'est gardé que pour le dernier job
+                old.filenames = {}
             self._jobs[job.state.id] = job
             while len(self._jobs) > JOBS_KEPT:
                 del self._jobs[next(iter(self._jobs))]
@@ -151,6 +210,10 @@ class ParcoursRunner:
         with self._lock:
             job.state.stage = stage
 
+    def _set_detail(self, job: _Job, text: str | None) -> None:
+        with self._lock:
+            job.state.detail = text
+
     def _finish(
         self,
         job: _Job,
@@ -158,6 +221,7 @@ class ParcoursRunner:
         error: str | None = None,
         result: RouteResult | None = None,
         gpx: dict[str, str] | None = None,
+        filenames: dict[str, str] | None = None,
     ) -> None:
         with self._lock:
             self._active -= 1
@@ -165,18 +229,28 @@ class ParcoursRunner:
                 job.state.status = "cancelled"
                 return
             job.state.status = status
+            job.state.detail = None
             job.state.error = error
             job.state.result = result
             job.gpx = gpx or {}
+            job.filenames = filenames or {}
+
+    def _generate(self, job: _Job, req: RouteRequest) -> tuple[RouteResult, dict[str, str]]:
+        store = self._factory()
+        try:
+            return generate_routes(
+                req,
+                store=store,
+                progress=lambda stage: self._set_stage(job, stage),
+                detail=lambda text: self._set_detail(job, text),
+                cancelled=job.cancel.is_set,
+            )
+        finally:
+            store.close()
 
     def _run(self, job: _Job, req: RouteRequest) -> None:
         try:
-            result, gpx = generate_routes(
-                req,
-                store=self._factory(),
-                progress=lambda stage: self._set_stage(job, stage),
-                cancelled=job.cancel.is_set,
-            )
+            result, gpx = self._generate(job, req)
         except JobCancelled:
             self._finish(job, "cancelled")
         except CoachError as exc:
@@ -190,7 +264,10 @@ class ParcoursRunner:
             self._finish(job, "error", error=MSG_INATTENDUE)
             raise
         else:
-            self._finish(job, "done", result=result, gpx=gpx)
+            filenames = {
+                p.id: gpx_filename(req.kind, p.distance_km, p.d_plus_m) for p in result.proposals
+            }
+            self._finish(job, "done", result=result, gpx=gpx, filenames=filenames)
 
     def state(self, job_id: str) -> JobState | None:
         with self._lock:
@@ -198,13 +275,25 @@ class ParcoursRunner:
             return None if job is None else replace(job.state)
 
     def gpx(self, job_id: str, proposal_id: str) -> str | None:
+        found = self.gpx_file(job_id, proposal_id)
+        return None if found is None else found[1]
+
+    def gpx_file(self, job_id: str, proposal_id: str) -> tuple[str, str] | None:
+        """(nom de fichier, texte GPX) d'une proposition du dernier job, ou None."""
         with self._lock:
             job = self._jobs.get(job_id)
-            return None if job is None else job.gpx.get(proposal_id)
+            if job is None or proposal_id not in job.gpx:
+                return None
+            name = job.filenames.get(proposal_id, f"parcours-{proposal_id}.gpx")
+            return name, job.gpx[proposal_id]
 
     def clear_cache(self) -> None:
         """Vide le cache des zones ; refusé pendant une génération."""
         with self._lock:
             if self._active:
                 raise ParcoursError(MSG_EN_COURS)
-            self._factory().clear()
+            store = self._factory()
+            try:
+                store.clear()
+            finally:
+                store.close()

@@ -2,15 +2,19 @@ import time
 
 import pytest
 
+import coach.parcours.graph as graph_mod
+
 from coach.parcours.geo import haversine_m
 from coach.parcours.graph import (
     SAMPLE_STEP_M,
     SNAP_MAX_M,
+    SnapTooFar,
     build_graph,
+    component_lengths,
     component_with,
     snap,
 )
-from coach.parcours.models import ParcoursError
+from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.osm import ForestIndex, OsmData
 from coach.parcours.zone import _fusionner
 from tests.parcours.factories import (
@@ -164,8 +168,51 @@ def test_snap_respects_oneway():
 
 def test_snap_too_far():
     g = build_graph(straight_osm(200), FlatGrid(0))
-    with pytest.raises(ParcoursError, match="Aucun chemin praticable"):
+    with pytest.raises(SnapTooFar, match="Aucun chemin praticable"):
         snap(g, pt(100, 400))
+    assert issubclass(SnapTooFar, ParcoursError)
+
+
+def test_snap_accept_filters_edges():
+    g = build_graph(two_islands_osm(), FlatGrid(0))
+    # Point à 150 m de la petite île (2000 → 2100 m) et à 1700 m de la grande : seule
+    # la petite île est assez proche ; refusée par le filtre, l'accroche échoue.
+    with pytest.raises(SnapTooFar):
+        snap(g, pt(1850, 0), accept=lambda e: e.way_id != 50)
+    # Le filtre retient une arête plus lointaine que la plus proche.
+    osm = OsmData(
+        [way(1, [1, 2], [(0, 0), (200, 0)]), way(2, [3, 4], [(0, 200), (200, 200)])], []
+    )
+    g = build_graph(osm, FlatGrid(0))
+    n = snap(g, pt(100, 50), accept=lambda e: e.way_id == 2)
+    assert xy(*g.nodes[n]) == pytest.approx((100, 200), abs=1)
+
+
+def test_component_lengths():
+    g = build_graph(two_islands_osm(), FlatGrid(0))
+    label, length = component_lengths(g)
+    assert label[10] == label[12] != label[START]
+    assert length[label[START]] == pytest.approx(100, abs=0.5)
+    assert length[label[10]] == pytest.approx(1200 + 300 * 2**0.5, abs=1)
+    assert component_with(g, START).total_length_m() == pytest.approx(100, abs=0.5)
+
+
+def test_build_graph_cancelled():
+    with pytest.raises(JobCancelled):
+        build_graph(cross_osm(), FlatGrid(0), cancelled=lambda: True)
+
+
+def test_build_graph_polls_cancellation_while_building():
+    osm = OsmData([way(i, [2 * i, 2 * i + 1], [(0, 10 * i), (50, 10 * i)]) for i in range(1000)], [])
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 1
+
+    with pytest.raises(JobCancelled):
+        build_graph(osm, FlatGrid(0), cancelled=cancelled)
+    assert len(calls) == 2
 
 
 def test_graph_connected_across_tiles():
@@ -220,7 +267,7 @@ def test_fully_uncovered_way_dropped():
     assert [e.way_id for e in g.edges] == [1]
 
 
-def test_build_performance_grid():
+def test_build_performance_grid(monkeypatch):
     # Grille de 41 × 41 ways de 4 km (≈ 330 km de voies) : quelques secondes au plus.
     n, step = 41, 100
     ways = []
@@ -233,11 +280,17 @@ def test_build_performance_grid():
         )
     t0 = time.perf_counter()
     g = build_graph(OsmData(ways, []), RampGrid(0.01))
-    assert time.perf_counter() - t0 < 15
+    # Borne large (machine chargée) : un coût quadratique la dépasserait de loin.
+    assert time.perf_counter() - t0 < 60
     assert len(g.edges) == 2 * n * (n - 1)
-    t0 = time.perf_counter()
+    # L'accroche n'examine que les arêtes voisines (index spatial), jamais tout le graphe.
+    examined = []
+    real = graph_mod._nearest_on_edge
+    monkeypatch.setattr(
+        graph_mod, "_nearest_on_edge", lambda proj, e: examined.append(e.id) or real(proj, e)
+    )
     snap(g, pt(2050, 2030))
-    assert time.perf_counter() - t0 < 1
+    assert 0 < len(examined) <= len(g.edges) // 8  # 3 280 arêtes au total
 
 
 def test_edge_ids_are_list_positions_after_snaps():

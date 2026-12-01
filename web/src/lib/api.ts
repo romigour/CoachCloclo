@@ -609,6 +609,8 @@ export type JobState = {
   id: string;
   status: "running" | "done" | "error" | "cancelled";
   stage: "zone" | "graphe" | "recherche" | null;
+  /** Progression du téléchargement pendant l'étape « zone » (« Téléchargement des chemins (2/6) »). */
+  detail: string | null;
   error: string | null;
   result: RouteResult | null;
 };

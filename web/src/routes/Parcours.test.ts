@@ -19,9 +19,11 @@ function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
   };
 }
 
-const running = (stage: JobState["stage"]): JobState => ({ id: "j1", status: "running", stage, error: null, result: null });
+const running = (stage: JobState["stage"], detail: string | null = null): JobState => ({
+  id: "j1", status: "running", stage, detail, error: null, result: null,
+});
 const done = (proposals: RouteProposal[], message: string | null = null): JobState => ({
-  id: "j1", status: "done", stage: null, error: null, result: { proposals, message },
+  id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message },
 });
 
 /** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée) ; un nombre = statut d'erreur HTTP. */
@@ -35,6 +37,7 @@ const calls: { url: string; method: string; body: unknown }[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
+  sessionStorage.clear();
   calls.length = 0;
   states = [done([prop("p1"), prop("p2"), prop("p3")])];
   geocode = () => json([]);
@@ -218,10 +221,10 @@ test("message quand aucune proposition", async () => {
 });
 
 test("erreur du job affichée", async () => {
-  states = [{ id: "j1", status: "error", stage: null, error: "Aucun chemin praticable près de ce point", result: null }];
+  states = [{ id: "j1", status: "error", stage: null, detail: null, error: "Aucun chemin praticable près du départ", result: null }];
   render(Parcours);
   await generate();
-  expect(screen.getByText("Aucun chemin praticable près de ce point")).toBeInTheDocument();
+  expect(screen.getByText("Aucun chemin praticable près du départ")).toBeInTheDocument();
   expect(generateButton()).toBeEnabled();
 });
 
@@ -241,23 +244,44 @@ test("lien GPX", async () => {
   expect(screen.getByRole("link", { name: "Télécharger le GPX" })).toHaveAttribute("href", "/api/parcours/jobs/j1/proposals/p2.gpx");
 });
 
-test("recherche de lieu : appel après 300 ms, le résultat choisi devient le départ", async () => {
+const geocodeCalls = () => calls.filter((c) => c.url.startsWith("/api/parcours/geocode"));
+
+/** Saisit `q` dans la recherche de lieu puis appuie sur Entrée. */
+async function searchPlace(q: string) {
+  const field = screen.getByLabelText("Rechercher un lieu");
+  await fireEvent.input(field, { target: { value: q } });
+  await fireEvent.keyDown(field, { key: "Enter" });
+  await flush();
+  return field;
+}
+
+test("recherche de lieu : rien pendant la frappe, Entrée lance la recherche, le résultat devient le départ", async () => {
   geocode = () => json([{ name: "Bois de Vincennes, Paris", lat: 48.83, lon: 2.44 }]);
   render(Parcours);
   await fireEvent.input(screen.getByLabelText("Rechercher un lieu"), { target: { value: "Vincennes" } });
-  await vi.advanceTimersByTimeAsync(200);
-  expect(calls.some((c) => c.url.startsWith("/api/parcours/geocode"))).toBe(false);
-  await vi.advanceTimersByTimeAsync(150);
-  expect(calls.filter((c) => c.url.startsWith("/api/parcours/geocode"))).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(geocodeCalls()).toHaveLength(0); // jamais d'autocomplétion (politique Nominatim)
+  await searchPlace("Vincennes");
+  expect(geocodeCalls()).toHaveLength(1);
+  expect(calls.some((c) => c.url === "/api/parcours/jobs")).toBe(false); // Entrée ne lance pas la génération
   await fireEvent.click(screen.getByRole("button", { name: "Bois de Vincennes, Paris" }));
   expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.83, lon: 2.44 }));
+});
+
+test("recherche de lieu : bouton Rechercher", async () => {
+  geocode = () => json([{ name: "Barbizon", lat: 48.44, lon: 2.6 }]);
+  render(Parcours);
+  await fireEvent.input(screen.getByLabelText("Rechercher un lieu"), { target: { value: "Barbizon" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Rechercher" }));
+  await flush();
+  expect(geocodeCalls()).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Barbizon" })).toBeInTheDocument();
 });
 
 test("recherche de lieu indisponible : message sous le champ, formulaire utilisable", async () => {
   geocode = () => json({ code: "parcours_unavailable", detail: "Le service de recherche de lieux est indisponible" }, 503);
   render(Parcours);
-  await fireEvent.input(screen.getByLabelText("Rechercher un lieu"), { target: { value: "Vincennes" } });
-  await vi.advanceTimersByTimeAsync(400);
+  await searchPlace("Vincennes");
   expect(screen.getByText("Le service de recherche de lieux est indisponible")).toBeInTheDocument();
   await clickMap(48.84, 2.43);
   expect(generateButton()).toBeEnabled();
@@ -337,11 +361,61 @@ test("pas de valeur bloquée par le pas des champs numériques", async () => {
 test("Échap ferme la liste des lieux", async () => {
   geocode = () => json([{ name: "Bois de Vincennes, Paris", lat: 48.83, lon: 2.44 }]);
   render(Parcours);
-  const field = screen.getByLabelText("Rechercher un lieu");
-  await fireEvent.input(field, { target: { value: "Vincennes" } });
-  await vi.advanceTimersByTimeAsync(350);
+  const field = await searchPlace("Vincennes");
   expect(screen.getByRole("button", { name: "Bois de Vincennes, Paris" })).toBeInTheDocument();
   await fireEvent.keyDown(field, { key: "Escape" });
   expect(screen.queryByRole("button", { name: "Bois de Vincennes, Paris" })).toBeNull();
   expect(field).toHaveValue("Vincennes");
+});
+
+test("progression du téléchargement affichée sous l'étape", async () => {
+  states = [running("zone", "Téléchargement des chemins (2/6)"), running("graphe"), done([prop("p1")])];
+  render(Parcours);
+  await generate();
+  expect(screen.getByRole("status")).toHaveTextContent("Téléchargement de la zone…");
+  expect(screen.getByText("Téléchargement des chemins (2/6)")).toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.queryByText("Téléchargement des chemins (2/6)")).toBeNull();
+});
+
+test("A→B : pas de D+ cible (Plat ou Max seulement)", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("Cible"));
+  await fireEvent.click(screen.getByLabelText("A→B"));
+  expect(screen.queryByLabelText("Cible")).toBeNull();
+  expect(screen.queryByLabelText(/D\+ visé/)).toBeNull();
+  expect(screen.getByLabelText("Plat")).toBeChecked();
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.47);
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ kind: "a_to_b", elevation: { mode: "flat" } });
+});
+
+test("quitter la page puis revenir reprend le suivi de la génération", async () => {
+  states = [running("zone")];
+  const first = render(Parcours);
+  await generate();
+  expect(sessionStorage.getItem("parcours.job")).toBe("j1");
+  first.unmount();
+  states = [running("recherche"), done([prop("p1"), prop("p2")])];
+  render(Parcours);
+  await flush();
+  expect(screen.getByText("Recherche des parcours…")).toBeInTheDocument();
+  expect(generateButton()).toBeDisabled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(cards()).toHaveLength(2);
+});
+
+test("génération mémorisée inconnue du serveur (404) : oubliée sans message", async () => {
+  sessionStorage.setItem("parcours.job", "j1");
+  states = [404];
+  render(Parcours);
+  await flush();
+  expect(stateCalls()).toBe(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(sessionStorage.getItem("parcours.job")).toBeNull();
+  const n = stateCalls();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stateCalls()).toBe(n);
 });

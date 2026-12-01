@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { api, ApiError, type JobState, type LatLon, type RouteRequest } from "../lib/api";
   import { STAGES } from "../lib/parcours";
   import RouteForm from "../components/parcours/RouteForm.svelte";
@@ -8,6 +8,25 @@
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
 
   const START_KEY = "parcours.start";
+  /** Génération suivie, gardée le temps de l'onglet : revenir sur la page reprend le suivi. */
+  const JOB_KEY = "parcours.job";
+
+  function savedJob(): string | null {
+    try {
+      return sessionStorage.getItem(JOB_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberJob(id: string | null) {
+    try {
+      if (id) sessionStorage.setItem(JOB_KEY, id);
+      else sessionStorage.removeItem(JOB_KEY);
+    } catch {
+      // stockage indisponible : le suivi ne survivra pas à un changement de page
+    }
+  }
 
   function savedStart(): LatLon | null {
     try {
@@ -73,7 +92,8 @@
   const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500);
   const RETRIES = 2;
 
-  async function poll(id: string, mine: number, failures = 0) {
+  /** `resumed` : reprise d'une génération mémorisée, oubliée sans message si le serveur ne la connaît plus. */
+  async function poll(id: string, mine: number, failures = 0, resumed = false) {
     try {
       const next = await api.parcoursState(id);
       if (mine !== polls || destroyed) return;
@@ -83,7 +103,12 @@
     } catch (e) {
       if (mine !== polls || destroyed) return;
       if (transient(e) && failures < RETRIES) {
-        timer = setTimeout(() => poll(id, mine, failures + 1), 1000);
+        timer = setTimeout(() => poll(id, mine, failures + 1, resumed), 1000);
+        return;
+      }
+      if (e instanceof ApiError && e.status === 404) rememberJob(null);
+      if (resumed && e instanceof ApiError && e.status === 404) {
+        job = null; // application relancée depuis : rien à reprendre
         return;
       }
       // génération introuvable (404) ou panne qui dure : le suivi s'arrête, les boutons reviennent
@@ -102,6 +127,7 @@
     starting = true;
     try {
       const { id } = await api.parcoursStart(req);
+      rememberJob(id);
       if (mine !== polls || destroyed) return;
       await poll(id, mine); // « starting » reste vrai jusqu'à la première réponse : Générer reste désactivé
     } catch (e) {
@@ -122,6 +148,11 @@
     }
   }
 
+  onMount(() => {
+    const id = savedJob();
+    if (id) void poll(id, ++polls, 0, true);
+  });
+
   onDestroy(() => {
     destroyed = true;
     clearTimeout(timer);
@@ -139,7 +170,10 @@
 
 {#if errorText}<p class="card notice error" role="alert">{errorText}</p>{/if}
 {#if job?.status === "running"}
-  <p class="card busy" role="status">{job.stage ? STAGES[job.stage] : "Préparation…"}</p>
+  <p class="card busy" role="status">
+    {job.stage ? STAGES[job.stage] : "Préparation…"}
+    {#if job.detail}<span class="meta detail">{job.detail}</span>{/if}
+  </p>
 {:else if starting}
   <p class="card busy" role="status">Préparation…</p>
 {/if}
@@ -189,6 +223,7 @@
   .gpx:hover { background: var(--accent-strong); color: var(--accent-text); }
   .cache { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .notice { padding: 12px 16px; }
+  .busy .detail { display: block; margin-top: 4px; }
   @media (max-width: 767px) {
     .parcours { grid-template-columns: minmax(0, 1fr); }
     .map { height: 360px; }

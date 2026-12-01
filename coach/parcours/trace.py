@@ -13,11 +13,12 @@ import gpxpy.gpx
 from coach.analysis.gpx import analyze_gpx, profile
 from coach.parcours.geo import LocalProjection
 from coach.parcours.graph import Graph, Point3
-from coach.parcours.models import RouteProposal, RouteRequest
+from coach.parcours.models import RouteKind, RouteProposal, RouteRequest
 
 Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
 
 ATTRIBUTION = "© contributeurs OpenStreetMap"
+# Nom provisoire de la trace mesurée par check() (le GPX rendu porte route_name()).
 GPX_NAME = "Parcours CoachCloclo"
 TRUNK_MAX_M = 500.0
 REUSE_MAX_LOOP = 0.10
@@ -64,6 +65,19 @@ def to_gpx(points: list[Point3], name: str) -> str:
     track.segments.append(segment)
     gpx.tracks.append(track)
     return gpx.to_xml(version="1.1")
+
+
+def route_name(kind: RouteKind, distance_km: float, d_plus_m: int) -> str:
+    """Nom de la trace : « Boucle 12,3 km · D+ 240 m » / « Trajet A→B 8,4 km · D+ 120 m »."""
+    prefix = "Boucle" if kind == "loop" else "Trajet A→B"
+    return f"{prefix} {_fr(distance_km)} km · D+ {d_plus_m} m"
+
+
+def gpx_filename(kind: RouteKind, distance_km: float, d_plus_m: int) -> str:
+    """Nom de fichier ASCII : « boucle-12-3km-dplus-240m.gpx »."""
+    prefix = "boucle" if kind == "loop" else "trajet"
+    km = f"{distance_km:.1f}".replace(".", "-")
+    return f"{prefix}-{km}km-dplus-{int(d_plus_m)}m.gpx"
 
 
 # -- contrôle --------------------------------------------------------------------------
@@ -159,6 +173,8 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     loop = req.kind == "loop"
 
     edges = [graph.edge(eid) for eid, _ in path]
+    # Tronçon à sens unique (oneway:foot) parcouru à rebours.
+    backwards = sum(1 for eid, fwd in path if not fwd and graph.edge(eid).oneway)
     total = sum(e.length_m for e in edges)
     seen: Counter[int] = Counter()
     reused_m = 0.0
@@ -179,7 +195,7 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     u_turns = _u_turns(graph, path)
     breaks = _breaks(graph, path, loop)
     # Un saut en ligne droite ne doit jamais passer pour un parcours : rejet.
-    forbidden = sum(1 for e in edges if e.cls is None) + breaks
+    forbidden = sum(1 for e in edges if e.cls is None) + backwards + breaks
 
     issues: list[str] = []
     out_of_tolerance = False
@@ -192,7 +208,8 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
                 f"demandés ({_gap(summary.distance_km, asked)})"
             )
     goal = req.elevation
-    if goal.mode == "target" and goal.d_plus_m is not None:
+    # Un A→B n'a pas de cible de D+ (traitée comme neutre) : seule la boucle est contrôlée.
+    if loop and goal.mode == "target" and goal.d_plus_m is not None:
         target = goal.d_plus_m
         tol = D_PLUS_SMALL_TOL_M if target < D_PLUS_SMALL_TARGET else D_PLUS_TOL * target
         if _beyond(d_plus - target, tol):
@@ -267,11 +284,11 @@ def _simplify(
 
 
 def to_proposal(
-    graph: Graph, path: list[Step], check: Check, pid: str
+    graph: Graph, path: list[Step], check: Check, pid: str, kind: RouteKind
 ) -> tuple[RouteProposal, str]:
-    """Proposition affichable et texte GPX du chemin."""
+    """Proposition affichable et texte GPX du chemin (trace nommée d'après le contrôle)."""
     points = points_of(graph, path)
-    gpx_text = to_gpx(points, GPX_NAME)
+    gpx_text = to_gpx(points, route_name(kind, check.distance_km, check.d_plus_m))
     prof = profile(gpx_text.encode()) or []
     proposal = RouteProposal(
         id=pid,

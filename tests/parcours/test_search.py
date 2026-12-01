@@ -255,10 +255,28 @@ def test_cancelled_returns_early():
                      lambda: True, Random(1))
 
 
-def test_deadline_is_respected():
-    t0 = time.monotonic()
-    search_loops(grid(), CENTER, loop_req(km=6, d_plus=150), t0 + 0.3, never, Random(1))
-    assert time.monotonic() - t0 < 0.3 + 1.0
+class _TickClock:
+    """Horloge déterministe : chaque lecture avance de `tick` secondes."""
+
+    def __init__(self, tick: float):
+        self.t = 0.0
+        self.tick = tick
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        self.t += self.tick
+        self.reads += 1
+        return self.t
+
+
+def test_deadline_is_respected(monkeypatch):
+    clock = _TickClock(0.01)
+    monkeypatch.setattr(search, "time", clock)
+    deadline = 0.3  # dépassée à la 30e lecture de l'horloge
+    search_loops(grid(), CENTER, loop_req(km=6, d_plus=150), deadline, never, Random(1))
+    # La recherche s'arrête dès qu'elle constate l'échéance : peu de lectures au-delà.
+    assert clock.reads >= 30
+    assert clock.reads - 30 <= 5
 
 
 def test_six_km_loop_well_within_budget():

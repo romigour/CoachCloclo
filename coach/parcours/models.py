@@ -14,6 +14,10 @@ DISTANCE_MAX_KM = 60.0
 FACTEUR_DETOUR = 1.5
 
 
+class JobCancelled(Exception):
+    """La génération a été annulée par l'appelant (exception interne, non CoachError)."""
+
+
 class ParcoursError(CoachError):
     """Erreur du générateur dont le message est destiné à l'utilisateur."""
 
@@ -43,8 +47,11 @@ class TerrainPrefs(BaseModel):
     forest: bool = False
 
 
+RouteKind = Literal["loop", "a_to_b"]
+
+
 class RouteRequest(BaseModel):
-    kind: Literal["loop", "a_to_b"]
+    kind: RouteKind
     start: LatLon
     end: LatLon | None = None
     distance_km: float | None = None

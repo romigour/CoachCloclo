@@ -30,7 +30,7 @@ from coach.parcours.trace import (
     Step,
     check,
 )
-from coach.parcours.zone import JobCancelled
+from coach.parcours.models import JobCancelled
 
 SEARCH_BUDGET_S = 10.0
 
@@ -271,6 +271,9 @@ def _rank_key(c: Check, req: RouteRequest) -> tuple:
     asked = req.distance_km
     dist_gap = abs(c.distance_km - asked) / asked if asked else 0.0
     goal = req.elevation
+    if goal.mode == "target" and req.kind == "a_to_b":
+        # Cible de D+ ignorée en A→B (neutre) : la distance seule départage.
+        return (not c.conforming, -c.car_free_share)
     if goal.mode == "target":
         target = goal.d_plus_m or 0
         metric = dist_gap + abs(c.d_plus_m - target) / max(target, 1)

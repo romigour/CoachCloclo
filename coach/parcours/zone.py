@@ -4,6 +4,10 @@ Les données OSM (Overpass) sont mises en cache par carreau fixe de 0,1° × 0,1
 (`osm/<i>_<j>.json.gz`, périmé après 90 jours) ; les tuiles d'altitude Terrarium
 (`elevation/13/<x>/<y>.png`) ne sont jamais périmées. Une tuile absente côté serveur
 (404 : mer, pas de données) est mémorisée par un fichier vide `<y>.none`.
+
+Un verrou par fichier du cache (commun à toutes les instances de ZoneStore) garantit
+que deux générations ne téléchargent ni n'écrivent jamais le même carreau ou la même
+tuile en même temps : la seconde attend, puis relit le cache.
 """
 
 import gzip
@@ -12,6 +16,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +28,7 @@ import numpy as np
 from coach.config import data_dir
 from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tiles_for_bbox
 from coach.parcours.geo import R_TERRE_M
-from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.models import JobCancelled, RouteRequest, ZoneUnavailable
 from coach.parcours.osm import SATURE, OsmData, OsmWay, overpass_query, parse_overpass
 from coach.version import app_version
 
@@ -46,10 +51,34 @@ SANS_ALTITUDE = "Aucune donnée d'altitude pour cette zone"
 Bbox = tuple[float, float, float, float]  # (sud, ouest, nord, est)
 
 _KM_PAR_DEGRE = math.radians(1) * R_TERRE_M / 1000
+# Intervalle (s) de consultation de l'annulation pendant l'attente d'un verrou.
+LOCK_POLL_S = 0.1
+
+_verrous: dict[Path, threading.Lock] = {}
+_verrous_garde = threading.Lock()
 
 
-class JobCancelled(Exception):
-    """Le chargement a été annulé par l'appelant (exception interne, non CoachError)."""
+def _verrou(path: Path) -> threading.Lock:
+    """Verrou propre à un fichier du cache, partagé par tous les ZoneStore du processus."""
+    key = Path(path).resolve()
+    with _verrous_garde:
+        return _verrous.setdefault(key, threading.Lock())
+
+
+class _Tenu:
+    """Prend le verrou en consultant l'annulation pendant l'attente."""
+
+    def __init__(self, lock: threading.Lock, cancelled: Callable[[], bool]):
+        self._lock = lock
+        self._cancelled = cancelled
+
+    def __enter__(self) -> None:
+        while not self._lock.acquire(timeout=LOCK_POLL_S):
+            if self._cancelled():
+                raise JobCancelled()
+
+    def __exit__(self, *exc) -> None:
+        self._lock.release()
 
 
 def dlat_km(km: float) -> float:
@@ -92,7 +121,10 @@ def carreaux(bbox: Bbox) -> list[tuple[int, int]]:
 
 
 class Downloader(Protocol):
-    def overpass(self, query: str) -> dict: ...
+    def overpass(self, query: str, cancelled: Callable[[], bool] | None = None) -> dict:
+        """Réponse Overpass ; lève JobCancelled si `cancelled()` devient vrai avant le
+        repli sur le serveur suivant."""
+        ...
 
     def elevation_tile(self, z: int, x: int, y: int) -> bytes | None:
         """Octets PNG de la tuile, ou None si le serveur n'a pas de données (404)."""
@@ -114,14 +146,26 @@ class HttpDownloader:
         )
         self._overpass_urls = overpass_urls
 
-    def overpass(self, query: str) -> dict:
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "HttpDownloader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def overpass(self, query: str, cancelled: Callable[[], bool] | None = None) -> dict:
         """Une tentative par serveur ; repli sur 429, 5xx, délai ou réponse inexploitable.
 
         Est inexploitable une réponse qui n'est pas un objet JSON avec une liste
         `elements`, ou dont le `remark` signale une « runtime error » (Overpass tronqué).
+        Un job annulé ne lance pas la requête suivante (JobCancelled).
         """
         hors_ligne = True
         for url in self._overpass_urls:
+            if cancelled is not None and cancelled():
+                raise JobCancelled()
             try:
                 r = self._client.post(url, data={"data": query}, timeout=OVERPASS_TIMEOUT_S)
             except httpx.ConnectTimeout:
@@ -215,10 +259,13 @@ class ZoneStore:
             return None, False
         return payload, self._now() - fetched_at <= OSM_MAX_AGE
 
-    def _fetch_osm(self, i: int, j: int) -> dict:
+    def _fetch_osm(
+        self, i: int, j: int, cancelled: Callable[[], bool] = lambda: False
+    ) -> dict:
         south, west = i * TILE_DEG, j * TILE_DEG
         payload = self.downloader.overpass(
-            overpass_query(south, west, south + TILE_DEG, west + TILE_DEG)
+            overpass_query(south, west, south + TILE_DEG, west + TILE_DEG),
+            cancelled=cancelled,
         )
         parse_overpass(payload)  # lève ZoneUnavailable sur réponse tronquée : jamais en cache
         doc = {"fetched_at": self._now().isoformat(), "payload": payload}
@@ -291,7 +338,11 @@ class ZoneStore:
                 grilles[t] = data
         for k, t in enumerate(a_telecharger, 1):
             avant_telechargement(f"Téléchargement de l'altitude ({k}/{len(a_telecharger)})")
-            data = self._fetch_tile(*t)
+            with _Tenu(_verrou(self._tile_path(*t)), cancelled):
+                # Une autre génération a pu la télécharger pendant l'attente du verrou.
+                en_cache, data = self._read_tile(*t)
+                if not en_cache:
+                    data = self._fetch_tile(*t)
             if data is not None:
                 grilles[t] = data
         if not grilles:
@@ -323,16 +374,31 @@ class ZoneStore:
                 manquants.append(c)
         for k, c in enumerate(manquants, 1):
             avant_telechargement(f"Téléchargement des chemins ({k}/{len(manquants)})")
-            try:
-                payloads[c] = self._fetch_osm(*c)
-            except ZoneUnavailable:
-                if payloads[c] is None:
-                    raise  # jamais téléchargé : rien pour se rabattre
-                # Périmé mais utilisable : mieux vaut d'anciennes données que rien.
+            path = self._osm_path(*c)
+            with _Tenu(_verrou(path), cancelled):
+                # Une autre génération a pu le rafraîchir pendant l'attente du verrou.
+                payload, frais = self._read_osm(path)
+                if frais:
+                    payloads[c] = payload
+                    continue
+                if payload is not None:
+                    payloads[c] = payload
+                try:
+                    payloads[c] = self._fetch_osm(*c, cancelled=cancelled)
+                except ZoneUnavailable:
+                    if payloads[c] is None:
+                        raise  # jamais téléchargé : rien pour se rabattre
+                    # Périmé mais utilisable : mieux vaut d'anciennes données que rien.
         osm = _fusionner([parse_overpass(payloads[c]) for c in cases])
 
         grilles = self.elevation_tiles(bbox, progress, cancelled)
         return osm, ElevationGrid.from_tiles(grilles, z=ZOOM)
+
+    def close(self) -> None:
+        """Libère les connexions du téléchargeur (s'il en a)."""
+        close = getattr(self.downloader, "close", None)
+        if close is not None:
+            close()
 
     def clear(self) -> None:
         """Vide le cache (le dossier racine est conservé)."""

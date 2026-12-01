@@ -26,8 +26,10 @@ class FakeRunner:
     def state(self, job_id):
         return self.states.get(job_id)
 
-    def gpx(self, job_id, proposal_id):
-        return "<gpx/>" if (job_id, proposal_id) == ("j1", "p1") else None
+    def gpx_file(self, job_id, proposal_id):
+        if (job_id, proposal_id) == ("j1", "p1"):
+            return "boucle-12-3km-dplus-240m.gpx", "<gpx/>"
+        return None
 
     def clear_cache(self):
         if self.clear_error:
@@ -59,7 +61,7 @@ def test_get_job_state(make_client, runner):
     r = c.get("/api/parcours/jobs/j1")
     assert r.status_code == 200
     assert r.json() == {
-        "id": "j1", "status": "done", "stage": None, "error": None,
+        "id": "j1", "status": "done", "stage": None, "detail": None, "error": None,
         "result": {"proposals": [], "message": "rien"},
     }
 
@@ -76,7 +78,7 @@ def test_download_gpx_headers(make_client, runner):
     r = c.get("/api/parcours/jobs/j1/proposals/p1.gpx")
     assert r.status_code == 200 and r.text == "<gpx/>"
     assert r.headers["content-type"].startswith("application/gpx+xml")
-    assert r.headers["content-disposition"] == 'attachment; filename="parcours-p1.gpx"'
+    assert r.headers["content-disposition"] == 'attachment; filename="boucle-12-3km-dplus-240m.gpx"'
     missing = c.get("/api/parcours/jobs/j1/proposals/p9.gpx")
     assert missing.status_code == 404 and missing.json()["detail"] == "Parcours introuvable"
 
@@ -144,3 +146,12 @@ def test_geocode_unavailable_503(make_client, runner, nominatim):
 def test_geocode_validates_q_length(make_client, runner, q):
     r = make_client(parcours_runner=runner).get("/api/parcours/geocode", params={"q": q})
     assert r.status_code == 422
+
+
+def test_job_state_exposes_download_detail(make_client, runner):
+    runner.states["j2"] = JobState(
+        id="j2", status="running", stage="zone", detail="Téléchargement des chemins (2/6)"
+    )
+    c = make_client(parcours_runner=runner)
+    body = c.get("/api/parcours/jobs/j2").json()
+    assert body["stage"] == "zone" and body["detail"] == "Téléchargement des chemins (2/6)"

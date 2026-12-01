@@ -124,9 +124,13 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
     from coach.parcours.calibration import SIGMAS, calibrate
     from coach.parcours.zone import default_store
 
-    rows, scores = calibrate(
-        list(fichiers), default_store(), SIGMAS, warn=lambda m: typer.echo(f"Attention : {m}")
-    )
+    store = default_store()
+    try:
+        rows, scores = calibrate(
+            list(fichiers), store, SIGMAS, warn=lambda m: typer.echo(f"Attention : {m}")
+        )
+    finally:
+        store.close()
     if not rows:
         typer.echo("Aucun fichier exploitable.")
         raise typer.Exit(1)

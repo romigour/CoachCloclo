@@ -58,7 +58,7 @@ class FakeDownloader:
         self.payload = payload
         self.missing_tiles = set(missing_tiles)
 
-    def overpass(self, query):
+    def overpass(self, query, cancelled=None):
         self.overpass_calls += 1
         self.queries.append(query)
         if self.payload is not None:
@@ -446,7 +446,7 @@ class FailingOverpass(FakeDownloader):
         super().__init__()
         self.fail = False
 
-    def overpass(self, query):
+    def overpass(self, query, cancelled=None):
         if self.fail:
             self.overpass_calls += 1
             raise ZoneUnavailable(SATURE)
@@ -486,3 +486,106 @@ def test_connect_timeout_means_no_connection():
     with pytest.raises(ZoneUnavailable) as exc:
         dl.elevation_tile(13, 1, 2)
     assert str(exc.value) == HORS_LIGNE
+
+
+# --- annulation entre serveurs, verrou par carreau, fermeture des connexions ---
+
+
+def test_cancelled_job_does_not_try_fallback_server():
+    log = []
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log))
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 1  # annulé pendant la requête au serveur principal
+
+    with pytest.raises(JobCancelled):
+        dl.overpass("[out:json];", cancelled=cancelled)
+    assert [r.url.host for r in log] == [PRIMARY]
+
+
+def test_store_passes_cancellation_to_overpass(tmp_path):
+    seen = []
+
+    class Spy(FakeDownloader):
+        def overpass(self, query, cancelled=None):
+            seen.append(cancelled)
+            return super().overpass(query)
+
+    flag = lambda: False  # noqa: E731
+    ZoneStore(tmp_path, Spy(), now=Clock(T0)).load(BBOX, cancelled=flag)
+    assert seen == [flag]
+
+
+def test_http_downloader_closes_its_client():
+    with HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(404))) as dl:
+        assert not dl._client.is_closed
+    assert dl._client.is_closed
+
+
+def test_store_close_closes_downloader(tmp_path):
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    ZoneStore(tmp_path, dl).close()
+    assert dl._client.is_closed
+    ZoneStore(tmp_path, FakeDownloader()).close()  # téléchargeur sans close : sans effet
+
+
+def test_two_stores_never_download_the_same_tile_concurrently(tmp_path):
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+    active = []
+    peak = []
+
+    class Blocking(FakeDownloader):
+        def overpass(self, query, cancelled=None):
+            active.append(1)
+            peak.append(len(active))
+            entered.set()
+            release.wait(5)
+            try:
+                return super().overpass(query)
+            finally:
+                active.pop()
+
+    fake = Blocking()
+    errors = []
+
+    def run():
+        try:
+            ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+        except Exception as e:  # pragma: no cover - remonté par l'assertion
+            errors.append(e)
+
+    a = threading.Thread(target=run)
+    a.start()
+    assert entered.wait(5)
+    b = threading.Thread(target=run)
+    b.start()
+    time.sleep(0.3)  # b attend le verrou du carreau
+    release.set()
+    a.join(10)
+    b.join(10)
+    assert not errors
+    assert max(peak) == 1
+    assert fake.overpass_calls == 1  # b relit le carreau écrit par a
+
+
+def test_waiting_for_a_tile_lock_honours_cancellation(tmp_path):
+    from coach.parcours.zone import _verrou
+
+    store = ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0))
+    lock = _verrou(store._osm_path(*carreaux(BBOX)[0]))
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 2
+
+    with lock:  # une autre génération télécharge ce carreau
+        with pytest.raises(JobCancelled):
+            store.load(BBOX, cancelled=cancelled)
+    assert store.downloader.overpass_calls == 0

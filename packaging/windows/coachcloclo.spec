@@ -40,6 +40,10 @@ hiddenimports = (
     # Stockage cloud : pilote HTTP et dialecte SQLAlchemy maison,
     # enregistré par import au moment de créer le moteur distant
     + ["coach.storage.hrana", "coach.storage.libsql_dialect"]
+    # Générateur de parcours : importé paresseusement par les routes et la CLI,
+    # donc invisible pour l'analyse statique de PyInstaller
+    + collect_submodules("coach.parcours")
+    + ["coach.services.parcours"]
 )
 
 a = Analysis(

@@ -45,8 +45,17 @@ Pour tester une mise à jour sur un fork : `COACH_UPDATE_REPO=owner/repo`.
 - `coach doctor [--fix] [--offline]` : vérifie l'installation.
 - `coach login-garmin` : (re)connexion à Garmin.
 - `coach update` : réinstalle la wheel de la dernière release GitHub (installation par terminal).
+- `coach parcours-calage FICHIER.gpx …` : compare le D+ calculé par le générateur de parcours au D+ de ta montre, pour régler le lissage de l'altitude (voir « Parcours »).
 
 La commande `coachcloclo` est un alias de `coach`.
+
+## Parcours
+
+Le menu « Parcours » génère des boucles (distance, dénivelé et terrain au choix, départ posé sur la carte) et des trajets A→B à partir d'OpenStreetMap. Chaque proposition passe un contrôle de fiabilité (distance et D+ obtenus, demi-tours, portions réutilisées, passages sans voie carrossable) et s'exporte en GPX.
+
+Aucune donnée n'est fournie avec l'application : les cartes (OpenStreetMap, via Overpass) et les altitudes (tuiles Tilezen) d'une zone sont téléchargées à la demande, puis gardées dans le dossier de données, sous `parcours/`. Le premier téléchargement d'une zone peut prendre une à deux minutes ; ensuite elle est instantanée et fonctionne hors ligne. Le bouton « Vider le cache des zones » supprime ces fichiers. Les cartes affichent la mention « © contributeurs OpenStreetMap », obligatoire d'après la licence ODbL.
+
+Pour vérifier le calcul du dénivelé, exporte des traces GPX réelles depuis Garmin Connect puis lance `coach parcours-calage FICHIER.gpx …` : la commande compare, pour chaque trace, le D+ de la montre au D+ calculé pour plusieurs niveaux de lissage et indique celui qui s'en rapproche le plus.
 
 ## Ce que vérifie `coach doctor`
 

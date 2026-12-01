@@ -24,8 +24,10 @@ const done = (proposals: RouteProposal[], message: string | null = null): JobSta
   id: "j1", status: "done", stage: null, error: null, result: { proposals, message },
 });
 
-/** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée). */
-let states: JobState[] = [];
+/** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée) ; un nombre = statut d'erreur HTTP. */
+let states: (JobState | number)[] = [];
+/** Retient les réponses de GET /api/parcours/jobs/j1 tant qu'elle n'est pas résolue. */
+let stateGate: Promise<unknown> | null = null;
 let geocode: (q: string) => Response = () => json([]);
 let startReply: () => Response = () => json({ id: "j1" }, 202);
 const calls: { url: string; method: string; body: unknown }[] = [];
@@ -37,11 +39,20 @@ beforeEach(() => {
   states = [done([prop("p1"), prop("p2"), prop("p3")])];
   geocode = () => json([]);
   startReply = () => json({ id: "j1" }, 202);
+  stateGate = null;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (url === "/api/parcours/jobs" && method === "POST") return startReply();
-    if (url === "/api/parcours/jobs/j1") return json(states.length > 1 ? states.shift() : states[0]);
+    if (url === "/api/parcours/jobs/j1") {
+      await stateGate;
+      const next = states.length > 1 ? states.shift()! : states[0];
+      if (typeof next === "number") {
+        const detail = next === 404 ? "Génération introuvable" : "Erreur serveur";
+        return json({ code: next === 404 ? "not_found" : "server", detail }, next);
+      }
+      return json(next);
+    }
     if (url.startsWith("/api/parcours/geocode")) return geocode(new URL(url, "http://x").searchParams.get("q") ?? "");
     if (url === "/api/parcours/cache" && method === "DELETE") return json({ status: "cleared" });
     return json({}, 404);
@@ -258,4 +269,79 @@ test("vider le cache des zones", async () => {
   await flush();
   expect(calls.some((c) => c.url === "/api/parcours/cache" && c.method === "DELETE")).toBe(true);
   expect(screen.getByText("Cache des zones vidé")).toBeInTheDocument();
+});
+
+test("erreur passagère pendant le sondage : nouvel essai, le suivi continue", async () => {
+  states = [running("zone"), 500, running("graphe"), done([prop("p1")])];
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Téléchargement de la zone…")).toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(1000); // 500 : réessayé
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(generateButton()).toBeDisabled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.getByText("Construction du graphe…")).toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(cards()).toHaveLength(1);
+});
+
+test("génération introuvable (404) pendant le sondage : erreur affichée, boutons rendus", async () => {
+  states = [running("zone"), 404];
+  render(Parcours);
+  await generate();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.getByRole("alert")).toHaveTextContent("Génération introuvable");
+  expect(screen.queryByText("Téléchargement de la zone…")).toBeNull();
+  expect(generateButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Vider le cache des zones" })).toBeEnabled();
+  const n = stateCalls();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stateCalls()).toBe(n);
+});
+
+test("panne qui dure : deux nouveaux essais puis erreur, boutons rendus", async () => {
+  states = [running("zone"), 503];
+  render(Parcours);
+  await generate();
+  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(generateButton()).toBeDisabled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(stateCalls()).toBe(4); // première lecture + 1 échec + 2 nouveaux essais
+  expect(screen.getByRole("alert")).toHaveTextContent("Erreur serveur");
+  expect(generateButton()).toBeEnabled();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stateCalls()).toBe(4);
+});
+
+test("Générer reste désactivé entre la réponse du lancement et la première lecture", async () => {
+  let open!: () => void;
+  stateGate = new Promise<void>((r) => (open = r));
+  render(Parcours);
+  await generate();
+  expect(calls.some((c) => c.url === "/api/parcours/jobs/j1")).toBe(true); // lecture en attente
+  expect(generateButton()).toBeDisabled();
+  open();
+  await flush();
+  expect(cards()).toHaveLength(3);
+  expect(generateButton()).toBeEnabled();
+});
+
+test("pas de valeur bloquée par le pas des champs numériques", async () => {
+  render(Parcours);
+  expect(screen.getByLabelText(/Distance/)).toHaveAttribute("step", "0.1");
+  await fireEvent.click(screen.getByLabelText("Cible"));
+  expect(screen.getByLabelText(/D\+ visé/)).toHaveAttribute("step", "1");
+});
+
+test("Échap ferme la liste des lieux", async () => {
+  geocode = () => json([{ name: "Bois de Vincennes, Paris", lat: 48.83, lon: 2.44 }]);
+  render(Parcours);
+  const field = screen.getByLabelText("Rechercher un lieu");
+  await fireEvent.input(field, { target: { value: "Vincennes" } });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(screen.getByRole("button", { name: "Bois de Vincennes, Paris" })).toBeInTheDocument();
+  await fireEvent.keyDown(field, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Bois de Vincennes, Paris" })).toBeNull();
+  expect(field).toHaveValue("Vincennes");
 });

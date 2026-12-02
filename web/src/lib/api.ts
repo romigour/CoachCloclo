@@ -591,6 +591,8 @@ export type RouteRequest = {
 };
 export type RouteProposal = {
   id: string;
+  /** Nom par défaut du parcours (« Boucle 12,3 km · D+ 240 m »). */
+  name: string;
   distance_km: number;
   d_plus_m: number;
   d_minus_m: number;
@@ -819,6 +821,11 @@ const rawApi = {
   /** Adresse de téléchargement (lien simple, GET). */
   parcoursGpxUrl: (jobId: string, pid: string) =>
     `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,
+  parcoursSendToGarmin: (jobId: string, pid: string, name: string) =>
+    post<{ course_id: number }>(
+      `/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}/garmin`,
+      { name },
+    ),
   parcoursClearCache: () => del<{ status: string }>("/parcours/cache"),
   parcoursGeocode: (q: string) => get<Place[]>(`/parcours/geocode?q=${encodeURIComponent(q)}`),
 };

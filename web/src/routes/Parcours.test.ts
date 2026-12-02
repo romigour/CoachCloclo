@@ -185,9 +185,11 @@ test("fiche de contrôle : distance, D+, parts en pourcentage, badge conforme", 
   const card = within(cards()[0]);
   expect(card.getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
   expect(card.getByText("Conforme")).toBeInTheDocument();
-  expect(card.getByText("Sans voiture 92 %")).toBeInTheDocument();
-  expect(card.getByText("Repris 3 %")).toBeInTheDocument();
-  expect(card.getByText("Forêt 40 %")).toBeInTheDocument();
+  // chaque part : libellé puis valeur, dans le même bloc
+  const share = (label: string) => card.getByText(label).parentElement!;
+  expect(share("Sans voiture")).toHaveTextContent(/^Sans voiture\s*92 %$/);
+  expect(share("Repris")).toHaveTextContent(/^Repris\s*3 %$/);
+  expect(share("Forêt")).toHaveTextContent(/^Forêt\s*40 %$/);
 });
 
 test("badge hors tolérance avec la raison", async () => {
@@ -293,7 +295,7 @@ test("recherche de lieu indisponible : message sous le champ, formulaire utilisa
 
 test("vider le cache des zones", async () => {
   render(Parcours);
-  await fireEvent.click(screen.getByText("Options"));
+  await fireEvent.click(screen.getByRole("button", { name: "Options" }));
   await fireEvent.click(screen.getByRole("button", { name: "Vider le cache des zones" }));
   await flush();
   expect(calls.some((c) => c.url === "/api/parcours/cache" && c.method === "DELETE")).toBe(true);
@@ -322,6 +324,7 @@ test("génération introuvable (404) pendant le sondage : erreur affichée, bout
   expect(screen.getByRole("alert")).toHaveTextContent("Génération introuvable");
   expect(screen.queryByText("Téléchargement de la zone…")).toBeNull();
   expect(generateButton()).toBeEnabled();
+  await fireEvent.click(screen.getByRole("button", { name: "Options" }));
   expect(screen.getByRole("button", { name: "Vider le cache des zones" })).toBeEnabled();
   const n = stateCalls();
   await vi.advanceTimersByTimeAsync(5000);
@@ -474,4 +477,31 @@ test("précédente / suivante parcourent les propositions", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Proposition précédente" }));
   await fireEvent.click(screen.getByRole("button", { name: "Proposition précédente" }));
   expect(map().dataset.selected).toBe("p3");
+});
+
+test("« Ma position » : bouton icône à côté de Rechercher, place le départ", async () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    geolocation: { getCurrentPosition: (ok: PositionCallback) => ok({ coords: { latitude: 48.8, longitude: 2.3 } } as GeolocationPosition) },
+  });
+  render(Parcours);
+  const button = screen.getByRole("button", { name: "Utiliser ma position" });
+  expect(button).toHaveTextContent("");
+  expect(button.previousElementSibling).toHaveTextContent("Rechercher");
+  await fireEvent.click(button);
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.8, lon: 2.3 }));
+});
+
+test("menu Options : se ferme au clic ailleurs et sur Échap", async () => {
+  render(Parcours);
+  const toggle = screen.getByRole("button", { name: "Options" });
+  expect(screen.queryByRole("button", { name: "Vider le cache des zones" })).toBeNull();
+  await fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("button", { name: "Vider le cache des zones" })).toBeNull();
+  await fireEvent.click(toggle);
+  await fireEvent.keyDown(screen.getByRole("button", { name: "Vider le cache des zones" }), { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Vider le cache des zones" })).toBeNull();
+  expect(toggle).toHaveFocus();
 });

@@ -43,7 +43,6 @@
     { km: 10, label: "10 km" },
     { km: 15, label: "15 km" },
     { km: 21.1, label: "Semi" },
-    { km: 30, label: "30 km" },
   ];
   const HINTS: Record<RouteRequest["elevation"]["mode"], string> = {
     flat: "Le moins de montée possible.",
@@ -140,6 +139,7 @@
   // --- « Ma position » ---
   let locating = $state(false);
   let locateError = $state("");
+  const locateLabel = $derived(locating ? "Localisation…" : "Utiliser ma position");
 
   function locate() {
     locateError = "";
@@ -182,7 +182,7 @@
             <span class="sr-only">Rechercher un lieu</span>
             <input
               type="search"
-              placeholder="Ville, adresse, lieu…"
+              placeholder="Ville, adresse…"
               value={query}
               oninput={edit}
               onkeydown={searchKeys}
@@ -190,7 +190,19 @@
             />
           </label>
           <button type="button" class="small soft" onclick={searchPlaces}>Rechercher</button>
+          <button
+            type="button"
+            class="small ghost locate"
+            class:busy={locating}
+            onclick={locate}
+            disabled={locating}
+            aria-label={locateLabel}
+            title={locateLabel}
+          >
+            <Icon name="locate" />
+          </button>
         </div>
+        {#if locateError}<p class="meta error">{locateError}</p>{/if}
         {#if places.length}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <ul class="plain places" onkeydown={closeOnEscape}>
@@ -231,11 +243,6 @@
       {:else}
         <p class="meta">Clique sur la carte ou cherche un lieu pour placer le départ.</p>
       {/if}
-
-      <button type="button" class="ghost locate" onclick={locate} disabled={locating}>
-        <Icon name="locate" />{locating ? "Localisation…" : "Utiliser ma position"}
-      </button>
-      {#if locateError}<p class="meta error">{locateError}</p>{/if}
     </section>
 
     <section class="step">
@@ -341,7 +348,11 @@
   .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 3px var(--surface); }
   .dot.start { background: var(--accent); }
   .dot.end { background: var(--text); }
-  .locate { align-self: flex-start; margin-left: -12px; padding: 0 12px; border-color: transparent; color: var(--accent); }
+  /* « Ma position » : icône seule, juste après Rechercher */
+  .locate { width: 36px; min-height: 36px; padding: 0; border-color: transparent; color: var(--accent); }
+  .locate.busy :global(svg) { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .locate.busy :global(svg) { animation: none; } }
 
   .segmented.full { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
   .segmented.full label { display: flex; }

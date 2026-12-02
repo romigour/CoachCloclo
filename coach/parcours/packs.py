@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
-from coach.parcours.models import JobCancelled
+from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.zone import (
     Bbox,
     Downloader,
@@ -361,11 +361,17 @@ class Packs:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def catalogue(self) -> list[PackInfo]:
-        """Packs publiés : copie locale de moins de 24 h, sinon relue sur GitHub ; si
-        GitHub ne répond pas, la copie locale (même ancienne) ; sinon aucun."""
+    def catalogue_fetched_at(self) -> datetime | None:
+        """Date de la copie locale du catalogue, ou None s'il n'y en a pas."""
         local = self._local_catalogue()
-        if local is not None and self._now() - local[1] <= CATALOGUE_MAX_AGE:
+        return None if local is None else local[1]
+
+    def catalogue(self, force: bool = False) -> list[PackInfo]:
+        """Packs publiés : copie locale de moins de 24 h, sinon relue sur GitHub ; si
+        GitHub ne répond pas, la copie locale (même ancienne) ; sinon aucun.
+        `force` ignore la fraîcheur de la copie locale."""
+        local = self._local_catalogue()
+        if not force and local is not None and self._now() - local[1] <= CATALOGUE_MAX_AGE:
             return parse_catalogue(local[0])
         try:
             raw = self.source.catalogue()
@@ -390,6 +396,104 @@ class Packs:
         except (OSError, ValueError, TypeError):
             return set()
 
+    def refused(self) -> set[str]:
+        """Noms des packs refusés : ensure_for ne les installe plus."""
+        try:
+            noms = json.loads((self._dir / "refuses.json").read_text(encoding="utf-8"))
+            return {n for n in noms if isinstance(n, str)}
+        except (OSError, ValueError, TypeError):
+            return set()
+
+    def _fiche_path(self, pack_id: str) -> Path:
+        return self._dir / "fiches" / f"{pack_id}.json"
+
+    def fiches(self) -> dict[str, PackInfo]:
+        """Packs installés connus, par id : fiche locale, sinon entrée du catalogue
+        local. Un pack installé sans fiche ni entrée de catalogue est absent."""
+        local = self._local_catalogue()
+        du_catalogue = {p.id: p for p in parse_catalogue(local[0])} if local else {}
+        out: dict[str, PackInfo] = {}
+        for pack_id in self.installed():
+            try:
+                doc = json.loads(self._fiche_path(pack_id).read_text(encoding="utf-8"))
+                out[pack_id] = PackInfo.from_json(doc)
+                continue
+            except (OSError, ValueError, TypeError):
+                pass
+            if pack_id in du_catalogue:
+                out[pack_id] = du_catalogue[pack_id]
+        return out
+
+    def _update_registry(self, ajoute: str | None = None, retire: str | None = None) -> None:
+        registre = self._dir / "installes.json"
+        # Verrou commun : deux packs installés en même temps ne s'effacent pas.
+        with _Tenu(_verrou(registre), lambda: False):
+            ids = self.installed() - ({retire} if retire else set())
+            if ajoute:
+                ids.add(ajoute)
+            _write_atomic(registre, json.dumps(sorted(ids)).encode("utf-8"))
+
+    def _update_refused(self, ajoute: str | None = None, retire: str | None = None) -> None:
+        fichier = self._dir / "refuses.json"
+        with _Tenu(_verrou(fichier), lambda: False):
+            noms = self.refused() - ({retire} if retire else set())
+            if ajoute:
+                noms.add(ajoute)
+            if noms == self.refused():
+                return
+            _write_atomic(fichier, json.dumps(sorted(noms), ensure_ascii=False).encode("utf-8"))
+
+    def install(
+        self,
+        info: PackInfo,
+        progress: Callable[[str], None] | None,
+        cancelled: Callable[[], bool],
+    ) -> None:
+        """Installation explicite : télécharge et installe `info`, même s'il avait
+        été refusé. Lève l'erreur d'échec (JobCancelled, OSError, ValueError…)."""
+        with _Tenu(_verrou(self._dir / info.id), cancelled):
+            self._install(info, progress, cancelled)
+
+    def remove(self, pack_id: str, refuser: bool = False) -> None:
+        """Supprime un pack installé : ses carreaux OSM (marqués de son id) et les
+        tuiles d'altitude que nul autre pack installé ne couvre. `refuser` empêche
+        ensure_for de le réinstaller. ParcoursError si le pack n'est pas installé."""
+        with _Tenu(_verrou(self._dir / pack_id), lambda: False):
+            if pack_id not in self.installed():
+                raise ParcoursError(f"Le pack « {pack_id} » n'est pas installé.")
+            fiches = self.fiches()
+            info = fiches.get(pack_id)
+            if info is not None:
+                self._remove_files(info, [i for k, i in fiches.items() if k != pack_id])
+            self._fiche_path(pack_id).unlink(missing_ok=True)
+            self._update_registry(retire=pack_id)
+            if refuser and info is not None:
+                self._update_refused(ajoute=info.nom)
+
+    def _remove_files(self, info: PackInfo, autres: list[PackInfo]) -> None:
+        for i, j in carreaux(info.bbox):
+            f = self.root / f"osm/{i}_{j}.json.gz"
+            try:
+                with gzip.open(f, "rt", encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                ok = isinstance(doc, dict) and doc.get("pack") == info.id
+            except (OSError, ValueError, EOFError):
+                continue  # absent ou illisible : laissé tel quel
+            if ok:
+                with _Tenu(_verrou(f), lambda: False):
+                    f.unlink(missing_ok=True)
+        gardees: set[tuple[int, int]] = set()
+        for autre in autres:
+            try:
+                gardees.update(elevation_keys(autre.bbox))
+            except (ValueError, OverflowError):
+                continue
+        for x, y in set(elevation_keys(info.bbox)) - gardees:
+            for ext in ("png", "none"):
+                f = self.root / f"elevation/13/{x}/{y}.{ext}"
+                with _Tenu(_verrou(f), lambda: False):
+                    f.unlink(missing_ok=True)
+
     def ensure_for(
         self,
         tiles: list[tuple[int, int]],
@@ -405,8 +509,11 @@ class Packs:
             _log.warning("Catalogue des packs illisible : %s", e)
             return False
         voulus = set(tiles)
+        refuses = self.refused()
         installe = False
         for info in catalogue:
+            if info.nom in refuses:
+                continue
             try:
                 if not voulus & set(carreaux(info.bbox)):
                     continue
@@ -445,26 +552,45 @@ class Packs:
         try:
             on_bytes(0, info.taille)
             self.source.download(info.fichier, tmp, on_bytes, cancelled)
-            if tmp.stat().st_size != info.taille or _sha256(tmp) != info.sha256:
-                raise ValueError("taille ou empreinte SHA-256 inattendue")
-            with zipfile.ZipFile(tmp) as z:
-                noms = z.namelist()
-                refuses = [n for n in noms if not _MEMBRE.fullmatch(n)]
-                if refuses:
-                    raise ValueError(f"chemins refusés dans le pack : {refuses[:3]}")
-                for n in noms:
-                    if n == MANIFEST_FILE:
-                        continue
-                    if cancelled():
-                        raise JobCancelled()
-                    dest = self.root / n
-                    data = z.read(n)
-                    with _Tenu(_verrou(dest), cancelled):
-                        _write_atomic(dest, data)
-            registre = self._dir / "installes.json"
-            # Verrou commun : deux packs installés en même temps ne s'effacent pas.
-            with _Tenu(_verrou(registre), lambda: False):
-                ids = sorted(self.installed() | {info.id})
-                _write_atomic(registre, json.dumps(ids).encode("utf-8"))
+            self._install_zip_locked(info, tmp, cancelled)
         finally:
             tmp.unlink(missing_ok=True)
+
+    def install_zip(
+        self,
+        info: PackInfo,
+        zip_path: Path,
+        cancelled: Callable[[], bool],
+    ) -> None:
+        """Installe le zip déjà présent `zip_path` (taille et SHA-256 vérifiées comme
+        pour un téléchargement) ; le fichier n'est pas supprimé."""
+        with _Tenu(_verrou(self._dir / info.id), cancelled):
+            self._install_zip_locked(info, Path(zip_path), cancelled)
+
+    def _install_zip_locked(
+        self, info: PackInfo, tmp: Path, cancelled: Callable[[], bool]
+    ) -> None:
+        """Corps de l'installation ; l'appelant tient le verrou de `info.id`."""
+        self._dir.mkdir(parents=True, exist_ok=True)
+        if tmp.stat().st_size != info.taille or _sha256(tmp) != info.sha256:
+            raise ValueError("taille ou empreinte SHA-256 inattendue")
+        with zipfile.ZipFile(tmp) as z:
+            noms = z.namelist()
+            refuses = [n for n in noms if not _MEMBRE.fullmatch(n)]
+            if refuses:
+                raise ValueError(f"chemins refusés dans le pack : {refuses[:3]}")
+            for n in noms:
+                if n == MANIFEST_FILE:
+                    continue
+                if cancelled():
+                    raise JobCancelled()
+                dest = self.root / n
+                data = z.read(n)
+                with _Tenu(_verrou(dest), cancelled):
+                    _write_atomic(dest, data)
+        _write_atomic(
+            self._fiche_path(info.id),
+            json.dumps(info.to_json(), ensure_ascii=False).encode("utf-8"),
+        )
+        self._update_registry(ajoute=info.id)
+        self._update_refused(retire=info.nom)

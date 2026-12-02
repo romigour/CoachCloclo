@@ -44,3 +44,11 @@ def test_totals_box_start_and_line():
 def test_invalid_gpx_raises():
     with pytest.raises(GpxError):
         gpx_to_course("<gpx/>", "x")
+
+
+def test_distance_matches_the_screen_on_a_long_route():
+    # ~26 km : l'écart entre deux formules de distance dépasserait 5 m
+    pts = [(48.0 + 0.001 * i, 6.0 + 0.0005 * (i % 7), 200.0) for i in range(240)]
+    long_gpx = to_gpx(pts, "x")
+    c = gpx_to_course(long_gpx, "x")
+    assert c["distanceMeter"] / 1000 == pytest.approx(analyze_gpx(long_gpx.encode()).distance_km, abs=0.005)

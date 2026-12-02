@@ -1,15 +1,19 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, ApiError, type JobState, type LatLon, type RouteRequest } from "../lib/api";
-  import { STAGES } from "../lib/parcours";
+  import { fmtKm, fmtShare, loopZone, requestSummary, STAGES, STEPS } from "../lib/parcours";
+  import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
 
   const START_KEY = "parcours.start";
+  const START_NAME_KEY = "parcours.startName";
   /** Génération suivie, gardée le temps de l'onglet : revenir sur la page reprend le suivi. */
   const JOB_KEY = "parcours.job";
+  /** Demande de la génération suivie, pour la résumer au retour sur la page. */
+  const REQUEST_KEY = "parcours.request";
 
   function savedJob(): string | null {
     try {
@@ -21,10 +25,23 @@
 
   function rememberJob(id: string | null) {
     try {
-      if (id) sessionStorage.setItem(JOB_KEY, id);
-      else sessionStorage.removeItem(JOB_KEY);
+      if (id) {
+        sessionStorage.setItem(JOB_KEY, id);
+        if (lastRequest) sessionStorage.setItem(REQUEST_KEY, JSON.stringify(lastRequest));
+      } else {
+        sessionStorage.removeItem(JOB_KEY);
+        sessionStorage.removeItem(REQUEST_KEY);
+      }
     } catch {
       // stockage indisponible : le suivi ne survivra pas à un changement de page
+    }
+  }
+
+  function savedRequest(): RouteRequest | null {
+    try {
+      return JSON.parse(sessionStorage.getItem(REQUEST_KEY) ?? "null");
+    } catch {
+      return null;
     }
   }
 
@@ -37,20 +54,51 @@
     }
   }
 
+  function savedStartName(): string | null {
+    try {
+      return localStorage.getItem(START_NAME_KEY);
+    } catch {
+      return null;
+    }
+  }
+
   let kind = $state<RouteRequest["kind"]>("loop");
+  let distance = $state<number | null>(10);
   let start = $state<LatLon | null>(savedStart());
+  let startName = $state<string | null>(savedStart() ? savedStartName() : null);
   let end = $state<LatLon | null>(null);
+  let endName = $state<string | null>(null);
   let job = $state<JobState | null>(null);
   let starting = $state(false);
   let error = $state<unknown>(null);
   let selectedId = $state<string | null>(null);
   let cacheNote = $state("");
+  let menuOpen = $state(false);
+  /** Dernière demande envoyée : résumée au-dessus de la progression et des propositions. */
+  let lastRequest = $state<RouteRequest | null>(null);
+  /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
+  let editing = $state(false);
 
   const shownEnd = $derived(kind === "a_to_b" ? end : null);
   const running = $derived(starting || job?.status === "running");
   const proposals = $derived(job?.status === "done" ? (job.result?.proposals ?? []) : []);
-  const selected = $derived(proposals.find((p) => p.id === selectedId) ?? null);
+  const selectedIndex = $derived(proposals.findIndex((p) => p.id === selectedId));
+  const selected = $derived(proposals[selectedIndex] ?? null);
   const profile = $derived(selected ? selected.profile.map((p): [number, number] => [p.km, p.ele_m]) : null);
+  const mode = $derived<"form" | "running" | "results">(
+    running ? "running" : job?.status === "done" && !editing ? "results" : "form",
+  );
+  const summary = $derived(lastRequest ? requestSummary(lastRequest) : null);
+  const zone = $derived(
+    kind === "loop" && start && typeof distance === "number" && distance >= 3 && distance <= 60 ? loopZone(start, distance) : null,
+  );
+  const conforming = $derived(proposals.filter((p) => p.conforming).length);
+  const stepIndex = $derived(job?.status === "running" && job.stage ? STEPS.findIndex((s) => s.key === job!.stage) : -1);
+  const hint = $derived.by(() => {
+    if (!start) return "Clique sur la carte pour placer le départ";
+    if (kind === "a_to_b" && !end) return "Clique sur la carte pour placer l'arrivée";
+    return kind === "loop" ? "Clique sur la carte pour déplacer le départ" : "Clique sur la carte pour déplacer l'arrivée";
+  });
   const errorText = $derived.by(() => {
     if (error) return error instanceof Error ? error.message : "Erreur inattendue";
     if (job?.status === "error") return job.error ?? "La génération a échoué";
@@ -58,29 +106,42 @@
     return "";
   });
 
-  function setStart(p: LatLon) {
+  function setStart(p: LatLon, name: string | null = null) {
     start = p;
+    startName = name;
     try {
       localStorage.setItem(START_KEY, JSON.stringify(p));
+      if (name) localStorage.setItem(START_NAME_KEY, name);
+      else localStorage.removeItem(START_NAME_KEY);
     } catch {
       // stockage indisponible (navigation privée) : le départ n'est simplement pas mémorisé
     }
   }
 
-  /** Clic sur la carte ou lieu choisi : le départ, ou l'arrivée d'un A→B dont le départ est placé. */
-  function pick(p: LatLon) {
-    if (kind === "a_to_b" && start) end = p;
-    else setStart(p);
+  /** Clic sur la carte ou lieu choisi : le départ, ou l'arrivée d'un aller simple dont le départ est placé. */
+  function pick(p: LatLon, name?: string) {
+    if (kind === "a_to_b" && start) {
+      end = p;
+      endName = name ?? null;
+    } else setStart(p, name ?? null);
   }
 
   function reset() {
     start = null;
+    startName = null;
     end = null;
+    endName = null;
     try {
       localStorage.removeItem(START_KEY);
+      localStorage.removeItem(START_NAME_KEY);
     } catch {
       // rien à effacer
     }
+  }
+
+  function step(by: number) {
+    if (!proposals.length) return;
+    selectedId = proposals[(selectedIndex + by + proposals.length) % proposals.length].id;
   }
 
   // --- génération et sondage (toutes les secondes tant que le calcul tourne) ---
@@ -124,12 +185,14 @@
     job = null;
     selectedId = null;
     cacheNote = "";
+    editing = false;
+    lastRequest = req;
     starting = true;
     try {
       const { id } = await api.parcoursStart(req);
       rememberJob(id);
       if (mine !== polls || destroyed) return;
-      await poll(id, mine); // « starting » reste vrai jusqu'à la première réponse : Générer reste désactivé
+      await poll(id, mine); // « starting » reste vrai jusqu'à la première réponse : la progression reste affichée
     } catch (e) {
       if (mine === polls && !destroyed) error = e;
     } finally {
@@ -138,6 +201,7 @@
   }
 
   async function clearCache() {
+    menuOpen = false;
     cacheNote = "";
     error = null;
     try {
@@ -150,7 +214,10 @@
 
   onMount(() => {
     const id = savedJob();
-    if (id) void poll(id, ++polls, 0, true);
+    if (id) {
+      lastRequest = savedRequest();
+      void poll(id, ++polls, 0, true);
+    }
   });
 
   onDestroy(() => {
@@ -164,68 +231,230 @@
     <p class="eyebrow">Générateur</p>
     <h1>Parcours</h1>
   </div>
+  <div class="head-tools">
+    {#if cacheNote}<span class="meta" role="status">{cacheNote}</span>{/if}
+    <details class="menu" bind:open={menuOpen}>
+      <summary class="button ghost"><Icon name="more" />Options</summary>
+      <div class="menu-pop">
+        <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
+      </div>
+    </details>
+  </div>
 </header>
 
-<RouteForm bind:kind {start} end={shownEnd} busy={running} onpick={pick} onstart={setStart} onreset={reset} ongenerate={generate} />
+<div class="wrap">
+<div class="workspace">
+  <section class="panel" aria-label="Réglages et propositions">
+    {#if errorText}<p class="notice error" role="alert">{errorText}</p>{/if}
 
-{#if errorText}<p class="card notice error" role="alert">{errorText}</p>{/if}
-{#if job?.status === "running"}
-  <p class="card busy" role="status">
-    {job.stage ? STAGES[job.stage] : "Préparation…"}
-    {#if job.detail}<span class="meta detail">{job.detail}</span>{/if}
-  </p>
-{:else if starting}
-  <p class="card busy" role="status">Préparation…</p>
-{/if}
-
-<div class="parcours">
-  <div class="list">
-    {#if job?.status === "done" && !proposals.length}
-      <p class="card">{job.result?.message ?? "Aucune proposition pour cette demande."}</p>
+    {#if mode === "form" && editing && proposals.length}
+      <button type="button" class="ghost back" onclick={() => (editing = false)}>
+        <Icon name="prev" />Revenir aux {proposals.length} propositions
+      </button>
     {/if}
-    {#if proposals.length}
-      <div class="cards" role="group" aria-label="Propositions">
-        {#each proposals as p, i (p.id)}
-          <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} />
-        {/each}
+
+    <div class="form-wrap" hidden={mode !== "form"}>
+      <RouteForm
+        bind:kind
+        bind:distance
+        {start}
+        end={shownEnd}
+        {startName}
+        endName={kind === "a_to_b" ? endName : null}
+        busy={running}
+        onpick={pick}
+        onstart={(p) => setStart(p)}
+        onreset={reset}
+        ongenerate={generate}
+      />
+    </div>
+
+    {#if mode === "running"}
+      <div class="pane">
+        {#if summary}
+          <div class="request">
+            <span class="what"><strong>{summary.title}</strong><span>{summary.detail}</span></span>
+          </div>
+        {/if}
+        <div class="progress" role="status">
+          <h2>{stepIndex < 0 ? "Préparation…" : "Génération en cours"}</h2>
+          <ol class="steps-list">
+            {#each STEPS as s, i (s.key)}
+              {@const st = i < stepIndex ? "done" : i === stepIndex ? "now" : "todo"}
+              <li class={st}>
+                <span class="mark" aria-hidden="true">
+                  {#if st === "done"}<Icon name="check" size={16} />{:else if st === "now"}<span class="spin"></span>{/if}
+                </span>
+                <span class="label">
+                  <strong>{st === "done" ? s.done : st === "now" ? STAGES[s.key] : s.todo}</strong>
+                  {#if st === "now" && job?.detail}<span class="meta">{job.detail}</span>{/if}
+                </span>
+              </li>
+            {/each}
+          </ol>
+        </div>
+        <p class="tip">Tu peux changer de page : la génération continue et les propositions t'attendront ici.</p>
+      </div>
+    {:else if mode === "results"}
+      <div class="pane">
+        {#if summary}
+          <div class="request">
+            <span class="what"><strong>{summary.title}</strong><span>{summary.detail}</span></span>
+            <button type="button" class="ghost edit" onclick={() => (editing = true)}><Icon name="edit" size={16} />Modifier</button>
+          </div>
+        {:else}
+          <button type="button" class="ghost edit" onclick={() => (editing = true)}><Icon name="edit" size={16} />Nouvelle recherche</button>
+        {/if}
+        {#if proposals.length}
+          <div class="list-head">
+            <h2>{proposals.length} proposition{proposals.length > 1 ? "s" : ""}</h2>
+            <span class="meta">{conforming} conforme{conforming > 1 ? "s" : ""}</span>
+          </div>
+          <div class="cards" role="group" aria-label="Propositions">
+            {#each proposals as p, i (p.id)}
+              <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} />
+            {/each}
+          </div>
+        {:else}
+          <p class="empty-note">{job?.result?.message ?? "Aucune proposition pour cette demande."}</p>
+        {/if}
       </div>
     {/if}
-    {#if job && selected}
-      <a class="button primary gpx" href={api.parcoursGpxUrl(job.id, selected.id)} download>Télécharger le GPX</a>
-    {/if}
-    <div class="cache">
-      <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
-      {#if cacheNote}<span class="meta" role="status">{cacheNote}</span>{/if}
-    </div>
-  </div>
+  </section>
+
   <div class="mapcol">
-    <div class="map card">
-      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} onpick={pick} />
+    <div class="map">
+      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} onpick={pick} onselect={(id) => (selectedId = id)} />
+      {#if mode === "form"}
+        <p class="map-hint"><Icon name="pointer" size={16} />{hint}</p>
+      {:else if mode === "running"}
+        <div class="map-progress" aria-hidden="true">
+          <span>Étape {Math.max(stepIndex, 0) + 1} sur {STEPS.length}</span>
+          <span class="bar"><span style:width="{((Math.max(stepIndex, 0) + 0.5) / STEPS.length) * 100}%"></span></span>
+        </div>
+      {/if}
     </div>
-    {#if selected}
-      <section class="card stack">
-        <h2>Profil d'altitude</h2>
-        <ElevationProfile {profile} segments={[]} stations={[]} />
+
+    {#if selected && job}
+      <section class="detail" aria-label="Proposition choisie">
+        <div class="detail-head">
+          <div class="title">
+            <span class="eyebrow">Proposition {selectedIndex + 1}</span>
+            <strong>{fmtKm(selected.distance_km)}</strong>
+          </div>
+          <div class="stat"><strong>{selected.d_plus_m} m</strong><span>D+</span></div>
+          <div class="stat"><strong>{selected.d_minus_m} m</strong><span>D−</span></div>
+          <div class="stat"><strong>{fmtShare(selected.car_free_share)}</strong><span>sans voiture</span></div>
+          {#if proposals.length > 1}
+            <div class="nav-btns">
+              <button type="button" class="square" aria-label="Proposition précédente" onclick={() => step(-1)}><Icon name="prev" /></button>
+              <button type="button" class="square" aria-label="Proposition suivante" onclick={() => step(1)}><Icon name="next" /></button>
+            </div>
+          {/if}
+          <a class="button primary gpx" href={api.parcoursGpxUrl(job.id, selected.id)} download><Icon name="download" />Télécharger le GPX</a>
+        </div>
+        <ElevationProfile {profile} segments={[]} stations={[]} height="130px" />
       </section>
     {/if}
   </div>
 </div>
+</div>
 
 <style>
-  .parcours { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 20px; align-items: start; }
-  .list, .mapcol { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .cards { display: flex; flex-direction: column; gap: 10px; }
-  .map { padding: 0; overflow: hidden; height: 520px; }
-  .gpx {
-    align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none;
-    background: var(--accent); color: var(--accent-text); border-color: var(--accent); padding: 0 20px;
+  .head-tools { display: flex; align-items: center; gap: 10px; }
+  .menu { position: relative; }
+  .menu summary { list-style: none; }
+  .menu summary::-webkit-details-marker { display: none; }
+  .menu-pop {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 1200; padding: 6px; min-width: 220px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
   }
+  .menu-pop button { width: 100%; justify-content: flex-start; }
+  .button.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
+
+  /* panneau + carte côte à côte ; empilés (carte d'abord) quand la place manque */
+  .wrap { container-type: inline-size; }
+  .workspace {
+    display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); height: max(600px, calc(100vh - 150px));
+    background: var(--surface); border: 1px solid var(--border); border-radius: 18px; overflow: hidden;
+  }
+  .panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow-y: auto; }
+  .form-wrap { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .form-wrap[hidden] { display: none; }
+  .notice { margin: 16px 20px 0; padding: 10px 14px; border-radius: 10px; background: var(--danger-soft); font-size: 13px; }
+  .back { align-self: flex-start; margin: 12px 8px 0; border-color: transparent; color: var(--accent); }
+
+  .pane { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+  .request { display: flex; align-items: center; gap: 10px; padding: 10px 6px 10px 14px; border-radius: 12px; background: var(--sunken); }
+  .request .what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+  .request .what span { font-size: 13px; color: var(--text-2); }
+  .edit { flex: none; border-color: transparent; color: var(--accent); padding: 0 12px; }
+  .pane > .edit { align-self: flex-start; }
+
+  .progress { display: flex; flex-direction: column; gap: 14px; }
+  .progress h2 { font-size: 18px; font-weight: 800; }
+  .steps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .steps-list li { display: flex; gap: 14px; position: relative; padding-bottom: 18px; }
+  .steps-list li:last-child { padding-bottom: 0; }
+  .steps-list li:not(:last-child)::before {
+    content: ""; position: absolute; left: 13px; top: 30px; bottom: 2px; width: 2px; background: var(--border);
+  }
+  .steps-list li.done:not(:last-child)::before { background: var(--accent); }
+  .mark {
+    width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; box-sizing: border-box;
+    border: 2px solid var(--border);
+  }
+  .done .mark { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .now .mark { border-color: var(--accent); }
+  .spin {
+    width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box;
+    border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.9s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  .label { display: flex; flex-direction: column; padding-top: 3px; }
+  .todo .label strong { color: var(--muted); font-weight: 600; }
+
+  .list-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .list-head h2 { font-size: 18px; font-weight: 800; }
+  .cards { display: flex; flex-direction: column; gap: 8px; }
+  .empty-note { padding: 14px; border-radius: 12px; background: var(--sunken); }
+
+  .mapcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+  .map { position: relative; flex: 1 1 auto; min-height: 320px; }
+  .map > :global(.route-map) { position: absolute; inset: 0; }
+  .map-hint {
+    position: absolute; top: 12px; left: 60px; max-width: calc(100% - 76px); box-sizing: border-box; z-index: 900; pointer-events: none;
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+    background: #1a1c1b; color: #ffffff; font-size: 13px; font-weight: 500; box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  }
+  .map-progress {
+    position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 900;
+    width: min(360px, calc(100% - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
+    padding: 12px 16px; border-radius: 14px; background: var(--surface); box-shadow: 0 6px 24px rgb(0 0 0 / 0.14);
+    font-size: 13px; color: var(--text-2);
+  }
+  .map-progress .bar { display: block; height: 6px; border-radius: 3px; background: var(--sunken); overflow: hidden; }
+  .map-progress .bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
+
+  .detail { flex: none; padding: 12px 18px 6px; border-top: 1px solid var(--border); }
+  .detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+  .detail-head .title { display: flex; flex-direction: column; line-height: 1.2; margin-right: auto; }
+  .detail-head .eyebrow { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .detail-head .title strong { font-family: var(--font-display); font-size: 20px; font-weight: 800; }
+  .stat { display: flex; flex-direction: column; line-height: 1.2; }
+  .stat strong { font-family: var(--font-display); font-size: 17px; }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .nav-btns { display: flex; gap: 6px; }
+  .gpx { background: var(--accent); color: var(--accent-text); border-color: var(--accent); padding: 0 18px; }
   .gpx:hover { background: var(--accent-strong); color: var(--accent-text); }
-  .cache { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .notice { padding: 12px 16px; }
-  .busy .detail { display: block; margin-top: 4px; }
-  @media (max-width: 767px) {
-    .parcours { grid-template-columns: minmax(0, 1fr); }
-    .map { height: 360px; }
+
+  @container (max-width: 680px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); height: auto; }
+    .panel { overflow: visible; border-right: 0; border-top: 1px solid var(--border); order: 2; }
+    .mapcol { order: 1; }
+    .map { flex: none; height: 380px; min-height: 0; }
+    .map-hint { font-size: 12px; }
+    .detail-head .title { margin-right: 0; flex: 1 1 100%; }
+    .gpx { flex: 1 1 100%; }
   }
 </style>

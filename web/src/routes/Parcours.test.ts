@@ -71,7 +71,10 @@ const map = () => screen.getByTestId("route-map");
 const clickMap = (lat: number, lon: number) => fireEvent(map(), new CustomEvent("mapclick", { detail: { lat, lon } }));
 const lastBody = (url: string) => calls.filter((c) => c.url === url && c.method !== "GET").at(-1)?.body;
 const stateCalls = () => calls.filter((c) => c.url === "/api/parcours/jobs/j1").length;
-const generateButton = () => screen.getByRole("button", { name: "Générer" });
+const GENERATE = /^Générer \d propositions$/;
+const generateButton = () => screen.getByRole("button", { name: GENERATE });
+/** Pendant le calcul, le formulaire laisse place à la progression : plus de bouton Générer. */
+const noGenerate = () => expect(screen.queryByRole("button", { name: GENERATE })).toBeNull();
 const cards = () => screen.queryAllByRole("button", { name: /Proposition \d/ });
 
 async function generate() {
@@ -118,9 +121,9 @@ test("Générer désactivé sans départ ou avec une distance hors 3–60 km", a
   expect(generateButton()).toBeDisabled();
 });
 
-test("A→B : distance masquée, second clic = arrivée, requête sans distance", async () => {
+test("aller simple : distance masquée, second clic = arrivée, requête sans distance", async () => {
   render(Parcours);
-  await fireEvent.click(screen.getByLabelText("A→B"));
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
   expect(screen.queryByLabelText(/Distance/)).toBeNull();
   await clickMap(48.84, 2.43);
   expect(generateButton()).toBeDisabled(); // arrivée manquante
@@ -132,6 +135,7 @@ test("A→B : distance masquée, second clic = arrivée, requête sans distance"
   expect(lastBody("/api/parcours/jobs")).toMatchObject({
     kind: "a_to_b", start: { lat: 48.84, lon: 2.43 }, end: { lat: 48.86, lon: 2.47 }, distance_km: null, count: 3,
   });
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
   await fireEvent.click(screen.getByRole("button", { name: "Effacer les points" }));
   expect(map().dataset.start).toBe("");
   expect(map().dataset.end).toBe("");
@@ -151,7 +155,7 @@ test("affiche l'étape pendant le calcul puis les fiches", async () => {
   render(Parcours);
   await generate();
   expect(screen.getByText("Téléchargement de la zone…")).toBeInTheDocument();
-  expect(generateButton()).toBeDisabled();
+  noGenerate();
   await vi.advanceTimersByTimeAsync(1000);
   expect(screen.getByText("Construction du graphe…")).toBeInTheDocument();
   await vi.advanceTimersByTimeAsync(1000);
@@ -180,10 +184,10 @@ test("fiche de contrôle : distance, D+, parts en pourcentage, badge conforme", 
   await generate();
   const card = within(cards()[0]);
   expect(card.getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
-  expect(card.getByText("✓ conforme")).toBeInTheDocument();
-  expect(card.getByText("sans voiture 92 %")).toBeInTheDocument();
-  expect(card.getByText("repris 3 %")).toBeInTheDocument();
-  expect(card.getByText("forêt 40 %")).toBeInTheDocument();
+  expect(card.getByText("Conforme")).toBeInTheDocument();
+  expect(card.getByText("Sans voiture 92 %")).toBeInTheDocument();
+  expect(card.getByText("Repris 3 %")).toBeInTheDocument();
+  expect(card.getByText("Forêt 40 %")).toBeInTheDocument();
 });
 
 test("badge hors tolérance avec la raison", async () => {
@@ -191,7 +195,7 @@ test("badge hors tolérance avec la raison", async () => {
   render(Parcours);
   await generate();
   const card = within(cards()[0]);
-  expect(card.getByText("⚠ hors tolérance")).toBeInTheDocument();
+  expect(card.getByText("Hors tolérance")).toBeInTheDocument();
   expect(card.getByText("D+ 380 m pour 300 m demandés (+27 %)")).toBeInTheDocument();
 });
 
@@ -289,6 +293,7 @@ test("recherche de lieu indisponible : message sous le champ, formulaire utilisa
 
 test("vider le cache des zones", async () => {
   render(Parcours);
+  await fireEvent.click(screen.getByText("Options"));
   await fireEvent.click(screen.getByRole("button", { name: "Vider le cache des zones" }));
   await flush();
   expect(calls.some((c) => c.url === "/api/parcours/cache" && c.method === "DELETE")).toBe(true);
@@ -302,7 +307,7 @@ test("erreur passagère pendant le sondage : nouvel essai, le suivi continue", a
   expect(screen.getByText("Téléchargement de la zone…")).toBeInTheDocument();
   await vi.advanceTimersByTimeAsync(1000); // 500 : réessayé
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(generateButton()).toBeDisabled();
+  noGenerate();
   await vi.advanceTimersByTimeAsync(1000);
   expect(screen.getByText("Construction du graphe…")).toBeInTheDocument();
   await vi.advanceTimersByTimeAsync(1000);
@@ -329,7 +334,7 @@ test("panne qui dure : deux nouveaux essais puis erreur, boutons rendus", async 
   await generate();
   await vi.advanceTimersByTimeAsync(1000);
   await vi.advanceTimersByTimeAsync(1000);
-  expect(generateButton()).toBeDisabled();
+  noGenerate();
   await vi.advanceTimersByTimeAsync(1000);
   expect(stateCalls()).toBe(4); // première lecture + 1 échec + 2 nouveaux essais
   expect(screen.getByRole("alert")).toHaveTextContent("Erreur serveur");
@@ -344,10 +349,11 @@ test("Générer reste désactivé entre la réponse du lancement et la première
   render(Parcours);
   await generate();
   expect(calls.some((c) => c.url === "/api/parcours/jobs/j1")).toBe(true); // lecture en attente
-  expect(generateButton()).toBeDisabled();
+  noGenerate();
   open();
   await flush();
   expect(cards()).toHaveLength(3);
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
   expect(generateButton()).toBeEnabled();
 });
 
@@ -378,10 +384,10 @@ test("progression du téléchargement affichée sous l'étape", async () => {
   expect(screen.queryByText("Téléchargement des chemins (2/6)")).toBeNull();
 });
 
-test("A→B : pas de D+ cible (Plat ou Max seulement)", async () => {
+test("aller simple : pas de D+ cible (Plat ou Max seulement)", async () => {
   render(Parcours);
   await fireEvent.click(screen.getByLabelText("Cible"));
-  await fireEvent.click(screen.getByLabelText("A→B"));
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
   expect(screen.queryByLabelText("Cible")).toBeNull();
   expect(screen.queryByLabelText(/D\+ visé/)).toBeNull();
   expect(screen.getByLabelText("Plat")).toBeChecked();
@@ -402,7 +408,8 @@ test("quitter la page puis revenir reprend le suivi de la génération", async (
   render(Parcours);
   await flush();
   expect(screen.getByText("Recherche des parcours…")).toBeInTheDocument();
-  expect(generateButton()).toBeDisabled();
+  expect(screen.getByText("Boucle de 12 km")).toBeInTheDocument(); // demande résumée au retour
+  noGenerate();
   await vi.advanceTimersByTimeAsync(1000);
   expect(cards()).toHaveLength(2);
 });
@@ -418,4 +425,53 @@ test("génération mémorisée inconnue du serveur (404) : oubliée sans message
   const n = stateCalls();
   await vi.advanceTimersByTimeAsync(5000);
   expect(stateCalls()).toBe(n);
+});
+
+test("raccourcis de distance : le choix remplit le champ et la zone explorée suit", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  const zone = map().dataset.zone;
+  expect(zone).not.toBe("");
+  await fireEvent.click(screen.getByRole("button", { name: "Semi" }));
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(21.1);
+  expect(screen.getByRole("button", { name: "Semi" })).toHaveAttribute("aria-pressed", "true");
+  expect(map().dataset.zone).not.toBe(zone);
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  expect(map().dataset.zone).toBe("");
+});
+
+test("lieu choisi : son nom remplace les coordonnées et il est mémorisé", async () => {
+  geocode = () => json([{ name: "Barbizon", lat: 48.44, lon: 2.6 }]);
+  const first = render(Parcours);
+  await searchPlace("Barbizon");
+  await fireEvent.click(screen.getByRole("button", { name: "Barbizon" }));
+  expect(screen.getByText("Barbizon")).toBeInTheDocument();
+  first.unmount();
+  render(Parcours);
+  expect(screen.getByText("Barbizon")).toBeInTheDocument();
+  await clickMap(48.84, 2.43);
+  expect(screen.getByText("Point placé sur la carte")).toBeInTheDocument();
+});
+
+test("propositions : résumé de la demande, Modifier ramène au formulaire puis aux propositions", async () => {
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Boucle de 12 km")).toBeInTheDocument();
+  expect(screen.getByText("plat · sans voiture")).toBeInTheDocument();
+  noGenerate();
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  expect(generateButton()).toBeEnabled();
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(12); // réglages conservés
+  await fireEvent.click(screen.getByRole("button", { name: "Revenir aux 3 propositions" }));
+  expect(cards()).toHaveLength(3);
+});
+
+test("précédente / suivante parcourent les propositions", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent.click(screen.getByRole("button", { name: "Proposition suivante" }));
+  expect(map().dataset.selected).toBe("p2");
+  await fireEvent.click(screen.getByRole("button", { name: "Proposition précédente" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Proposition précédente" }));
+  expect(map().dataset.selected).toBe("p3");
 });

@@ -9,13 +9,16 @@
     end,
     proposals,
     selected,
+    zone = null,
     onpick,
   }: {
     start: LatLon | null;
     end: LatLon | null;
     proposals: RouteProposal[];
     selected: string | null;
+    zone?: [[number, number], [number, number]] | null;
     onpick: (p: LatLon) => void;
+    onselect?: (id: string) => void;
   } = $props();
 
   let el = $state<HTMLDivElement>();
@@ -35,5 +38,6 @@
   data-start={start ? JSON.stringify(start) : ""}
   data-end={end ? JSON.stringify(end) : ""}
   data-selected={selected ?? ""}
+  data-zone={zone ? JSON.stringify(zone) : ""}
   data-proposals={proposals.map((p) => p.id).join(",")}
 ></div>

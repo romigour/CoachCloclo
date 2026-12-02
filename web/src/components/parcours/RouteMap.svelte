@@ -4,25 +4,32 @@
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
   import type { LatLon, RouteProposal } from "../../lib/api";
-  import { kmMarks, pointAt } from "../../lib/parcours";
+  import { kmMarks, pointAt, ROUTE_COLOR } from "../../lib/parcours";
 
   let {
     start,
     end,
     proposals,
     selected,
+    zone = null,
     onpick,
+    onselect,
   }: {
     start: LatLon | null;
     end: LatLon | null;
     proposals: RouteProposal[];
     selected: string | null;
+    /** Emprise explorée pour la boucle demandée, dessinée en pointillé tant qu'il n'y a pas de tracé. */
+    zone?: [[number, number], [number, number]] | null;
     onpick: (p: LatLon) => void;
+    /** Clic sur le numéro d'une proposition. */
+    onselect?: (id: string) => void;
   } = $props();
 
   const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   const ATTRIBUTION = "© contributeurs OpenStreetMap";
-  const GREY = "#8a8f8b";
+  const GREY = "#6f7571";
+  const END = "#1a1c1b";
 
   let el = $state<HTMLDivElement>();
   let L = $state.raw<typeof Leaflet | null>(null);
@@ -31,6 +38,8 @@
   let layers: Leaflet.LayerGroup | null = null;
   let destroyed = false;
   let fitted: string | null = null; // tracé sur lequel la vue a été cadrée
+  let chosenBounds: Leaflet.LatLngBounds | null = null;
+  let resizes: ResizeObserver | null = null;
 
   onMount(async () => {
     try {
@@ -44,6 +53,15 @@
       else m.setView([46.6, 2.4], 6); // France entière
       m.on("click", (e: Leaflet.LeafletMouseEvent) => onpick({ lat: round(e.latlng.lat), lon: round(e.latlng.lng) }));
       layers = lib.layerGroup().addTo(m);
+      // La carte change de taille (bandeau de détail, rotation, fenêtre) : Leaflet doit le savoir,
+      // et le tracé choisi est recadré.
+      if (typeof ResizeObserver !== "undefined") {
+        resizes = new ResizeObserver(() => {
+          m.invalidateSize();
+          if (chosenBounds) m.fitBounds(chosenBounds, { padding: [32, 32] });
+        });
+        resizes.observe(el);
+      }
       L = lib;
       map = m;
     } catch {
@@ -53,6 +71,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    resizes?.disconnect();
     map?.remove();
   });
 
@@ -68,19 +87,25 @@
     const m = map;
     if (!lib || !m || !layers) return;
     layers.clearLayers();
-    const color = accent();
+    const green = accent();
+
+    if (zone && !proposals.length) {
+      lib.rectangle(zone, { color: green, weight: 2, dashArray: "6 6", fillColor: green, fillOpacity: 0.06, interactive: false }).addTo(layers);
+    }
 
     for (const p of proposals) {
       if (p.id === selected) continue;
-      lib.polyline(p.geometry, { color: GREY, weight: 3, opacity: 0.7, interactive: false }).addTo(layers);
+      lib.polyline(p.geometry, { color: GREY, weight: 3.5, opacity: 0.75, interactive: false }).addTo(layers);
     }
     const chosen = proposals.find((p) => p.id === selected);
     if (chosen) {
-      const line = lib.polyline(chosen.geometry, { color, weight: 5, opacity: 0.95, interactive: false }).addTo(layers);
+      // liseré blanc sous le tracé : il se détache aussi sur les zones sombres (forêt, eau)
+      lib.polyline(chosen.geometry, { color: "#ffffff", weight: 9, opacity: 0.95, interactive: false }).addTo(layers);
+      const line = lib.polyline(chosen.geometry, { color: ROUTE_COLOR, weight: 5, opacity: 1, interactive: false }).addTo(layers);
       for (const mark of kmMarks(chosen.geometry)) {
         lib
           .marker([mark.lat, mark.lon], {
-            icon: lib.divIcon({ className: "km-mark", html: `<span>${mark.km}</span>`, iconSize: [20, 20] }),
+            icon: lib.divIcon({ className: "km-mark", html: `<span>${mark.km}</span>`, iconSize: [18, 18] }),
             keyboard: false,
             interactive: false,
           })
@@ -95,7 +120,7 @@
           .marker([pt.lat, pt.lon], {
             icon: lib.divIcon({
               className: "dir-arrow",
-              html: `<span style="transform: rotate(${pt.heading - 90}deg); color: ${color}">➤</span>`,
+              html: `<svg viewBox="0 0 24 24" width="18" height="18" style="transform: rotate(${pt.heading}deg)"><path d="M12 3l7 17-7-4-7 4z" fill="${ROUTE_COLOR}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>`,
               iconSize: [18, 18],
             }),
             keyboard: false,
@@ -103,22 +128,43 @@
           })
           .addTo(layers);
       }
+      chosenBounds = line.getBounds();
       if (fitted !== chosen.id) {
         fitted = chosen.id;
-        m.fitBounds(line.getBounds(), { padding: [24, 24] });
+        m.fitBounds(line.getBounds(), { padding: [32, 32] });
       }
     } else {
       fitted = null;
+      chosenBounds = null;
     }
 
-    if (start) point(lib, start, color, "Départ");
-    if (end) point(lib, end, "#e8743b", "Arrivée");
+    // Numéros des propositions, à mi-parcours : ils renvoient aux fiches et se cliquent.
+    proposals.forEach((p, i) => {
+      const pt = pointAt(p.geometry, (p.distance_km * 1000) / 2);
+      if (!pt) return;
+      lib
+        .marker([pt.lat, pt.lon], {
+          icon: lib.divIcon({
+            className: `route-pin${p.id === selected ? " on" : ""}`,
+            html: `<span>${i + 1}</span>`,
+            iconSize: [28, 28],
+          }),
+          title: `Proposition ${i + 1}`,
+          zIndexOffset: p.id === selected ? 1000 : 0,
+          bubblingMouseEvents: false,
+        })
+        .on("click", () => onselect?.(p.id))
+        .addTo(layers!);
+    });
+
+    if (start) point(lib, start, green, "Départ");
+    if (end) point(lib, end, END, "Arrivée");
   });
 
   function point(lib: typeof Leaflet, p: LatLon, fill: string, label: string) {
     lib
       .circleMarker([p.lat, p.lon], {
-        radius: 8, color: "#ffffff", weight: 2, fillColor: fill, fillOpacity: 1,
+        radius: 9, color: "#ffffff", weight: 3, fillColor: fill, fillOpacity: 1,
         bubblingMouseEvents: false, // un clic sur le point ne le déplace pas (l'infobulle reste au survol)
       })
       .bindTooltip(label, { direction: "top", offset: [0, -8] })
@@ -130,7 +176,8 @@
     const m = map;
     if (!m || !start || selected) return;
     const at: [number, number] = [start.lat, start.lon];
-    if (!m.getBounds().contains(at)) m.setView(at, Math.max(m.getZoom(), 13));
+    // hors de la vue, ou placé sur une vue trop large (France entière) : on rapproche
+    if (!m.getBounds().contains(at) || m.getZoom() < 11) m.setView(at, Math.max(m.getZoom(), 13));
   });
 </script>
 
@@ -142,12 +189,16 @@
   .route-map { width: 100%; height: 100%; min-height: 300px; background: var(--sunken); }
   .failed { padding: 16px; }
   .route-map :global(.km-mark span) {
-    display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
-    background: #ffffff; color: #1a1c1b; border: 2px solid var(--accent); font: 700 10px/1 var(--font-text);
+    display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; box-sizing: border-box;
+    background: #ffffff; color: #3e4542; border: 1.5px solid #e2571e; font: 700 9px/1 var(--font-text);
   }
-  .route-map :global(.dir-arrow span) {
-    display: grid; place-items: center; width: 18px; height: 18px; font-size: 16px; line-height: 1;
-    text-shadow: 0 0 2px #ffffff, 0 0 2px #ffffff;
+  .route-map :global(.dir-arrow svg) { display: block; }
+  /* numéros des propositions : carrés arrondis foncés, pour ne pas les confondre avec les bornes kilométriques (rondes) */
+  .route-map :global(.route-pin span) {
+    display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; box-sizing: border-box;
+    background: #1a1c1b; color: #ffffff; border: 2px solid #ffffff; font: 800 14px/1 var(--font-display);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.35); cursor: pointer;
   }
-  .route-map :global(.km-mark), .route-map :global(.dir-arrow) { background: none; border: 0; }
+  .route-map :global(.route-pin.on span) { background: #e2571e; color: #1a0e06; }
+  .route-map :global(.km-mark), .route-map :global(.dir-arrow), .route-map :global(.route-pin) { background: none; border: 0; }
 </style>

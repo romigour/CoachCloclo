@@ -17,6 +17,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,8 +40,16 @@ LOOP_SIDE_MIN_KM = 6.0
 LOOP_SIDE_MAX_KM = 30.0
 A_TO_B_MARGIN_KM = 2.0
 
-OVERPASS_PRIMARY = "https://overpass-api.de/api/interpreter"
-OVERPASS_FALLBACK = "https://overpass.kumi.systems/api/interpreter"
+# Serveurs Overpass essayés dans cet ordre à chaque tour.
+OVERPASS_URLS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+# Pauses (s) avant chaque nouveau tour quand tous les serveurs sont saturés :
+# dans l'application, et pour la construction des packs (bien plus patiente).
+APP_PAUSES_S = (10.0, 20.0)
+BUILD_PAUSES_S = (30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 300.0)
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 OVERPASS_TIMEOUT_S = 120.0
 TILE_TIMEOUT_S = 30.0
@@ -121,9 +130,14 @@ def carreaux(bbox: Bbox) -> list[tuple[int, int]]:
 
 
 class Downloader(Protocol):
-    def overpass(self, query: str, cancelled: Callable[[], bool] | None = None) -> dict:
+    def overpass(
+        self,
+        query: str,
+        cancelled: Callable[[], bool] | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> dict:
         """Réponse Overpass ; lève JobCancelled si `cancelled()` devient vrai avant le
-        repli sur le serveur suivant."""
+        repli sur le serveur suivant. `progress` reçoit les messages d'attente."""
         ...
 
     def elevation_tile(self, z: int, x: int, y: int) -> bytes | None:
@@ -137,7 +151,9 @@ class HttpDownloader:
     def __init__(
         self,
         transport: httpx.BaseTransport | None = None,
-        overpass_urls: tuple[str, ...] = (OVERPASS_PRIMARY, OVERPASS_FALLBACK),
+        overpass_urls: tuple[str, ...] = OVERPASS_URLS,
+        pauses: tuple[float, ...] = APP_PAUSES_S,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self._client = httpx.Client(
             transport=transport,
@@ -145,6 +161,8 @@ class HttpDownloader:
             follow_redirects=True,
         )
         self._overpass_urls = overpass_urls
+        self._pauses = pauses
+        self._sleep = sleep
 
     def close(self) -> None:
         self._client.close()
@@ -155,13 +173,46 @@ class HttpDownloader:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def overpass(self, query: str, cancelled: Callable[[], bool] | None = None) -> dict:
-        """Une tentative par serveur ; repli sur 429, 5xx, délai ou réponse inexploitable.
+    def overpass(
+        self,
+        query: str,
+        cancelled: Callable[[], bool] | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> dict:
+        """Tours sur les serveurs, avec une pause croissante entre deux tours.
 
-        Est inexploitable une réponse qui n'est pas un objet JSON avec une liste
-        `elements`, ou dont le `remark` signale une « runtime error » (Overpass tronqué).
-        Un job annulé ne lance pas la requête suivante (JobCancelled).
+        Dans un tour, une tentative par serveur ; repli sur 429, 5xx, délai ou réponse
+        inexploitable. Est inexploitable une réponse qui n'est pas un objet JSON avec
+        une liste `elements`, ou dont le `remark` signale une « runtime error »
+        (Overpass tronqué). Hors ligne, pas de nouveau tour. Un job annulé ne lance pas
+        la requête suivante et interrompt la pause (JobCancelled).
         """
+        for pause in (*self._pauses, None):
+            payload, hors_ligne = self._tour(query, cancelled)
+            if payload is not None:
+                return payload
+            if hors_ligne or pause is None:
+                raise ZoneUnavailable(HORS_LIGNE if hors_ligne else SATURE)
+            if progress is not None:
+                progress(f"Serveur de cartes saturé, nouvel essai dans {round(pause)} s")
+            self._attendre(pause, cancelled)
+        raise AssertionError("inaccessible")
+
+    def _attendre(self, pause: float, cancelled: Callable[[], bool] | None) -> None:
+        reste = pause
+        while reste > 0:
+            if cancelled is not None and cancelled():
+                raise JobCancelled()
+            pas = min(1.0, reste)
+            self._sleep(pas)
+            reste -= pas
+        if cancelled is not None and cancelled():
+            raise JobCancelled()
+
+    def _tour(
+        self, query: str, cancelled: Callable[[], bool] | None
+    ) -> tuple[dict | None, bool]:
+        """(payload, hors_ligne) : un essai par serveur."""
         hors_ligne = True
         for url in self._overpass_urls:
             if cancelled is not None and cancelled():
@@ -183,8 +234,8 @@ class HttpDownloader:
             except ValueError:
                 continue
             if _overpass_exploitable(payload):
-                return payload
-        raise ZoneUnavailable(HORS_LIGNE if hors_ligne else SATURE)
+                return payload, False
+        return None, hors_ligne
 
     def elevation_tile(self, z: int, x: int, y: int) -> bytes | None:
         url = TERRARIUM_URL.format(z=z, x=x, y=y)
@@ -260,12 +311,17 @@ class ZoneStore:
         return payload, self._now() - fetched_at <= OSM_MAX_AGE
 
     def _fetch_osm(
-        self, i: int, j: int, cancelled: Callable[[], bool] = lambda: False
+        self,
+        i: int,
+        j: int,
+        cancelled: Callable[[], bool] = lambda: False,
+        progress: Callable[[str], None] | None = None,
     ) -> dict:
         south, west = i * TILE_DEG, j * TILE_DEG
         payload = self.downloader.overpass(
             overpass_query(south, west, south + TILE_DEG, west + TILE_DEG),
             cancelled=cancelled,
+            progress=progress,
         )
         parse_overpass(payload)  # lève ZoneUnavailable sur réponse tronquée : jamais en cache
         doc = {"fetched_at": self._now().isoformat(), "payload": payload}
@@ -384,7 +440,7 @@ class ZoneStore:
                 if payload is not None:
                     payloads[c] = payload
                 try:
-                    payloads[c] = self._fetch_osm(*c, cancelled=cancelled)
+                    payloads[c] = self._fetch_osm(*c, cancelled=cancelled, progress=progress)
                 except ZoneUnavailable:
                     if payloads[c] is None:
                         raise  # jamais téléchargé : rien pour se rabattre

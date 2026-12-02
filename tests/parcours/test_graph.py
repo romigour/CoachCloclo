@@ -424,7 +424,7 @@ def test_vectorised_build_matches_scalar_reference_on_real_zone():
     )
 
     class NoDownload:
-        def overpass(self, query, cancelled=None):
+        def overpass(self, query, cancelled=None, progress=None):
             raise AssertionError("téléchargement inattendu")
 
         def elevation_tile(self, z, x, y):

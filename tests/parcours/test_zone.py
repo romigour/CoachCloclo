@@ -13,6 +13,7 @@ from coach.parcours.geo import haversine_m
 from coach.parcours.models import RouteRequest, ZoneUnavailable
 from coach.parcours.zone import (
     OSM_MAX_AGE,
+    OVERPASS_URLS,
     TILE_DEG,
     HttpDownloader,
     JobCancelled,
@@ -58,7 +59,7 @@ class FakeDownloader:
         self.payload = payload
         self.missing_tiles = set(missing_tiles)
 
-    def overpass(self, query, cancelled=None):
+    def overpass(self, query, cancelled=None, progress=None):
         self.overpass_calls += 1
         self.queries.append(query)
         if self.payload is not None:
@@ -283,7 +284,8 @@ def test_default_store(monkeypatch, tmp_path):
 # --- HttpDownloader (httpx.MockTransport, jamais de réseau) ---
 
 PRIMARY = "overpass-api.de"
-FALLBACK = "overpass.kumi.systems"
+FALLBACK = "maps.mail.ru"
+LAST = "overpass.kumi.systems"
 
 
 def _transport(handler, log):
@@ -302,7 +304,7 @@ def test_overpass_fallback_then_error():
             return httpx.Response(429)
         return httpx.Response(200, json={"elements": [{"type": "way", "id": 1}]})
 
-    dl = HttpDownloader(transport=_transport(primary_429, log))
+    dl = HttpDownloader(transport=_transport(primary_429, log), pauses=())
     assert dl.overpass("[out:json];") == {"elements": [{"type": "way", "id": 1}]}
     assert [r.url.host for r in log] == [PRIMARY, FALLBACK]
     assert log[0].method == "POST"
@@ -310,16 +312,16 @@ def test_overpass_fallback_then_error():
     assert b"data=" in log[0].content
 
     log.clear()
-    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log))
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log), pauses=())
     with pytest.raises(ZoneUnavailable) as exc:
         dl.overpass("[out:json];")
     assert str(exc.value) == SATURE
-    assert len(log) == 2  # une tentative par serveur, pas de boucle
+    assert len(log) == 3  # une tentative par serveur, sans pause : pas de nouveau tour
 
 
 def test_overpass_primary_ok_no_fallback():
     log = []
-    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json={"elements": []}), log))
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json={"elements": []}), log), pauses=())
     assert dl.overpass("q") == {"elements": []}
     assert len(log) == 1
 
@@ -332,7 +334,7 @@ def test_overpass_timeout_then_fallback():
             raise httpx.ReadTimeout("trop long", request=request)
         return httpx.Response(200, json={"elements": []})
 
-    assert HttpDownloader(transport=_transport(handler, log)).overpass("q") == {"elements": []}
+    assert HttpDownloader(transport=_transport(handler, log), pauses=()).overpass("q") == {"elements": []}
     assert len(log) == 2
 
 
@@ -341,12 +343,12 @@ def test_overpass_no_connection():
         raise httpx.ConnectError("pas de réseau", request=request)
 
     with pytest.raises(ZoneUnavailable) as exc:
-        HttpDownloader(transport=httpx.MockTransport(handler)).overpass("q")
+        HttpDownloader(transport=httpx.MockTransport(handler), pauses=()).overpass("q")
     assert str(exc.value) == HORS_LIGNE
 
 
 def test_overpass_invalid_json_is_saturated():
-    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html>")))
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html>")), pauses=())
     with pytest.raises(ZoneUnavailable, match="saturé"):
         dl.overpass("q")
 
@@ -362,7 +364,7 @@ def test_elevation_tile_ok_404_and_errors():
             return httpx.Response(404)
         return httpx.Response(503)
 
-    dl = HttpDownloader(transport=_transport(handler, log))
+    dl = HttpDownloader(transport=_transport(handler, log), pauses=())
     assert dl.elevation_tile(13, 1, 2) == PNG
     assert str(log[0].url) == "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/13/1/2.png"
     assert log[0].headers["User-Agent"] == f"CoachCloclo/{app_version()}"
@@ -376,7 +378,7 @@ def test_elevation_tile_no_connection():
         raise httpx.ConnectError("pas de réseau", request=request)
 
     with pytest.raises(ZoneUnavailable) as exc:
-        HttpDownloader(transport=httpx.MockTransport(handler)).elevation_tile(13, 1, 2)
+        HttpDownloader(transport=httpx.MockTransport(handler), pauses=()).elevation_tile(13, 1, 2)
     assert str(exc.value) == HORS_LIGNE
 
 
@@ -404,16 +406,16 @@ def test_overpass_runtime_error_remark_tries_fallback():
             return httpx.Response(200, json=tronque)
         return httpx.Response(200, json={"elements": [{"type": "way", "id": 7}]})
 
-    dl = HttpDownloader(transport=_transport(handler, log))
+    dl = HttpDownloader(transport=_transport(handler, log), pauses=())
     assert dl.overpass("q") == {"elements": [{"type": "way", "id": 7}]}
     assert [r.url.host for r in log] == [PRIMARY, FALLBACK]
 
     log.clear()
-    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json=tronque), log))
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(200, json=tronque), log), pauses=())
     with pytest.raises(ZoneUnavailable) as exc:
         dl.overpass("q")
     assert str(exc.value) == SATURE
-    assert len(log) == 2
+    assert len(log) == 3
 
 
 @pytest.mark.parametrize("body", [{}, {"error": "proxy"}, {"elements": None}, [1, 2]])
@@ -425,17 +427,17 @@ def test_overpass_reply_without_elements_list_is_a_failure(body):
             return httpx.Response(200, json=body)
         return httpx.Response(200, json={"elements": []})
 
-    assert HttpDownloader(transport=_transport(handler, log)).overpass("q") == {"elements": []}
+    assert HttpDownloader(transport=_transport(handler, log), pauses=()).overpass("q") == {"elements": []}
     assert len(log) == 2
 
-    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)), pauses=())
     with pytest.raises(ZoneUnavailable) as exc:
         dl.overpass("q")
     assert str(exc.value) == SATURE
 
 
 def test_reply_without_elements_never_cached(tmp_path):
-    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})), pauses=())
     with pytest.raises(ZoneUnavailable):
         ZoneStore(tmp_path, dl, now=Clock(T0)).load(BBOX)
     assert not list(tmp_path.rglob("*.json.gz*"))
@@ -446,7 +448,7 @@ class FailingOverpass(FakeDownloader):
         super().__init__()
         self.fail = False
 
-    def overpass(self, query, cancelled=None):
+    def overpass(self, query, cancelled=None, progress=None):
         if self.fail:
             self.overpass_calls += 1
             raise ZoneUnavailable(SATURE)
@@ -479,7 +481,7 @@ def test_connect_timeout_means_no_connection():
     def handler(request):
         raise httpx.ConnectTimeout("injoignable", request=request)
 
-    dl = HttpDownloader(transport=httpx.MockTransport(handler))
+    dl = HttpDownloader(transport=httpx.MockTransport(handler), pauses=())
     with pytest.raises(ZoneUnavailable) as exc:
         dl.overpass("q")
     assert str(exc.value) == HORS_LIGNE
@@ -493,7 +495,7 @@ def test_connect_timeout_means_no_connection():
 
 def test_cancelled_job_does_not_try_fallback_server():
     log = []
-    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log))
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log), pauses=())
     calls = []
 
     def cancelled():
@@ -509,7 +511,7 @@ def test_store_passes_cancellation_to_overpass(tmp_path):
     seen = []
 
     class Spy(FakeDownloader):
-        def overpass(self, query, cancelled=None):
+        def overpass(self, query, cancelled=None, progress=None):
             seen.append(cancelled)
             return super().overpass(query)
 
@@ -525,7 +527,7 @@ def test_http_downloader_closes_its_client():
 
 
 def test_store_close_closes_downloader(tmp_path):
-    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    dl = HttpDownloader(transport=httpx.MockTransport(lambda r: httpx.Response(404)), pauses=())
     ZoneStore(tmp_path, dl).close()
     assert dl._client.is_closed
     ZoneStore(tmp_path, FakeDownloader()).close()  # téléchargeur sans close : sans effet
@@ -541,7 +543,7 @@ def test_two_stores_never_download_the_same_tile_concurrently(tmp_path):
     peak = []
 
     class Blocking(FakeDownloader):
-        def overpass(self, query, cancelled=None):
+        def overpass(self, query, cancelled=None, progress=None):
             active.append(1)
             peak.append(len(active))
             entered.set()
@@ -589,3 +591,92 @@ def test_waiting_for_a_tile_lock_honours_cancellation(tmp_path):
         with pytest.raises(JobCancelled):
             store.load(BBOX, cancelled=cancelled)
     assert store.downloader.overpass_calls == 0
+
+
+# --- Overpass patient (tours de réessai) ---
+
+
+class Sleeps:
+    def __init__(self, on_sleep=None):
+        self.durations = []
+        self.on_sleep = on_sleep
+
+    def __call__(self, s):
+        self.durations.append(s)
+        if self.on_sleep:
+            self.on_sleep()
+
+
+def test_overpass_three_servers_in_order():
+    log = []
+    dl = HttpDownloader(transport=_transport(lambda r: httpx.Response(504), log), pauses=())
+    with pytest.raises(ZoneUnavailable) as exc:
+        dl.overpass("q")
+    assert str(exc.value) == SATURE
+    assert [str(r.url) for r in log] == list(OVERPASS_URLS)
+    assert [r.url.host for r in log] == [PRIMARY, FALLBACK, LAST]
+
+
+def test_overpass_retries_rounds_with_pauses():
+    log, messages = [], []
+
+    def handler(request):
+        if len(log) > 2 * len(OVERPASS_URLS):
+            return httpx.Response(200, json={"elements": []})
+        return httpx.Response(504)
+
+    sleeps = Sleeps()
+    dl = HttpDownloader(transport=_transport(handler, log), sleep=sleeps)
+    assert dl.overpass("q", progress=messages.append) == {"elements": []}
+    assert messages == [
+        "Serveur de cartes saturé, nouvel essai dans 10 s",
+        "Serveur de cartes saturé, nouvel essai dans 20 s",
+    ]
+    assert sum(sleeps.durations) == pytest.approx(30.0)
+    assert max(sleeps.durations) <= 1.0
+    assert len(log) == 2 * len(OVERPASS_URLS) + 1
+
+
+def test_overpass_gives_up_after_last_round():
+    log = []
+    dl = HttpDownloader(
+        transport=_transport(lambda r: httpx.Response(504), log), sleep=Sleeps()
+    )
+    with pytest.raises(ZoneUnavailable, match="saturé"):
+        dl.overpass("q")
+    assert len(log) == 3 * len(OVERPASS_URLS)
+
+
+def test_overpass_cancel_during_pause():
+    state = {"cancel": False}
+    sleeps = Sleeps(on_sleep=lambda: state.update(cancel=True))
+    dl = HttpDownloader(
+        transport=httpx.MockTransport(lambda r: httpx.Response(504)), sleep=sleeps
+    )
+    with pytest.raises(JobCancelled):
+        dl.overpass("q", cancelled=lambda: state["cancel"])
+    assert len(sleeps.durations) == 1
+
+
+def test_overpass_no_connection_no_retry():
+    def handler(request):
+        raise httpx.ConnectError("pas de réseau", request=request)
+
+    sleeps = Sleeps()
+    with pytest.raises(ZoneUnavailable) as exc:
+        HttpDownloader(transport=httpx.MockTransport(handler), sleep=sleeps).overpass("q")
+    assert str(exc.value) == HORS_LIGNE
+    assert sleeps.durations == []
+
+
+def test_store_forwards_overpass_progress(tmp_path):
+    seen = []
+
+    class Talkative(FakeDownloader):
+        def overpass(self, query, cancelled=None, progress=None):
+            progress("Serveur de cartes saturé, nouvel essai dans 10 s")
+            return super().overpass(query, cancelled)
+
+    store = ZoneStore(tmp_path, Talkative())
+    store.load((45.01, 5.01, 45.02, 5.02), progress=seen.append)
+    assert "Serveur de cartes saturé, nouvel essai dans 10 s" in seen

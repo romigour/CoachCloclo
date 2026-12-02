@@ -35,7 +35,7 @@ FIXTURE_END = (48.4500, 2.6550)
 class FixtureDownloader:
     """La fixture doit tout contenir : tout téléchargement est une erreur."""
 
-    def overpass(self, query, cancelled=None):
+    def overpass(self, query, cancelled=None, progress=None):
         raise AssertionError("Téléchargement Overpass inattendu")
 
     def elevation_tile(self, z, x, y):

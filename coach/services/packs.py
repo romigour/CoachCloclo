@@ -69,6 +69,7 @@ class _Local:
     info: PackInfo
     centre: tuple[float, float]
     rayon_km: float
+    nom: str  # identifiant du pack sans date (« epinal »), nom du fichier proposé
 
 
 def _read_locaux(path: Path) -> dict[str, _Local]:
@@ -81,7 +82,10 @@ def _read_locaux(path: Path) -> dict[str, _Local]:
         try:
             info = PackInfo.from_json(d["info"])
             lat, lon = (float(v) for v in d["centre"])
-            out[info.id] = _Local(info, (lat, lon), float(d["rayon_km"]))
+            nom = d.get("nom")
+            if not isinstance(nom, str) or not nom:
+                nom = _SUFFIXE_DATE.sub("", info.id)  # entrée écrite sans « nom »
+            out[info.id] = _Local(info, (lat, lon), float(d["rayon_km"]), nom)
         except (KeyError, TypeError, ValueError):
             continue
     return out
@@ -89,7 +93,12 @@ def _read_locaux(path: Path) -> dict[str, _Local]:
 
 def _write_locaux(path: Path, locaux: dict[str, _Local]) -> None:
     doc = [
-        {"info": loc.info.to_json(), "centre": list(loc.centre), "rayon_km": loc.rayon_km}
+        {
+            "info": loc.info.to_json(),
+            "centre": list(loc.centre),
+            "rayon_km": loc.rayon_km,
+            "nom": loc.nom,
+        }
         for loc in locaux.values()
     ]
     _write_atomic(path, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
@@ -278,9 +287,20 @@ class PacksService:
         self._finish(job, status, error)
 
     def start_install(self, pack_id: str) -> str:
+        """Installe `pack_id` du catalogue ; pour un pack installé dont le catalogue a
+        une version plus récente (`update`), installe cette version. Les autres
+        versions installées du même nom sont ensuite supprimées."""
         stack, packs = self._open()
         with stack:
-            info = next((p for p in packs.catalogue() if p.id == pack_id), None)
+            catalogue = packs.catalogue()
+            info = next((p for p in catalogue if p.id == pack_id), None)
+            if info is None:
+                ancien = packs.fiches().get(pack_id)
+                recents = [
+                    p for p in catalogue
+                    if ancien is not None and p.nom == ancien.nom and p.cree_le > ancien.cree_le
+                ]
+                info = max(recents, key=lambda p: p.cree_le, default=None)
         if info is None:
             raise ParcoursError(f"Le pack « {pack_id} » n'est pas au catalogue.")
 
@@ -288,6 +308,11 @@ class PacksService:
             stack, packs = self._open()
             with stack:
                 packs.install(info, lambda text: self._set_detail(job, text), cancel.is_set)
+                # Toujours sous `hold` : l'ancienne version cède la place (sans refus).
+                for old_id, old in packs.fiches().items():
+                    if old_id != info.id and old.nom == info.nom:
+                        packs.remove(old_id)
+                        self._drop_local(packs, old_id)
 
         return self._start("install", info.nom, work)
 
@@ -318,7 +343,7 @@ class PacksService:
                 try:
                     progress(f"Installation du pack {info.nom}")
                     packs.install_zip(info, zip_path, cancel.is_set)
-                    self._add_local(packs, _Local(info, (req.lat, req.lon), rayon_km))
+                    self._add_local(packs, _Local(info, (req.lat, req.lon), rayon_km, req.nom))
                 except BaseException:
                     zip_path.unlink(missing_ok=True)
                     raise
@@ -360,7 +385,7 @@ class PacksService:
             local = _read_locaux(self._locaux_path(packs)).get(pack_id)
         if local is None:
             raise ParcoursError(f"Le pack « {pack_id} » n'a pas été construit sur ce poste.")
-        nom = _SUFFIXE_DATE.sub("", local.info.id)
+        nom = local.nom
         lat, lon = local.centre
         return {
             "url": proposal_url(nom, lat, lon, local.rayon_km, local.info.nom, pack_repo()),

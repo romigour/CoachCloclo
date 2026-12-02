@@ -1,7 +1,10 @@
 """OSM : requête Overpass, classification des voies, profils de coût, forêts."""
 
+import math
 from dataclasses import dataclass
 from typing import Literal
+
+import numpy as np
 
 from coach.parcours.models import ZoneUnavailable
 
@@ -198,23 +201,106 @@ def parse_overpass(payload: dict) -> OsmData:
     return OsmData(ways, forests)
 
 
-class ForestIndex:
-    """Test d'appartenance à une forêt (rayon pair-impair, préfiltre par boîte)."""
+# Côté (degrés) des cellules de l'index des forêts : grille des boîtes englobantes et
+# bandes de latitude des segments.
+FOREST_CELL_DEG = 0.01
+# Au-delà, un polygone n'est pas inscrit cellule par cellule (une très grande forêt
+# serait coûteuse à indexer) : il est testé par sa boîte englobante.
+_MAX_CELLS_PER_POLY = 10_000
 
-    def __init__(self, polygons: list[list[tuple[float, float]]]):
-        self._polys = []
+
+class _Polygon:
+    """Anneau dont les segments sont rangés par bande de latitude."""
+
+    def __init__(self, poly: list[tuple[float, float]], cell: float):
+        lats = [p[0] for p in poly]
+        lons = [p[1] for p in poly]
+        self.box = (min(lats), max(lats), min(lons), max(lons))
+        self._cell = cell
+        self._rows: dict[int, list[tuple[float, float, float, float]]] = {}
+        j = len(poly) - 1
+        for i in range(len(poly)):
+            yi, xi = poly[i]
+            yj, xj = poly[j]
+            j = i
+            if yi == yj:
+                continue  # horizontal : jamais traversé par le rayon
+            seg = (yi, xi, yj, xj)
+            for r in range(math.floor(min(yi, yj) / cell), math.floor(max(yi, yj) / cell) + 1):
+                self._rows.setdefault(r, []).append(seg)
+
+    def contains(self, lat: float, lon: float) -> bool:
+        """Rayon pair-impair restreint aux segments de la bande du point."""
+        dedans = False
+        for yi, xi, yj, xj in self._rows.get(math.floor(lat / self._cell), ()):
+            if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
+                dedans = not dedans
+        return dedans
+
+
+class ForestIndex:
+    """Test d'appartenance à une forêt (rayon pair-impair).
+
+    Index spatial en grille : chaque cellule connaît les polygones dont la boîte la
+    touche, et chaque polygone range ses segments par bande de latitude ; un test ne
+    parcourt que les segments de la bande du point.
+    """
+
+    def __init__(
+        self, polygons: list[list[tuple[float, float]]], cell: float = FOREST_CELL_DEG
+    ):
+        self._cell = cell
+        self._polys: list[_Polygon] = []
+        self._grid: dict[tuple[int, int], list[int]] = {}
+        self._big: list[int] = []  # polygones hors grille (boîte trop grande)
         for poly in polygons:
             if len(poly) < 3:
                 continue
-            lats = [p[0] for p in poly]
-            lons = [p[1] for p in poly]
-            self._polys.append((min(lats), max(lats), min(lons), max(lons), poly))
+            k = len(self._polys)
+            p = _Polygon(poly, cell)
+            self._polys.append(p)
+            lat0, lat1, lon0, lon1 = p.box
+            i0, i1 = math.floor(lat0 / cell), math.floor(lat1 / cell)
+            j0, j1 = math.floor(lon0 / cell), math.floor(lon1 / cell)
+            if (i1 - i0 + 1) * (j1 - j0 + 1) > _MAX_CELLS_PER_POLY:
+                self._big.append(k)
+                continue
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    self._grid.setdefault((i, j), []).append(k)
+
+    def contains_many(self, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+        """`contains` pour des tableaux de points ; seuls les points d'une cellule
+        touchée par une forêt sont testés un à un."""
+        lats = np.asarray(lats, dtype=np.float64)
+        lons = np.asarray(lons, dtype=np.float64)
+        out = np.zeros(len(lats), dtype=bool)
+        if not self._polys:
+            return out
+        cand = np.zeros(len(lats), dtype=bool)
+        if self._grid:
+            keys = np.array(list(self._grid), dtype=np.int64)
+            i = np.floor(lats / self._cell).astype(np.int64)
+            j = np.floor(lons / self._cell).astype(np.int64)
+            # Clé unique d'une cellule (indices bornés : latitude et longitude en degrés).
+            span = 2 * int(round(360 / self._cell)) + 1
+            cand |= np.isin(i * span + j, keys[:, 0] * span + keys[:, 1])
+        for k in self._big:
+            lat0, lat1, lon0, lon1 = self._polys[k].box
+            cand |= (lats >= lat0) & (lats <= lat1) & (lons >= lon0) & (lons <= lon1)
+        idx = np.flatnonzero(cand)
+        la, lo = lats[idx].tolist(), lons[idx].tolist()
+        out[idx] = [self.contains(a, o) for a, o in zip(la, lo)]
+        return out
 
     def contains(self, lat: float, lon: float) -> bool:
-        for lat0, lat1, lon0, lon1, poly in self._polys:
+        cell = (math.floor(lat / self._cell), math.floor(lon / self._cell))
+        for k in (*self._grid.get(cell, ()), *self._big):
+            p = self._polys[k]
+            lat0, lat1, lon0, lon1 = p.box
             if lat < lat0 or lat > lat1 or lon < lon0 or lon > lon1:
                 continue
-            if self._dans(lat, lon, poly):
+            if p.contains(lat, lon):
                 return True
         return False
 

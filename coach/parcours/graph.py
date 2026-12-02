@@ -12,7 +12,7 @@ from typing import Protocol
 
 import numpy as np
 
-from coach.parcours.geo import LocalProjection, haversine_m, resample
+from coach.parcours.geo import R_TERRE_M, LocalProjection, haversine_m
 from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.osm import CostClass, ForestIndex, OsmData, classify
 
@@ -40,8 +40,11 @@ class ElevationSource(Protocol):
 
     def covers(self, lat: float, lon: float) -> bool: ...
 
-    def sample_or_none(self, lat: float, lon: float) -> float | None:
-        """Altitude, ou None hors couverture (une seule recherche des voisins)."""
+    def sample_points(
+        self, lats: np.ndarray, lons: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """(altitudes, couverts) de points, vectorisé ; altitude quelconque hors
+        couverture."""
         ...
 
 
@@ -201,29 +204,14 @@ class Graph:
 # -- construction du graphe ---------------------------------------------------
 
 
-def _profile(
-    coords: list[tuple[float, float]],
-    elevation: ElevationSource,
-) -> list[Point3] | None:
-    """Points tous les 20 m avec altitude, ou None si l'altitude manque quelque part."""
-    samples = resample(coords, SAMPLE_STEP_M)
-    # Évite un dernier pas quasi nul quand la longueur tombe sur un multiple de 20 m.
-    if len(samples) > 2 and haversine_m(samples[-2], samples[-1]) < SNAP_REUSE_M:
-        del samples[-2]
-    out: list[Point3] = []
-    for lat, lon in samples:
-        alt = elevation.sample_or_none(lat, lon)
-        if alt is None:
-            return None
-        out.append((lat, lon, alt))
-    return out
-
-
-def _forest_share(points: list[Point3], forests: ForestIndex | None) -> float:
-    if forests is None or not points:
-        return 0.0
-    inside = sum(1 for lat, lon, _ in points if forests.contains(lat, lon))
-    return inside / len(points)
+def _haversine_np(
+    lat1: np.ndarray, lon1: np.ndarray, lat2: np.ndarray, lon2: np.ndarray
+) -> np.ndarray:
+    """geo.haversine_m vectorisé (m)."""
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    dl = np.radians(lon2 - lon1)
+    h = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
+    return 2 * R_TERRE_M * np.arcsin(np.sqrt(np.minimum(h, 1.0)))
 
 
 def _length(coords: Iterable[tuple[float, float]]) -> float:
@@ -241,6 +229,23 @@ def _oneway(tags: dict[str, str]) -> int:
     return 0
 
 
+@dataclass
+class _Piece:
+    """Arête à construire : portion [a, b] (indices globaux des points des voies)."""
+
+    way: int  # indice dans `kept`
+    a: int
+    b: int
+    u: int
+    v: int
+    reverse: bool  # oneway:foot = -1 : parcourue de b vers a
+
+
+def _poll(cancelled: Callable[[], bool] | None, k: int) -> None:
+    if cancelled is not None and k % CANCEL_POLL_WAYS == 0 and cancelled():
+        raise JobCancelled()
+
+
 def build_graph(
     osm: OsmData,
     elevation: ElevationSource,
@@ -254,7 +259,12 @@ def build_graph(
     n'est pas couvert est écartée (`sample` n'est jamais appelé hors couverture).
     Le tag `oneway` est ignoré (piéton) ; seul `oneway:foot` restreint le sens.
     Lève JobCancelled si `cancelled()` devient vrai (vérifié toutes les
-    CANCEL_POLL_WAYS voies).
+    CANCEL_POLL_WAYS voies, puis arêtes).
+
+    Le rééchantillonnage (un point tous les 20 m depuis le début de l'arête dans son
+    sens de parcours), l'altitude, le dénivelé et la part en forêt sont calculés en
+    une fois pour toute la zone (numpy) : la zone d'une boucle de 60 km en ville
+    compte des centaines de milliers de voies.
     """
     kept = [
         (w, cls)
@@ -263,14 +273,32 @@ def build_graph(
         and len(w.nodes) >= 2
         and len(w.nodes) == len(w.coords)
     ]
+    graph = Graph()
+    if not kept:
+        _poll(cancelled, 0)
+        return graph
     # Seules les voies retenues comptent : un nœud partagé avec une voie exclue
     # n'est pas une intersection.
     usage = Counter(n for w, _ in kept for n in w.nodes)
-    graph = Graph()
-    for k, (w, cls) in enumerate(kept):
-        if cancelled is not None and k % CANCEL_POLL_WAYS == 0 and cancelled():
-            raise JobCancelled()
-        covered = [elevation.covers(lat, lon) for lat, lon in w.coords]
+
+    # Points de toutes les voies bout à bout ; G : distance cumulée le long des voies
+    # (le saut d'une voie à la suivante compte pour 0, G reste croissante).
+    starts = np.cumsum([0] + [len(w.coords) for w, _ in kept])
+    pts = np.array([p for w, _ in kept for p in w.coords], dtype=np.float64)
+    lat, lon = pts[:, 0], pts[:, 1]
+    seg = _haversine_np(lat[:-1], lon[:-1], lat[1:], lon[1:])
+    seg[starts[1:-1] - 1] = 0.0
+    G = np.concatenate(([0.0], np.cumsum(seg)))
+    _, covered_arr = elevation.sample_points(lat, lon)
+    # Préfixe des points non couverts : une portion [a, b] est couverte si 0 entre a et b.
+    uncovered = np.concatenate(([0], np.cumsum(~covered_arr)))
+    covered_all = covered_arr.tolist()
+
+    pieces: list[_Piece] = []
+    for k, (w, _) in enumerate(kept):
+        _poll(cancelled, k)
+        s = int(starts[k])
+        covered = covered_all[s : s + len(w.coords)]
         last = len(w.nodes) - 1
         cuts = [
             i
@@ -280,42 +308,108 @@ def build_graph(
             or covered[i] != covered[i - 1]
             or covered[i] != covered[i + 1]
         ]
-        sens = _oneway(w.tags)
-        name = w.tags.get("name")
+        reverse = _oneway(w.tags) == -1
         for a, b in zip(cuts, cuts[1:]):
-            if not all(covered[a : b + 1]):
-                continue
-            coords = w.coords[a : b + 1]
-            nodes = (w.nodes[a], w.nodes[b])
-            length = _length(coords)
-            if nodes[0] == nodes[1] and length < SNAP_REUSE_M:
-                continue  # boucle dégénérée
-            if sens == -1:
-                coords = coords[::-1]
-                nodes = nodes[::-1]
-            points = _profile(coords, elevation)
-            if points is None:
-                continue
-            # Les extrémités sont exactement les nœuds OSM.
-            points[0] = (*coords[0], points[0][2])
-            points[-1] = (*coords[-1], points[-1][2])
-            up, down = _up_down(points)
-            graph.add_edge(
-                Edge(
-                    id=len(graph.edges),
-                    u=nodes[0],
-                    v=nodes[1],
-                    length_m=length,
-                    up_m=up,
-                    down_m=down,
-                    cls=cls,
-                    forest_share=_forest_share(points, forests),
-                    name=name,
-                    way_id=w.id,
-                    points=points,
-                    oneway=sens != 0,
-                )
+            pieces.append(_Piece(k, s + a, s + b, w.nodes[a], w.nodes[b], reverse))
+    if not pieces:
+        return graph
+
+    pa = np.array([p.a for p in pieces])
+    pb = np.array([p.b for p in pieces])
+    rev = np.array([p.reverse for p in pieces])
+    length = G[pb] - G[pa]
+    loop = np.array([p.u == p.v for p in pieces])
+    ok = (uncovered[pb + 1] - uncovered[pa] == 0) & ~(loop & (length < SNAP_REUSE_M))
+    keep_idx = np.flatnonzero(ok)
+    pa, pb, rev, length = pa[keep_idx], pb[keep_idx], rev[keep_idx], length[keep_idx]
+
+    # Échantillons intérieurs : k × 20 m depuis le début dans le sens de parcours,
+    # tant que k × 20 < longueur − 1e-6.
+    n_in = np.maximum(np.ceil((length - 1e-6) / SAMPLE_STEP_M).astype(np.int64) - 1, 0)
+    total_in = int(n_in.sum())
+    owner = np.repeat(np.arange(len(pa)), n_in)
+    first = np.concatenate(([0], np.cumsum(n_in)[:-1]))
+    rank = np.arange(total_in) - np.repeat(first, n_in) + 1
+    dist = rank * float(SAMPLE_STEP_M)
+    pos = np.where(rev[owner], G[pb][owner] - dist, G[pa][owner] + dist)
+    in_lat = np.interp(pos, G, lat)
+    in_lon = np.interp(pos, G, lon)
+    # Évite un dernier pas quasi nul quand la longueur tombe sur un multiple de 20 m.
+    end_lat = np.where(rev, lat[pa], lat[pb])
+    end_lon = np.where(rev, lon[pa], lon[pb])
+    has_in = n_in > 0
+    last_in = np.cumsum(n_in) - 1
+    drop = np.zeros(total_in, dtype=bool)
+    li = last_in[has_in]
+    if len(li):
+        near = _haversine_np(in_lat[li], in_lon[li], end_lat[has_in], end_lon[has_in])
+        drop[li[near < SNAP_REUSE_M]] = True
+    keep_in = ~drop
+    owner, in_lat, in_lon = owner[keep_in], in_lat[keep_in], in_lon[keep_in]
+    n_in = np.bincount(owner, minlength=len(pa))
+
+    # Points de chaque arête : début, intérieurs, fin (dans le sens de parcours).
+    n_pts = n_in + 2
+    off = np.concatenate(([0], np.cumsum(n_pts)))
+    total = int(off[-1])
+    plat = np.empty(total)
+    plon = np.empty(total)
+    plat[off[:-1]] = np.where(rev, lat[pb], lat[pa])
+    plon[off[:-1]] = np.where(rev, lon[pb], lon[pa])
+    plat[off[1:] - 1] = end_lat
+    plon[off[1:] - 1] = end_lon
+    inner = np.ones(total, dtype=bool)
+    inner[off[:-1]] = False
+    inner[off[1:] - 1] = False
+    plat[inner] = in_lat
+    plon[inner] = in_lon
+
+    alt, cov = elevation.sample_points(plat, plon)
+    bad = np.concatenate(([0], np.cumsum(~cov)))
+    edge_ok = bad[off[1:]] - bad[off[:-1]] == 0
+    alt = np.where(cov, alt, 0.0)
+
+    # Dénivelé : différences au sein d'une même arête seulement.
+    d = np.diff(alt)
+    d[off[1:-1] - 1] = 0.0  # saut d'une arête à la suivante
+    cu = np.concatenate(([0.0], np.cumsum(np.maximum(d, 0.0))))
+    cd = np.concatenate(([0.0], np.cumsum(np.maximum(-d, 0.0))))
+    up = cu[off[1:] - 1] - cu[off[:-1]]
+    down = cd[off[1:] - 1] - cd[off[:-1]]
+
+    if forests is not None:
+        inside = forests.contains_many(plat, plon)
+        ci = np.concatenate(([0], np.cumsum(inside)))
+        forest = (ci[off[1:]] - ci[off[:-1]]) / n_pts
+    else:
+        forest = np.zeros(len(pa))
+
+    lat_l, lon_l, alt_l = plat.tolist(), plon.tolist(), alt.tolist()
+    off_l = off.tolist()
+    for e, i in enumerate(keep_idx.tolist()):
+        _poll(cancelled, e)
+        if not edge_ok[e]:
+            continue
+        p = pieces[i]
+        w, cls = kept[p.way]
+        s, t = off_l[e], off_l[e + 1]
+        u, v = (p.v, p.u) if p.reverse else (p.u, p.v)
+        graph.add_edge(
+            Edge(
+                id=len(graph.edges),
+                u=u,
+                v=v,
+                length_m=float(length[e]),
+                up_m=float(up[e]),
+                down_m=float(down[e]),
+                cls=cls,
+                forest_share=float(forest[e]),
+                name=w.tags.get("name"),
+                way_id=w.id,
+                points=list(zip(lat_l[s:t], lon_l[s:t], alt_l[s:t])),
+                oneway=_oneway(w.tags) != 0,
             )
+        )
     return graph
 
 

@@ -354,3 +354,89 @@ def test_isolated_closed_circuit_is_not_dead_end():
     g = build_graph(osm, FlatGrid(0))
     assert len(g.edges) == 1 and g.edges[0].u == g.edges[0].v == 1
     assert g.degree(1) == 2
+
+
+
+# -- construction vectorisée : identique à l'algorithme scalaire sur la zone réelle ----
+
+
+def _reference_build(osm, elevation, forests):
+    """Construction scalaire d'origine (un way, puis un échantillon à la fois)."""
+    from collections import Counter
+
+    from coach.parcours.geo import resample
+    from coach.parcours.graph import _length, _oneway, _up_down
+    from coach.parcours.osm import classify
+
+    kept = [(w, c) for w in osm.ways if (c := classify(w.tags)) is not None
+            and len(w.nodes) >= 2 and len(w.nodes) == len(w.coords)]
+    usage = Counter(n for w, _ in kept for n in w.nodes)
+    edges = []
+    for w, cls in kept:
+        covered = [elevation.covers(lat, lon) for lat, lon in w.coords]
+        last = len(w.nodes) - 1
+        cuts = [i for i in range(len(w.nodes)) if i in (0, last) or usage[w.nodes[i]] >= 2
+                or covered[i] != covered[i - 1] or covered[i] != covered[i + 1]]
+        sens = _oneway(w.tags)
+        for a, b in zip(cuts, cuts[1:]):
+            if not all(covered[a : b + 1]):
+                continue
+            coords = w.coords[a : b + 1]
+            nodes = (w.nodes[a], w.nodes[b])
+            length = _length(coords)
+            if nodes[0] == nodes[1] and length < 1.0:
+                continue
+            if sens == -1:
+                coords, nodes = coords[::-1], nodes[::-1]
+            samples = resample(coords, SAMPLE_STEP_M)
+            if len(samples) > 2 and haversine_m(samples[-2], samples[-1]) < 1.0:
+                del samples[-2]
+            if not all(elevation.covers(*p) for p in samples):
+                continue
+            points = [(lat, lon, elevation.sample(lat, lon)) for lat, lon in samples]
+            points[0] = (*coords[0], points[0][2])
+            points[-1] = (*coords[-1], points[-1][2])
+            up, down = _up_down(points)
+            forest = sum(forests.contains(p[0], p[1]) for p in points) / len(points)
+            edges.append((nodes, length, up, down, cls, forest, w.id, points, sens != 0))
+    return edges
+
+
+def test_vectorised_build_matches_scalar_reference_on_real_zone():
+    from coach.parcours.zone import ZoneStore, request_bbox
+    from tests.fixtures.parcours.make_fixture import (
+        FIXTURE_DIR,
+        FIXTURE_NOW,
+        fixture_request,
+    )
+
+    class NoDownload:
+        def overpass(self, query, cancelled=None):
+            raise AssertionError("téléchargement inattendu")
+
+        def elevation_tile(self, z, x, y):
+            raise AssertionError("téléchargement inattendu")
+
+    osm, elev = ZoneStore(FIXTURE_DIR, NoDownload(), now=lambda: FIXTURE_NOW).load(
+        request_bbox(fixture_request())
+    )
+    forests = ForestIndex(osm.forests)
+    g = build_graph(osm, elev, forests)
+    ref = _reference_build(osm, elev, forests)
+    assert len(g.edges) == len(ref) > 1000
+    assert any(r[5] > 0 for r in ref)  # la zone a des forêts
+    forest_diffs = 0
+    for e, (nodes, length, up, down, cls, forest, way_id, points, oneway) in zip(g.edges, ref):
+        assert (e.u, e.v, e.cls, e.way_id, e.oneway) == (*nodes, cls, way_id, oneway)
+        assert e.length_m == pytest.approx(length, abs=1e-6)
+        assert e.up_m == pytest.approx(up, abs=1e-6)
+        assert e.down_m == pytest.approx(down, abs=1e-6)
+        assert len(e.points) == len(points)
+        # Un échantillon pile sur le bord d'une forêt peut basculer à 1e-12 ° près.
+        if e.forest_share != pytest.approx(forest, abs=1e-12):
+            forest_diffs += 1
+            assert abs(e.forest_share - forest) <= 1 / len(points) + 1e-12
+        assert e.points[0] == points[0] and e.points[-1] == points[-1]
+        for p, q in zip(e.points, points):
+            assert haversine_m(p[:2], q[:2]) < 1e-4 and p[2] == pytest.approx(q[2], abs=1e-6)
+    assert forest_diffs <= len(ref) // 1000

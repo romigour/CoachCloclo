@@ -156,3 +156,29 @@ def test_forest_index_contains():
     assert not idx.contains(2.0, 0.5)
     assert not idx.contains(0.5, -0.5)
     assert not ForestIndex([]).contains(0.5, 0.5)
+
+
+def test_forest_index_matches_brute_force():
+    import random
+
+    rng = random.Random(7)
+    polys = []
+    for _ in range(60):
+        lat0, lon0 = rng.uniform(45, 45.2), rng.uniform(5, 5.2)
+        n = rng.randint(3, 12)
+        ring = [
+            (lat0 + rng.uniform(0, 0.03), lon0 + rng.uniform(0, 0.03)) for _ in range(n)
+        ]
+        polys.append([*ring, ring[0]])
+    idx = ForestIndex(polys)
+    for _ in range(3000):
+        lat, lon = rng.uniform(44.98, 45.25), rng.uniform(4.98, 5.25)
+        brute = any(ForestIndex._dans(lat, lon, p) for p in polys)
+        assert idx.contains(lat, lon) == brute
+
+
+def test_forest_index_large_polygon_spanning_many_cells():
+    grand = [(44.0, 4.0), (44.0, 6.0), (46.0, 6.0), (46.0, 4.0), (44.0, 4.0)]
+    idx = ForestIndex([grand])
+    assert idx.contains(45.0, 5.0) and idx.contains(44.001, 5.999)
+    assert not idx.contains(46.5, 5.0)

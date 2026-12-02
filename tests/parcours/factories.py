@@ -3,6 +3,8 @@
 import math
 from collections.abc import Callable
 
+import numpy as np
+
 from coach.parcours.geo import LocalProjection
 from coach.parcours.osm import OsmData, OsmWay
 
@@ -55,8 +57,14 @@ class FlatGrid:
         self._check(lat, lon)
         return float(self.alt)
 
-    def sample_or_none(self, lat: float, lon: float) -> float | None:
-        return self.sample(lat, lon) if self.covers(lat, lon) else None
+    def sample_points(self, lats, lons):
+        """Version scalaire de ElevationGrid.sample_points (jamais `sample` hors couverture)."""
+        cov = np.array([self.covers(float(a), float(o)) for a, o in zip(lats, lons)], dtype=bool)
+        alts = np.array(
+            [self.sample(float(a), float(o)) if c else np.nan for a, o, c in zip(lats, lons, cov)],
+            dtype=np.float64,
+        )
+        return alts, cov
 
 
 class RampGrid(FlatGrid):

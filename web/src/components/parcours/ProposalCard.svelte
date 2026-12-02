@@ -35,7 +35,8 @@
   <span class="shares">
     {#each shares as s (s.label)}
       <span class="share">
-        <span>{s.label} {fmtShare(s.value)}</span>
+        <span class="label">{s.label}</span>
+        <span class="value">{fmtShare(s.value)}</span>
         <span class="meter" aria-hidden="true"><span class:muted={s.muted} style:width="{Math.round(s.value * 100)}%"></span></span>
       </span>
     {/each}
@@ -68,8 +69,11 @@
   .selected .badge.ok { background: var(--surface); }
   .badge.ko { color: var(--todo); background: var(--todo-soft); }
   .issue { display: block; font-size: 13px; color: var(--todo); }
-  .shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  .share { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+  /* libellé au-dessus, valeur en gras : rien ne passe à la ligne, même quand le panneau est étroit */
+  .shares { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .share { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .share .label { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .share .value { font-size: 14px; font-weight: 700; color: var(--text); margin-bottom: 2px; }
   .meter { display: block; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
   .meter span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
   .meter span.muted { background: var(--muted); }

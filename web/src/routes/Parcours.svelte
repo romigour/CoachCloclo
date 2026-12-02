@@ -74,6 +74,22 @@
   let selectedId = $state<string | null>(null);
   let cacheNote = $state("");
   let menuOpen = $state(false);
+  let menuEl = $state<HTMLDivElement>();
+  let menuButton = $state<HTMLButtonElement>();
+
+  /** Le menu Options se ferme au clic ailleurs, sur Échap (le focus revient au bouton) et quand le focus le quitte. */
+  function outsideMenu(e: PointerEvent) {
+    if (menuOpen && menuEl && !menuEl.contains(e.target as Node)) menuOpen = false;
+  }
+  function menuKeys(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !menuOpen) return;
+    e.preventDefault();
+    menuOpen = false;
+    menuButton?.focus();
+  }
+  function menuFocusOut(e: FocusEvent) {
+    if (menuEl && !menuEl.contains(e.relatedTarget as Node | null)) menuOpen = false;
+  }
   /** Dernière demande envoyée : résumée au-dessus de la progression et des propositions. */
   let lastRequest = $state<RouteRequest | null>(null);
   /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
@@ -226,6 +242,8 @@
   });
 </script>
 
+<svelte:window onpointerdown={outsideMenu} />
+
 <header class="page-head">
   <div>
     <p class="eyebrow">Générateur</p>
@@ -233,12 +251,25 @@
   </div>
   <div class="head-tools">
     {#if cacheNote}<span class="meta" role="status">{cacheNote}</span>{/if}
-    <details class="menu" bind:open={menuOpen}>
-      <summary class="button ghost"><Icon name="more" />Options</summary>
-      <div class="menu-pop">
-        <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
-      </div>
-    </details>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="menu" bind:this={menuEl} onkeydown={menuKeys} onfocusout={menuFocusOut}>
+      <button
+        type="button"
+        class="menu-toggle"
+        class:open={menuOpen}
+        aria-expanded={menuOpen}
+        aria-controls="parcours-options"
+        bind:this={menuButton}
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <Icon name="settings" />Options
+      </button>
+      {#if menuOpen}
+        <div class="menu-pop" id="parcours-options">
+          <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
+        </div>
+      {/if}
+    </div>
   </div>
 </header>
 
@@ -363,14 +394,14 @@
 <style>
   .head-tools { display: flex; align-items: center; gap: 10px; }
   .menu { position: relative; }
-  .menu summary { list-style: none; }
-  .menu summary::-webkit-details-marker { display: none; }
+  /* même allure que les autres boutons d'en-tête (.head-link) : bordé, discret */
+  .menu-toggle { padding: 0 16px; background: transparent; color: var(--text-2); }
+  .menu-toggle:hover:not(:disabled), .menu-toggle.open { background: var(--surface); color: var(--text); }
   .menu-pop {
     position: absolute; right: 0; top: calc(100% + 6px); z-index: 1200; padding: 6px; min-width: 220px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
   }
   .menu-pop button { width: 100%; justify-content: flex-start; }
-  .button.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
 
   /* panneau + carte côte à côte ; empilés (carte d'abord) quand la place manque */
   .wrap { container-type: inline-size; }

@@ -15,6 +15,7 @@ import math
 import os
 import re
 import tempfile
+import urllib.parse
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -232,6 +233,25 @@ def build_pack(
         sha256=_sha256(dest),
         cree_le=today.isoformat(),
     )
+
+
+def spec_toml(nom: str, lat: float, lon: float, rayon_km: float) -> str:
+    """Fichier `cartes/packs/<nom>.toml` qui décrit un pack (centre à 4 décimales)."""
+    rayon = int(rayon_km) if float(rayon_km).is_integer() else rayon_km
+    return f'nom = "{nom}"\ncentre = [{round(lat, 4)}, {round(lon, 4)}]\nrayon_km = {rayon}\n'
+
+
+def proposal_url(
+    nom: str, lat: float, lon: float, rayon_km: float, nom_affiche: str, repo: str
+) -> str:
+    """Page GitHub de création de `cartes/packs/<nom>.toml` (copie du dépôt et PR
+    proposées par GitHub à un non-contributeur)."""
+    query = urllib.parse.urlencode({
+        "filename": f"cartes/packs/{nom}.toml",
+        "value": spec_toml(nom, lat, lon, rayon_km),
+        "message": f"Pack de cartes : {nom_affiche}",
+    })
+    return f"https://github.com/{repo}/new/master?{query}"
 
 
 def merge_catalogue(existing: dict | None, info: PackInfo) -> dict:

@@ -4,7 +4,8 @@ import pytest
 from coach.api.deps import hash_pin
 from coach.config import load_settings, save_settings
 from coach.parcours import geocode
-from coach.parcours.models import ParcoursError, RouteRequest, RouteResult
+from coach.parcours.models import BuildRequest, ParcoursError, RouteRequest, RouteResult
+from coach.services.packs import PackJob
 from coach.services.parcours import JobState
 from tests.api.test_app import make_client  # noqa: F401  (fixture)
 from tests.api.test_app import _history_done, _home, fake_garmin  # noqa: F401
@@ -155,3 +156,115 @@ def test_job_state_exposes_download_detail(make_client, runner):
     c = make_client(parcours_runner=runner)
     body = c.get("/api/parcours/jobs/j2").json()
     assert body["stage"] == "zone" and body["detail"] == "Téléchargement des chemins (2/6)"
+
+
+class FakePacksService:
+    def __init__(self):
+        self.calls = []
+        self.current = None
+
+    def view(self, refresh=False):
+        self.calls.append(("view", refresh))
+        return {
+            "packs": [{"id": "nancy-2026-12", "nom": "Nancy", "status": "installed"}],
+            "catalogue_at": "2026-12-02T10:00:00+00:00",
+            "job": self.current,
+        }
+
+    def start_install(self, pack_id):
+        self.calls.append(("install", pack_id))
+        return "k1"
+
+    def start_build(self, req):
+        self.calls.append(("build", req))
+        return "k2"
+
+    def job(self):
+        return self.current
+
+    def cancel(self):
+        self.calls.append(("cancel",))
+
+    def remove(self, pack_id, refuser):
+        if pack_id == "inconnu":
+            raise ParcoursError("Le pack « inconnu » n'est pas installé.")
+        self.calls.append(("remove", pack_id, refuser))
+
+    def proposal(self, pack_id):
+        return {"url": "https://github.com/x", "toml": 'nom = "epinal"\n'}
+
+
+BUILD = {"nom": "epinal", "lat": 48.1724, "lon": 6.4496, "cote_km": 20}
+
+
+@pytest.fixture
+def packs_svc():
+    return FakePacksService()
+
+
+def test_packs_view(make_client, packs_svc):
+    c = make_client(packs_service=packs_svc)
+    r = c.get("/api/parcours/packs")
+    assert r.status_code == 200
+    assert r.json() == {
+        "packs": [{"id": "nancy-2026-12", "nom": "Nancy", "status": "installed"}],
+        "catalogue_at": "2026-12-02T10:00:00+00:00",
+        "job": None,
+    }
+    c.get("/api/parcours/packs?refresh=1")
+    assert packs_svc.calls == [("view", False), ("view", True)]
+
+
+def test_packs_install_and_build(make_client, packs_svc):
+    c = make_client(packs_service=packs_svc)
+    r = c.post("/api/parcours/packs/nancy-2026-12/install")
+    assert r.status_code == 202 and r.json() == {"id": "k1"}
+    r = c.post("/api/parcours/packs/build", json=BUILD)
+    assert r.status_code == 202 and r.json() == {"id": "k2"}
+    kind, req = packs_svc.calls[1]
+    assert kind == "build" and isinstance(req, BuildRequest) and req.cote_km == 20
+
+
+@pytest.mark.parametrize("change", [{"cote_km": 25}, {"nom": "Épinal"}, {"lat": 90}])
+def test_packs_build_validation(make_client, packs_svc, change):
+    r = make_client(packs_service=packs_svc).post("/api/parcours/packs/build", json={**BUILD, **change})
+    assert r.status_code == 422 and r.json()["code"] == "invalid"
+    assert packs_svc.calls == []
+
+
+def test_packs_job(make_client, packs_svc):
+    c = make_client(packs_service=packs_svc)
+    r = c.get("/api/parcours/packs/job")
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    packs_svc.current = PackJob(id="k1", kind="install", pack_nom="Nancy", status="running", detail="2 / 24 Mo")
+    r = c.get("/api/parcours/packs/job")
+    assert r.status_code == 200 and r.json() == {
+        "id": "k1", "kind": "install", "pack_nom": "Nancy", "status": "running",
+        "detail": "2 / 24 Mo", "error": None,
+    }
+    assert c.get("/api/parcours/packs").json()["job"]["id"] == "k1"
+    r = c.delete("/api/parcours/packs/job")
+    assert r.status_code == 200 and packs_svc.calls[-1] == ("cancel",)
+
+
+def test_packs_remove(make_client, packs_svc):
+    c = make_client(packs_service=packs_svc)
+    r = c.delete("/api/parcours/packs/metz-2026-06?refuser=1")
+    assert r.status_code == 200 and packs_svc.calls == [("remove", "metz-2026-06", True)]
+    c.delete("/api/parcours/packs/metz-2026-06")
+    assert packs_svc.calls[-1] == ("remove", "metz-2026-06", False)
+    r = c.delete("/api/parcours/packs/inconnu")
+    assert r.status_code == 422 and r.json()["code"] == "invalid"
+    assert r.json()["detail"] == "Le pack « inconnu » n'est pas installé."
+
+
+def test_packs_proposal(make_client, packs_svc):
+    r = make_client(packs_service=packs_svc).get("/api/parcours/packs/epinal-2026-12/proposal")
+    assert r.status_code == 200 and r.json() == {"url": "https://github.com/x", "toml": 'nom = "epinal"\n'}
+
+
+def test_packs_require_pin_in_lan(make_client, packs_svc):
+    save_settings(load_settings().model_copy(update={"pin_hash": hash_pin("1234")}))
+    c = make_client(lan=True, packs_service=packs_svc)
+    assert c.get("/api/parcours/packs").status_code == 401
+    assert c.post("/api/parcours/packs/build", json=BUILD).status_code == 401

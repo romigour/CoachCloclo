@@ -1,5 +1,6 @@
 """Application FastAPI : routes JSON sous /api, protection par PIN en mode LAN."""
 
+import dataclasses
 import functools
 import ipaddress
 import json
@@ -67,7 +68,7 @@ from coach.plan.repo import (
     upcoming_goals_stmt,
     week_session_activities_stmt,
 )
-from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.models import BuildRequest, RouteRequest, ZoneUnavailable
 from coach.services import CoachError
 from coach.services import garmin_export as export
 from coach.services.goals import (
@@ -112,6 +113,7 @@ from coach.stats.normalize import sport_family, stat_row
 from coach.version import app_version
 
 if TYPE_CHECKING:  # httpx et numpy ne se chargent qu'à la première génération
+    from coach.services.packs import PacksService
     from coach.services.parcours import ParcoursRunner
 
 MFA_TTL_S = 600
@@ -419,6 +421,7 @@ def create_app(
     desktop: Desktop | None = None,
     source_for: Callable[[Settings], DataSource] = source_from_settings,
     parcours_runner: "ParcoursRunner | None" = None,
+    packs_service: "PacksService | None" = None,
 ) -> FastAPI:
     """`login_client` (start_login/finish_login), `clock` et `source_for` sont injectables pour les tests."""
     if lan and not load_settings().pin_hash:
@@ -432,6 +435,7 @@ def create_app(
     app.state.repo = None  # None : base cloud indisponible (voir `storage_error`)
     app.state.history = None
     app.state.parcours = parcours_runner  # créé à la première utilisation (voir `parcours`)
+    app.state.packs = packs_service  # idem (voir `packs_service_`)
     app.state.storage_error = None  # (statut HTTP, code, message) tant que la base est indisponible
     app.state.storage_retry_at = 0.0
     app.state.schema_check_at = 0.0
@@ -1394,6 +1398,53 @@ def create_app(
     def parcours_clear_cache():
         parcours().clear_cache()
         return {"status": "cleared"}
+
+    def packs_service_() -> "PacksService":
+        runner = parcours()
+        with parcours_lock:
+            if app.state.packs is None:
+                from coach.services.packs import PacksService
+
+                app.state.packs = PacksService(runner)
+            return app.state.packs
+
+    def pack_job_json(job) -> dict | None:
+        return None if job is None else dataclasses.asdict(job)
+
+    @api.get("/parcours/packs")
+    def packs_view(refresh: bool = False):
+        view = packs_service_().view(refresh=refresh)
+        return {**view, "job": pack_job_json(view["job"])}
+
+    @api.post("/parcours/packs/build", status_code=202)
+    def packs_build(body: BuildRequest):
+        return {"id": packs_service_().start_build(body)}
+
+    # Avant `/parcours/packs/{pack_id}` : « job » n'est pas un id de pack.
+    @api.get("/parcours/packs/job")
+    def packs_job():
+        job = packs_service_().job()
+        if job is None:
+            return _error(404, "not_found", "Aucune opération sur les packs")
+        return pack_job_json(job)
+
+    @api.delete("/parcours/packs/job")
+    def packs_cancel():
+        packs_service_().cancel()
+        return {"status": "cancelling"}
+
+    @api.post("/parcours/packs/{pack_id}/install", status_code=202)
+    def packs_install(pack_id: str):
+        return {"id": packs_service_().start_install(pack_id)}
+
+    @api.delete("/parcours/packs/{pack_id}")
+    def packs_remove(pack_id: str, refuser: bool = False):
+        packs_service_().remove(pack_id, refuser)
+        return {"status": "removed"}
+
+    @api.get("/parcours/packs/{pack_id}/proposal")
+    def packs_proposal(pack_id: str):
+        return packs_service_().proposal(pack_id)
 
     @api.get("/parcours/geocode")
     def parcours_geocode(q: Annotated[str, Query(min_length=2, max_length=200)]):

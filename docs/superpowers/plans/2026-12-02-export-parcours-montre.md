@@ -30,7 +30,7 @@
 
 ---
 
-### Tâche 1 : GPX → parcours Garmin
+### Task 1: GPX → parcours Garmin
 
 **Fichiers :**
 - Créer : `coach/export/garmin_course.py`
@@ -87,7 +87,7 @@ Lire les points avec `gpxpy` (toutes pistes et segments). La distance cumulée s
 
 - [ ] **Étape 5 : commit** — `feat(parcours): conversion GPX vers parcours Garmin`
 
-### Tâche 2 : `create_course` sur le port Garmin
+### Task 2: `create_course` sur le port Garmin
 
 **Fichiers :**
 - Modifier : `coach/garmin/port.py` (Protocol + `FakeGarminClient`), `coach/garmin/client.py` (section « écriture »)
@@ -127,7 +127,7 @@ Si `FakeLib` n'expose pas encore `create_course`, l'ajouter comme les autres mé
 
 - [ ] **Étape 5 : commit** — `feat(garmin): création de parcours (course)`
 
-### Tâche 3 : nom par défaut et route d'envoi
+### Task 3: nom par défaut et route d'envoi
 
 **Fichiers :**
 - Modifier : `coach/parcours/models.py` (`RouteProposal.name: str`), `coach/parcours/trace.py:286-306` (`to_proposal` remplit `name`), `coach/services/parcours.py` (fonction d'envoi), `coach/api/app.py` (route après `parcours_gpx`)
@@ -180,7 +180,7 @@ Le GPX de `FakeRunner` change : adapter l'assertion `r.text == "<gpx/>"` de `tes
 
 - [ ] **Étape 5 : commit** — `feat(parcours): route d'envoi d'un parcours sur Garmin`
 
-### Tâche 4 : bouton et panneau sur l'écran Parcours
+### Task 4: bouton et panneau sur l'écran Parcours
 
 **Fichiers :**
 - Modifier : `web/src/lib/api.ts` (type `RouteProposal.name`, `parcoursSendToGarmin`), `web/src/routes/Parcours.svelte` (à côté du lien GPX, ligne ~385)
@@ -229,7 +229,7 @@ test("Annuler ferme le panneau sans requête", …);
 
 - [ ] **Étape 5 : commit** — `feat(parcours): bouton d'envoi sur la montre`
 
-### Tâche 5 : vérification réelle
+### Task 5: vérification réelle
 
 - [ ] Lancer l'app de dev, générer une boucle et vérifier visuellement le bouton et le panneau.
 - [ ] **Avec l'accord explicite de l'athlète**, envoyer une proposition sur son compte Garmin. Vérifier qu'elle apparaît dans Garmin Connect avec le nom choisi, une distance et un D+ identiques à l'écran, puis qu'elle s'affiche sur la montre. L'athlète supprime ensuite ce parcours de test ainsi que « TEST CoachCloclo – à supprimer » (courseId 533096206).

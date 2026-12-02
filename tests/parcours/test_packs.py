@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 import coach.cli as cli
 from coach.parcours import packs, zone
-from coach.parcours.models import JobCancelled, ZoneUnavailable
+from coach.parcours.models import JobCancelled, ParcoursError, ZoneUnavailable
 from coach.parcours.osm import SATURE
 from coach.parcours.packs import (
     ATTRIBUTION,
@@ -24,7 +24,7 @@ from coach.parcours.packs import (
     pack_members,
     parse_catalogue,
 )
-from coach.parcours.zone import ZoneStore, carreaux, default_store
+from coach.parcours.zone import ZoneStore, carreaux, default_store, elevation_keys
 from tests.parcours.test_zone import FakeDownloader
 
 TODAY = date(2026, 12, 1)
@@ -371,3 +371,124 @@ def test_http_pack_source(tmp_path):
     assert seen[-1] == (150_000, 150_000)
     assert log[0] == "https://github.com/moi/essai/releases/download/cartes/catalogue.json"
     src.close()
+
+
+# --- état local : fiches, suppression, refus, installation explicite ---------------
+
+
+def _installed(tmp_path, built):
+    info, folder = built
+    root = tmp_path / "cache"
+    src = FakePackSource(folder, merge_catalogue(None, info))
+    p = Packs(root, src, now=Clock())
+    assert p.ensure_for(carreaux(INSIDE)) is True
+    return info, p, src, root
+
+
+def _osm(root, info):
+    return [root / f"osm/{i}_{j}.json.gz" for i, j in carreaux(info.bbox)]
+
+
+def _elev(root, info):
+    out = []
+    for x, y in elevation_keys(info.bbox):
+        for ext in ("png", "none"):
+            out.append(root / f"elevation/13/{x}/{y}.{ext}")
+    return out
+
+
+def test_install_writes_fiche(tmp_path, built):
+    info, p, _, root = _installed(tmp_path, built)
+    assert p.fiches()[info.id] == info
+    assert (root / "packs" / "fiches" / f"{info.id}.json").exists()
+
+
+def test_remove_deletes_pack_tiles_and_registry(tmp_path, built):
+    info, p, _, root = _installed(tmp_path, built)
+    assert all(f.exists() for f in _osm(root, info))
+    p.remove(info.id)
+    assert not any(f.exists() for f in _osm(root, info))
+    assert not any(f.exists() for f in _elev(root, info))
+    assert info.id not in p.installed()
+    assert not (root / "packs" / "fiches" / f"{info.id}.json").exists()
+
+
+def test_remove_keeps_tiles_not_from_pack(tmp_path, built):
+    info, p, _, root = _installed(tmp_path, built)
+    i, j = carreaux(info.bbox)[0]
+    f = root / f"osm/{i}_{j}.json.gz"
+    f.write_bytes(gzip.compress(json.dumps({"elements": []}).encode()))
+    p.remove(info.id)
+    assert f.exists()
+
+
+def test_remove_keeps_elevation_shared_with_other_pack(tmp_path):
+    dl = FakeDownloader()
+    a = build_pack("nancy", *NANCY, 3.0, tmp_path / "t", tmp_path / "s", dl, TODAY)
+    b = build_pack("toul", NANCY[0] + 0.02, NANCY[1] + 0.02, 3.0, tmp_path / "t",
+                   tmp_path / "s", dl, TODAY)
+    assert set(elevation_keys(a.bbox)) & set(elevation_keys(b.bbox))
+    root = tmp_path / "cache"
+    p = Packs(root, FakePackSource(tmp_path / "s", None), now=Clock())
+    p.install(a, None, lambda: False)
+    p.install(b, None, lambda: False)
+    p.remove(a.id)
+    assert a.id not in p.installed() and b.id in p.installed()
+    for x, y in elevation_keys(b.bbox):
+        assert (root / f"elevation/13/{x}/{y}.png").exists() or (
+            root / f"elevation/13/{x}/{y}.none").exists()
+
+
+def test_remove_refuser_blocks_auto_install(tmp_path, built):
+    info, p, src, root = _installed(tmp_path, built)
+    p.remove(info.id, refuser=True)
+    assert "Nancy" in p.refused()
+    assert p.ensure_for(carreaux(INSIDE)) is False
+    assert src.downloads == 1  # le seul téléchargement est l'installation initiale
+
+
+def test_install_clears_refusal(tmp_path, built):
+    info, p, _, _ = _installed(tmp_path, built)
+    p.remove(info.id, refuser=True)
+    p.install(info, None, lambda: False)
+    assert info.id in p.installed() and p.refused() == set()
+
+
+def test_installed_without_fiche_uses_catalogue(tmp_path, built):
+    info, folder = built
+    root = tmp_path / "cache"
+    (root / "packs").mkdir(parents=True)
+    (root / "packs" / "installes.json").write_text(json.dumps([info.id]), encoding="utf-8")
+    p = Packs(root, FakePackSource(folder, merge_catalogue(None, info)), now=Clock())
+    p.catalogue()  # copie locale du catalogue
+    assert p.fiches()[info.id].bbox == info.bbox
+
+
+def test_remove_legacy_unknown_pack(tmp_path):
+    root = tmp_path / "cache"
+    (root / "packs").mkdir(parents=True)
+    (root / "packs" / "installes.json").write_text(json.dumps(["vieux-2026-01"]), encoding="utf-8")
+    (root / "osm").mkdir()
+    keep = root / "osm" / "1_1.json.gz"
+    keep.write_bytes(b"x")
+    p = Packs(root, FakePackSource(tmp_path, None), now=Clock())
+    p.remove("vieux-2026-01")
+    assert p.installed() == set() and keep.exists()
+
+
+def test_remove_unknown_id_raises(tmp_path):
+    p = Packs(tmp_path / "cache", FakePackSource(tmp_path, None), now=Clock())
+    with pytest.raises(ParcoursError):
+        p.remove("inconnu-2026-01")
+
+
+def test_catalogue_force_refetches(tmp_path, built):
+    info, folder = built
+    src = FakePackSource(folder, merge_catalogue(None, info))
+    p = Packs(tmp_path / "cache", src, now=Clock())
+    p.catalogue()
+    p.catalogue()
+    assert src.catalogue_calls == 1
+    p.catalogue(force=True)
+    assert src.catalogue_calls == 2
+    assert p.catalogue_fetched_at() == T0

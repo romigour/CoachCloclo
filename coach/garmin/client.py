@@ -43,6 +43,8 @@ from coach.garmin.port import (  # noqa: E402
 )
 
 RETRY_DELAY_S = 5
+# Au-delà, une liste envoyée à Garmin est résumée dans le journal (ex. les points d'un parcours).
+TRACE_MAX_ITEMS = 50
 PACE_MIN_S_KM, PACE_MAX_S_KM = 150, 600
 # `wktStepIndex` (tour Garmin, rang 0-based dans l'ordre FIT) -> `LapSummary.step_order` (1-based).
 # Confirmé sur une activité réelle ; l'ordre FIT n'est pas le `stepOrder` de l'export (cf. `flat_steps`).
@@ -156,6 +158,17 @@ def _summary(a: Any) -> ActivitySummary | None:
     )
 
 
+def _shorten(value: Any) -> Any:
+    """Copie pour le journal : les longues listes sont remplacées par leur taille."""
+    if isinstance(value, dict):
+        return {k: _shorten(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        if len(value) > TRACE_MAX_ITEMS:
+            return f"[{len(value)} éléments]"
+        return [_shorten(v) for v in value]
+    return value
+
+
 def _trace_login(step: str, fn: Callable[[], Any]) -> Any:
     """Consigne l'issue d'une étape de connexion, jamais ses paramètres."""
     call_id = trace.new_call_id()
@@ -234,7 +247,7 @@ class GarminClient:
             return self._attempts(fn, args, kwargs, "")
         call_id = trace.new_call_id()
         trace.record("garmin", call_id, "appel", method=getattr(fn, "__name__", repr(fn)),
-                     args=args, kwargs=kwargs)
+                     args=_shorten(args), kwargs=_shorten(kwargs))
         started = time.monotonic()
         try:
             result = self._attempts(fn, args, kwargs, call_id)

@@ -7,7 +7,6 @@ Champs validés par un envoi réel le 2026-12-02 : voir
 import gpxpy
 
 from coach.analysis.gpx import analyze_gpx
-from coach.parcours.geo import haversine_m
 
 NAME_MAX = 60  # limite exacte de Garmin inconnue
 _RUNNING = 1
@@ -34,7 +33,9 @@ def gpx_to_course(gpx_text: str, name: str) -> dict:
     dist = 0.0
     for i, p in enumerate(raw):
         if i:
-            dist += haversine_m((raw[i - 1].latitude, raw[i - 1].longitude), (p.latitude, p.longitude))
+            # même formule que `analyze_gpx` : la distance affichée à l'écran
+            a = raw[i - 1]
+            dist += gpxpy.geo.distance(a.latitude, a.longitude, None, p.latitude, p.longitude, None)
         points.append(
             {
                 "latitude": p.latitude,

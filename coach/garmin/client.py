@@ -404,3 +404,7 @@ class GarminClient:
             self._call(self._api.delete_workout, workout_id)
         except _NotFound:
             pass  # déjà supprimé
+
+    def create_course(self, course: dict) -> int:
+        """Crée un parcours (course) ; renvoie son `courseId`."""
+        return self._id(self._call(self._api.create_course, course), "courseId")

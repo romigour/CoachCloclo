@@ -562,3 +562,26 @@ def test_night_rest_no_sleep():
 def test_night_rest_missing_data():
     lib = FakeLib({"get_heart_rates": None, "get_sleep_data": None})
     assert GarminClient(lib).night_rest(date(2026, 11, 20)) == NightRest()
+
+
+# --- parcours (course) ------------------------------------------------------
+
+
+def test_create_course_returns_course_id():
+    lib = FakeLib({"create_course": {"courseId": 533096206}})
+    assert GarminClient(lib).create_course({"courseName": "x"}) == 533096206
+    assert lib.seen[-1][0] == "create_course" and lib.seen[-1][1] == ({"courseName": "x"},)
+
+
+def test_create_course_without_id_is_unavailable():
+    with pytest.raises(GarminUnavailable):
+        GarminClient(FakeLib({"create_course": {}})).create_course({})
+
+
+def test_fake_create_course():
+    g = FakeGarminClient()
+    cid = g.create_course({"courseName": "x"})
+    assert g.courses[cid] == {"courseName": "x"} and g.calls == ["create_course"]
+    g.fail_on.add("create_course")
+    with pytest.raises(GarminUnavailable):
+        g.create_course({})

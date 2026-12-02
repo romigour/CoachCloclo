@@ -83,6 +83,7 @@ class GarminPort(Protocol):
     def reschedule(self, schedule_id: int, d: date) -> None: ...
     def unschedule(self, schedule_id: int) -> None: ...
     def delete_workout(self, workout_id: int) -> None: ...
+    def create_course(self, course: dict) -> int: ...
 
 
 class FakeGarminClient:
@@ -112,6 +113,8 @@ class FakeGarminClient:
         self.calls: list[str] = []
         self._workout_ids = itertools.count(1000)
         self._schedule_ids = itertools.count(5000)
+        self.courses: dict[int, dict] = {}  # parcours créés
+        self._course_ids = itertools.count(8000)
 
     def _check(self, name: str, write: bool = False) -> None:
         if name in self.fail_on:
@@ -186,3 +189,9 @@ class FakeGarminClient:
     def delete_workout(self, workout_id: int) -> None:
         self._check("delete_workout", write=True)
         self.workouts.pop(workout_id, None)
+
+    def create_course(self, course: dict) -> int:
+        self._check("create_course", write=True)
+        cid = next(self._course_ids)
+        self.courses[cid] = course
+        return cid

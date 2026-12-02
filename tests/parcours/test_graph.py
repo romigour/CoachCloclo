@@ -267,6 +267,19 @@ def test_fully_uncovered_way_dropped():
     assert [e.way_id for e in g.edges] == [1]
 
 
+def test_only_uncovered_ways_gives_empty_graph():
+    # Toutes les voies hors altitude : graphe vide (pas d'erreur numpy).
+    grid = FlatGrid(0, covered=lambda lat, lon: False)
+    g = build_graph(straight_osm(200), grid)
+    assert g.edges == [] and g.nodes == {}
+
+
+def test_only_degenerate_way_gives_empty_graph():
+    osm = OsmData([way(3, [5, 5], [(0, 0), (0, 0)])], [])
+    g = build_graph(osm, FlatGrid(0))
+    assert g.edges == [] and g.nodes == {}
+
+
 def test_build_performance_grid(monkeypatch):
     # Grille de 41 × 41 ways de 4 km (≈ 330 km de voies) : quelques secondes au plus.
     n, step = 41, 100

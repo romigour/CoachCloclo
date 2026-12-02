@@ -1,10 +1,15 @@
 <script lang="ts">
   import { api, type LatLon, type Place, type RouteRequest } from "../../lib/api";
+  import { requestSummary } from "../../lib/parcours";
+  import Icon from "../Icon.svelte";
 
   let {
     kind = $bindable("loop"),
+    distance = $bindable(10),
     start,
     end,
+    startName = null,
+    endName = null,
     busy,
     onpick,
     onstart,
@@ -12,32 +17,68 @@
     ongenerate,
   }: {
     kind?: RouteRequest["kind"];
+    /** Longueur de la boucle (km) : partagée avec la page, qui dessine la zone explorée. */
+    distance?: number | null;
     start: LatLon | null;
     end: LatLon | null;
+    /** Nom du lieu choisi dans la recherche ; nul pour un point placé sur la carte. */
+    startName?: string | null;
+    endName?: string | null;
     busy: boolean;
-    /** Lieu choisi dans la recherche : départ, ou arrivée d'un A→B dont le départ est placé. */
-    onpick: (p: LatLon) => void;
+    /** Lieu choisi dans la recherche : départ, ou arrivée d'un aller simple dont le départ est placé. */
+    onpick: (p: LatLon, name?: string) => void;
     /** « Ma position » : toujours le départ. */
     onstart: (p: LatLon) => void;
     onreset: () => void;
     ongenerate: (req: RouteRequest) => void;
   } = $props();
 
-  let distance = $state<number | null>(10);
   let elevation = $state<RouteRequest["elevation"]["mode"]>("flat");
   let dPlus = $state<number | null>(150);
   let carFree = $state(true);
   let forest = $state(false);
 
+  const PRESETS: { km: number; label: string }[] = [
+    { km: 5, label: "5 km" },
+    { km: 10, label: "10 km" },
+    { km: 15, label: "15 km" },
+    { km: 21.1, label: "Semi" },
+    { km: 30, label: "30 km" },
+  ];
+  const HINTS: Record<RouteRequest["elevation"]["mode"], string> = {
+    flat: "Le moins de montée possible.",
+    target: "Un dénivelé positif proche de la cible.",
+    max: "Le plus de montée possible.",
+  };
+
+  const loop = $derived(kind === "loop");
   const distanceOk = $derived(typeof distance === "number" && distance >= 3 && distance <= 60);
   const dPlusOk = $derived(elevation !== "target" || (typeof dPlus === "number" && dPlus >= 0));
 
-  // Un A→B n'a pas de D+ cible (seulement Plat ou Max).
+  // Un aller simple n'a pas de D+ cible (seulement Plat ou Max).
   $effect(() => {
     if (kind === "a_to_b" && elevation === "target") elevation = "flat";
   });
-  const pointsOk = $derived(!!start && (kind === "loop" || !!end));
-  const ready = $derived(pointsOk && (kind === "a_to_b" || distanceOk) && dPlusOk && !busy);
+  const pointsOk = $derived(!!start && (loop || !!end));
+  const ready = $derived(pointsOk && (!loop || distanceOk) && dPlusOk && !busy);
+  const count = $derived(loop ? 5 : 3);
+
+  function request(): RouteRequest {
+    return {
+      kind,
+      start: start ?? { lat: 0, lon: 0 },
+      ...(loop ? {} : { end }),
+      distance_km: loop ? distance : null,
+      elevation: elevation === "target" ? { mode: "target", d_plus_m: dPlus } : { mode: elevation },
+      terrain: { car_free: carFree, forest },
+      count,
+    };
+  }
+  const summary = $derived.by(() => {
+    if (loop && !distanceOk) return "";
+    const s = requestSummary(request());
+    return `${s.title} · ${s.detail}`;
+  });
 
   // --- recherche d'un lieu : sur Entrée ou « Rechercher » seulement (la politique de
   // Nominatim interdit l'autocomplétion pendant la frappe) ---
@@ -91,7 +132,7 @@
   }
 
   function choose(p: Place) {
-    onpick({ lat: p.lat, lon: p.lon });
+    onpick({ lat: p.lat, lon: p.lon }, p.name);
     searches++; // la saisie suivante relance une recherche ; celle-ci est terminée
     places = [];
   }
@@ -126,119 +167,203 @@
   function submit(e: Event) {
     e.preventDefault();
     if (!ready || !start) return;
-    const loop = kind === "loop";
-    ongenerate({
-      kind,
-      start,
-      ...(loop ? {} : { end }),
-      distance_km: loop ? distance : null,
-      elevation: elevation === "target" ? { mode: "target", d_plus_m: dPlus } : { mode: elevation },
-      terrain: { car_free: carFree, forest },
-      count: loop ? 5 : 3,
-    });
+    ongenerate(request());
   }
 </script>
 
-<form class="card stack route-form" onsubmit={submit}>
-  <div class="row">
-    <div class="segmented" role="radiogroup" aria-label="Type de parcours">
-      <label><input type="radio" bind:group={kind} value="loop" /><span>Boucle</span></label>
-      <label><input type="radio" bind:group={kind} value="a_to_b" /><span>A→B</span></label>
-    </div>
-    <div class="search">
-      <div class="search-row">
-        <label class="sr-label">
-          <span class="sr">Rechercher un lieu</span>
-          <input
-            type="search"
-            placeholder="Rechercher un lieu"
-            value={query}
-            oninput={edit}
-            onkeydown={searchKeys}
-            autocomplete="off"
-          />
-        </label>
-        <button type="button" onclick={searchPlaces}>Rechercher</button>
-      </div>
-      {#if places.length}
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <ul class="plain places" onkeydown={closeOnEscape}>
-          {#each places as p (`${p.lat},${p.lon},${p.name}`)}
-            <li><button type="button" class="small ghost" onclick={() => choose(p)}>{p.name}</button></li>
-          {/each}
-        </ul>
-      {/if}
-      {#if searchError}<p class="meta error">{searchError}</p>{/if}
-    </div>
-    <button type="button" onclick={locate} disabled={locating}>{locating ? "Localisation…" : "Ma position"}</button>
-  </div>
-  {#if locateError}<p class="meta error">{locateError}</p>{/if}
-
-  <div class="row points">
-    <span>
-      <strong>Départ :</strong>
-      {start ? fmtPoint(start) : "clique sur la carte, cherche un lieu ou utilise Ma position"}
-    </span>
-    {#if kind === "a_to_b"}
-      <span>
-        <strong>Arrivée :</strong>
-        {end ? fmtPoint(end) : start ? "clique à nouveau sur la carte" : "à placer après le départ"}
-      </span>
-    {/if}
-    {#if start || end}
-      <button type="button" class="small ghost" onclick={onreset}>Effacer les points</button>
-    {/if}
-  </div>
-
-  <div class="row fields">
-    {#if kind === "loop"}
-      <label class="num">
-        Distance (km)
-        <input type="number" min="3" max="60" step="0.1" bind:value={distance} />
-      </label>
-    {/if}
-    <div class="elevation">
-      <span class="field-label">Dénivelé</span>
-      <div class="segmented" role="radiogroup" aria-label="Dénivelé">
-        <label><input type="radio" bind:group={elevation} value="flat" /><span>Plat</span></label>
-        {#if kind === "loop"}
-          <label><input type="radio" bind:group={elevation} value="target" /><span>Cible</span></label>
+<form class="route-form" onsubmit={submit}>
+  <div class="body">
+    <section class="step">
+      <h2><span class="n" aria-hidden="true">1</span>{loop ? "Départ" : "Départ et arrivée"}</h2>
+      <div class="search">
+        <div class="field">
+          <Icon name="search" />
+          <label class="grow">
+            <span class="sr-only">Rechercher un lieu</span>
+            <input
+              type="search"
+              placeholder="Ville, adresse, lieu…"
+              value={query}
+              oninput={edit}
+              onkeydown={searchKeys}
+              autocomplete="off"
+            />
+          </label>
+          <button type="button" class="small soft" onclick={searchPlaces}>Rechercher</button>
+        </div>
+        {#if places.length}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <ul class="plain places" onkeydown={closeOnEscape}>
+            {#each places as p (`${p.lat},${p.lon},${p.name}`)}
+              <li><button type="button" class="small ghost" onclick={() => choose(p)}>{p.name}</button></li>
+            {/each}
+          </ul>
         {/if}
-        <label><input type="radio" bind:group={elevation} value="max" /><span>Max</span></label>
+        {#if searchError}<p class="meta error">{searchError}</p>{/if}
       </div>
-    </div>
-    {#if elevation === "target"}
-      <label class="num">
-        D+ visé (m)
-        <input type="number" min="0" step="1" bind:value={dPlus} />
-      </label>
-    {/if}
+
+      {#if start}
+        <div class="points">
+          <div class="point">
+            <span class="dot start" aria-hidden="true"></span>
+            <span class="what">
+              <strong>{startName ?? "Point placé sur la carte"}</strong>
+              <span>{loop ? "Départ et arrivée de la boucle" : "Départ"}{startName ? "" : ` · ${fmtPoint(start)}`}</span>
+            </span>
+            <button type="button" class="square ghost" aria-label="Effacer les points" title="Effacer les points" onclick={onreset}>
+              <Icon name="close" />
+            </button>
+          </div>
+          {#if !loop}
+            {#if end}
+              <div class="point">
+                <span class="dot end" aria-hidden="true"></span>
+                <span class="what">
+                  <strong>{endName ?? "Point placé sur la carte"}</strong>
+                  <span>Arrivée{endName ? "" : ` · ${fmtPoint(end)}`}</span>
+                </span>
+              </div>
+            {:else}
+              <p class="meta">Arrivée : clique sur la carte ou cherche un lieu.</p>
+            {/if}
+          {/if}
+        </div>
+      {:else}
+        <p class="meta">Clique sur la carte ou cherche un lieu pour placer le départ.</p>
+      {/if}
+
+      <button type="button" class="ghost locate" onclick={locate} disabled={locating}>
+        <Icon name="locate" />{locating ? "Localisation…" : "Utiliser ma position"}
+      </button>
+      {#if locateError}<p class="meta error">{locateError}</p>{/if}
+    </section>
+
+    <section class="step">
+      <h2><span class="n" aria-hidden="true">2</span>Parcours</h2>
+      <div class="segmented full" role="radiogroup" aria-label="Type de parcours">
+        <label><input type="radio" bind:group={kind} value="loop" /><span><Icon name="loop" />Boucle</span></label>
+        <label><input type="radio" bind:group={kind} value="a_to_b" /><span><Icon name="oneway" />Aller simple</span></label>
+      </div>
+
+      {#if loop}
+        <div class="sub">
+          <div class="distance">
+            <label for="parcours-distance">Distance</label>
+            <span class="num">
+              <input id="parcours-distance" type="number" min="3" max="60" step="0.1" bind:value={distance} />
+              <span aria-hidden="true">km</span>
+            </span>
+          </div>
+          <div class="chips presets" role="group" aria-label="Longueurs rapides">
+            {#each PRESETS as p (p.km)}
+              <button type="button" aria-pressed={distance === p.km} onclick={() => (distance = p.km)}>{p.label}</button>
+            {/each}
+          </div>
+          {#if !distanceOk}<p class="meta error">Distance entre 3 et 60 km.</p>{/if}
+        </div>
+      {/if}
+
+      <div class="sub">
+        <span class="field-label">Dénivelé</span>
+        <div class="segmented full" role="radiogroup" aria-label="Dénivelé">
+          <label><input type="radio" bind:group={elevation} value="flat" /><span>Plat</span></label>
+          {#if loop}
+            <label><input type="radio" bind:group={elevation} value="target" /><span>Cible</span></label>
+          {/if}
+          <label><input type="radio" bind:group={elevation} value="max" /><span>Max</span></label>
+        </div>
+        <p class="meta">{HINTS[elevation]}</p>
+        {#if elevation === "target"}
+          <label class="dplus">
+            D+ visé (m)
+            <input type="number" min="0" step="1" bind:value={dPlus} />
+          </label>
+        {/if}
+      </div>
+    </section>
+
+    <section class="step">
+      <h2><span class="n" aria-hidden="true">3</span>Préférences</h2>
+      <div class="pref">
+        <span class="what">
+          <label for="parcours-car-free">Sans voiture</label>
+          <span id="parcours-car-free-hint">Chemins, pistes et rues calmes</span>
+        </span>
+        <input id="parcours-car-free" type="checkbox" role="switch" class="switch" aria-describedby="parcours-car-free-hint" bind:checked={carFree} />
+      </div>
+      <div class="pref">
+        <span class="what">
+          <label for="parcours-forest">Forêt de préférence</label>
+          <span id="parcours-forest-hint">Bois et parcs quand c'est possible</span>
+        </span>
+        <input id="parcours-forest" type="checkbox" role="switch" class="switch" aria-describedby="parcours-forest-hint" bind:checked={forest} />
+      </div>
+    </section>
   </div>
 
-  <div class="row spread">
-    <div class="row">
-      <label class="inline"><input type="checkbox" bind:checked={carFree} />Sans voiture</label>
-      <label class="inline"><input type="checkbox" bind:checked={forest} />Forêt de préférence</label>
-    </div>
-    <button type="submit" class="primary" disabled={!ready}>Générer</button>
+  <div class="foot">
+    {#if summary}<p class="meta">{summary}</p>{/if}
+    <button type="submit" class="primary go" disabled={!ready}>Générer {count} propositions</button>
   </div>
-  {#if kind === "loop" && !distanceOk}<p class="meta error">Distance entre 3 et 60 km.</p>{/if}
 </form>
 
 <style>
-  .search { position: relative; flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  .search input { width: 100%; box-sizing: border-box; }
-  .search-row { display: flex; gap: 6px; min-width: 0; }
-  .sr-label { display: block; flex: 1 1 auto; min-width: 0; }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .route-form { display: flex; flex-direction: column; min-height: 100%; }
+  .body { flex: 1 1 auto; padding: 20px 20px 8px; display: flex; flex-direction: column; gap: 26px; }
+  .step { display: flex; flex-direction: column; gap: 12px; }
+  .step h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+  .n {
+    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    background: var(--accent); color: var(--accent-text); font: 700 12px/1 var(--font-text);
+  }
+  .sub { display: flex; flex-direction: column; gap: 8px; }
+
+  .search { position: relative; display: flex; flex-direction: column; gap: 4px; }
+  .field {
+    display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px 0 12px;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted);
+  }
+  .field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .grow { flex: 1 1 auto; min-width: 0; display: block; }
+  .field input { width: 100%; min-height: 40px; padding: 0; border: 0; background: transparent; outline: none; }
+  .field button { flex: none; }
   .places {
-    position: absolute; top: 100%; left: 0; right: 0; z-index: 1000; margin-top: 4px; padding: 4px;
+    position: absolute; top: 48px; left: 0; right: 0; z-index: 1100; padding: 4px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
   }
   .places button { width: 100%; justify-content: flex-start; text-align: left; height: auto; padding: 6px 10px; }
-  .points { font-size: 13px; color: var(--text-2); gap: 6px 18px; }
-  .fields { align-items: flex-end; gap: 14px 20px; }
-  .num input { width: 110px; }
-  .elevation { display: flex; flex-direction: column; gap: 6px; }
+
+  .points { display: flex; flex-direction: column; gap: 6px; }
+  .point { display: flex; align-items: center; gap: 10px; padding: 8px 4px 8px 14px; border-radius: 12px; background: var(--accent-soft); }
+  .point .what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+  .point .what span { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+  .point button { border-color: transparent; color: var(--accent-strong); }
+  .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 3px var(--surface); }
+  .dot.start { background: var(--accent); }
+  .dot.end { background: var(--text); }
+  .locate { align-self: flex-start; margin-left: -12px; padding: 0 12px; border-color: transparent; color: var(--accent); }
+
+  .segmented.full { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .segmented.full label { display: flex; }
+  .segmented.full span { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 8px; }
+
+  .distance { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .num { display: inline-flex; align-items: baseline; gap: 6px; font-weight: 700; color: var(--muted); }
+  .num input {
+    width: 88px; text-align: right; font: 800 20px var(--font-display); color: var(--text);
+  }
+  .presets button { min-height: 36px; padding: 0 12px; font-size: 13px; }
   .field-label { font-weight: 600; }
+  .dplus input { width: 120px; }
+
+  .pref { display: flex; align-items: center; gap: 12px; min-height: 52px; }
+  .pref .what { flex: 1 1 auto; display: flex; flex-direction: column; line-height: 1.3; }
+  .pref label { font-weight: 600; cursor: pointer; }
+  .pref .what span { font-size: 12px; color: var(--muted); }
+
+  .foot {
+    margin-top: auto; position: sticky; bottom: 0; padding: 14px 20px 18px; display: flex; flex-direction: column; gap: 8px;
+    background: var(--surface); border-top: 1px solid var(--divider);
+  }
+  .go { width: 100%; min-height: 48px; font-size: 15px; }
 </style>

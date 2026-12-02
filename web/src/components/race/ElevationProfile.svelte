@@ -9,7 +9,8 @@
     profile,
     segments,
     stations,
-  }: { profile: [number, number][] | null; segments: RaceSegment[]; stations: AidStation[] } = $props();
+    height = "240px",
+  }: { profile: [number, number][] | null; segments: RaceSegment[]; stations: AidStation[]; height?: string } = $props();
 
   const option = $derived.by(() => {
     const c = themeColors();
@@ -66,7 +67,7 @@
 </script>
 
 {#if profile}
-  <EChart {option} height="240px" label="Profil d'altitude du parcours, avec les segments et les ravitaillements" />
+  <EChart {option} {height}label="Profil d'altitude du parcours, avec les segments et les ravitaillements" />
   {#if segments.length}
     <ul class="legend">
       <li><span class="swatch" style:background="var(--z4)"></span>Montée</li>

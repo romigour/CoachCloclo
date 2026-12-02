@@ -20,6 +20,18 @@
     // carte pliée en trois volets
     map: "M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
     upload: "M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3",
+    download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+    search: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-3.5-3.5",
+    // viseur : « ma position »
+    locate: "M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4M12 2v3M12 19v3M2 12h3M19 12h3",
+    loop: "M20 12a8 8 0 1 1-3-6.2M17 2v4h4",
+    // deux points reliés : aller simple
+    oneway: "M5 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M19 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M8 12h8",
+    check: "M5 12.5l4.5 4.5L19 7.5",
+    alert: "M12 7v6M12 17h.01",
+    edit: "M4 20h4L19 9l-4-4L4 16z",
+    more: "M5 11.2a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6M12 11.2a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6M19 11.2a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6",
+    pointer: "M5 3l14 8-6 2-2 6z",
   } as const;
 
   let { name, size = 18 }: { name: keyof typeof PATHS; size?: number } = $props();

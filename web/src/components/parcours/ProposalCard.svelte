@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RouteProposal } from "../../lib/api";
   import { fmtKm, fmtShare } from "../../lib/parcours";
+  import Icon from "../Icon.svelte";
 
   let {
     proposal,
@@ -8,52 +9,68 @@
     selected,
     onselect,
   }: { proposal: RouteProposal; index: number; selected: boolean; onselect: () => void } = $props();
+
+  const shares = $derived([
+    { label: "Sans voiture", value: proposal.car_free_share, muted: false },
+    { label: "Forêt", value: proposal.forest_share, muted: false },
+    { label: "Repris", value: proposal.reused_share, muted: true },
+  ]);
 </script>
 
 <!-- Une fiche = un bouton (contenu en ligne seulement : spans affichés en bloc). -->
 <button type="button" class="proposal" class:selected aria-pressed={selected} onclick={onselect}>
   <span class="head">
     <span class="num" aria-hidden="true">{index + 1}</span>
-    <span class="what">
-      <span class="eyebrow">Proposition {index + 1}</span>
-      <strong class="title">{fmtKm(proposal.distance_km)} · D+ {proposal.d_plus_m} m</strong>
-    </span>
+    <span class="sr-only">Proposition {index + 1}</span>
+    <strong class="title">{fmtKm(proposal.distance_km)} · D+ {proposal.d_plus_m} m</strong>
+    {#if proposal.conforming}
+      <span class="badge ok"><Icon name="check" size={13} />Conforme</span>
+    {:else}
+      <span class="badge ko"><Icon name="alert" size={13} />Hors tolérance</span>
+    {/if}
   </span>
-  {#if proposal.conforming}
-    <span class="badge ok">✓ conforme</span>
-  {:else}
-    <span class="badge ko">⚠ hors tolérance</span>
-    {#each proposal.issues as issue (issue)}
-      <span class="issue">{issue}</span>
-    {/each}
-  {/if}
+  {#each proposal.issues as issue (issue)}
+    <span class="issue">{issue}</span>
+  {/each}
   <span class="shares">
-    <span>sans voiture {fmtShare(proposal.car_free_share)}</span>
-    <span>repris {fmtShare(proposal.reused_share)}</span>
-    <span>forêt {fmtShare(proposal.forest_share)}</span>
+    {#each shares as s (s.label)}
+      <span class="share">
+        <span>{s.label} {fmtShare(s.value)}</span>
+        <span class="meter" aria-hidden="true"><span class:muted={s.muted} style:width="{Math.round(s.value * 100)}%"></span></span>
+      </span>
+    {/each}
   </span>
 </button>
 
 <style>
   .proposal {
-    display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; height: auto;
+    display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; height: auto;
     padding: 12px 14px; text-align: left; border-radius: 14px; background: var(--surface); color: var(--text);
     font-weight: 400;
   }
-  .proposal.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+  .proposal:hover:not(:disabled) { background: var(--surface); border-color: var(--muted); }
+  .proposal.selected, .proposal.selected:hover:not(:disabled) {
+    border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft);
+  }
   .head { display: flex; align-items: center; gap: 10px; }
   .num {
-    width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none;
     background: var(--sunken); color: var(--text-2); font-weight: 700; font-size: 13px;
   }
-  .selected .num { background: var(--accent); color: var(--accent-text); }
-  .what { display: flex; flex-direction: column; line-height: 1.25; }
-  .eyebrow { font-size: 12px; color: var(--muted); }
-  .title { font-family: var(--font-display); font-size: 16px; }
-  .badge { align-self: flex-start; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; }
+  /* même orange que le tracé choisi sur la carte, chiffre foncé pour le contraste */
+  .selected .num { background: #e2571e; color: #1a0e06; }
+  .title { flex: 1 1 auto; font-family: var(--font-display); font-size: 16px; font-weight: 800; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  }
   .badge.ok { color: var(--accent-strong); background: var(--accent-soft); }
   .selected .badge.ok { background: var(--surface); }
   .badge.ko { color: var(--todo); background: var(--todo-soft); }
   .issue { display: block; font-size: 13px; color: var(--todo); }
-  .shares { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--text-2); }
+  .shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .share { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+  .meter { display: block; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .meter span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .meter span.muted { background: var(--muted); }
 </style>

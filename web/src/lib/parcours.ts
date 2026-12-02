@@ -1,4 +1,39 @@
-import type { JobState, LatLon } from "./api";
+import type { JobState, LatLon, RouteRequest } from "./api";
+
+/** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
+export const ROUTE_COLOR = "#e2571e";
+
+/** Étapes d'une génération, dans l'ordre : libellé une fois faite, et avant. */
+export const STEPS: { key: NonNullable<JobState["stage"]>; done: string; todo: string }[] = [
+  { key: "zone", done: "Zone téléchargée", todo: "Téléchargement de la zone" },
+  { key: "graphe", done: "Graphe construit", todo: "Construction du graphe" },
+  { key: "recherche", done: "Parcours trouvés", todo: "Recherche des parcours" },
+];
+
+/** Résumé d'une demande : « Boucle de 10 km » et « plat · sans voiture ». */
+export function requestSummary(req: RouteRequest): { title: string; detail: string } {
+  const title =
+    req.kind === "loop" && req.distance_km != null
+      ? `Boucle de ${req.distance_km.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} km`
+      : "Aller simple";
+  const e = req.elevation;
+  const parts = [e.mode === "flat" ? "plat" : e.mode === "max" ? "dénivelé max" : `D+ ${e.d_plus_m ?? 0} m visés`];
+  if (req.terrain.car_free) parts.push("sans voiture");
+  if (req.terrain.forest) parts.push("forêt");
+  return { title, detail: parts.join(" · ") };
+}
+
+/** Emprise chargée pour une boucle : miroir de `request_bbox` (coach/parcours/zone.py). */
+export function loopZone(start: LatLon, distanceKm: number): [[number, number], [number, number]] {
+  const KM_PER_DEG = (Math.PI / 180) * 6371.0088;
+  const side = Math.min(Math.max(distanceKm / 2, 6), 30);
+  const dlat = side / 2 / KM_PER_DEG;
+  const dlon = side / 2 / (KM_PER_DEG * Math.cos((start.lat * Math.PI) / 180));
+  return [
+    [start.lat - dlat, start.lon - dlon],
+    [start.lat + dlat, start.lon + dlon],
+  ];
+}
 
 /** « 12,2 km » : toujours une décimale. */
 export function fmtKm(km: number): string {

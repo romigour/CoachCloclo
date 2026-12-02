@@ -300,10 +300,13 @@ class ZoneStore:
         root: Path,
         downloader: Downloader,
         now: Callable[[], datetime] = _utc_now,
+        packs=None,
     ):
         self.root = Path(root)
         self.downloader = downloader
         self._now = now
+        # Packs de cartes (coach.parcours.packs.Packs) : interrogés avant Overpass.
+        self.packs = packs
 
     # --- OSM ---
 
@@ -321,7 +324,8 @@ class ZoneStore:
                 raise TypeError("payload")
         except (OSError, ValueError, KeyError, TypeError, EOFError):
             return None, False
-        return payload, self._now() - fetched_at <= OSM_MAX_AGE
+        # Un carreau venu d'un pack ne périme jamais (seul un pack plus récent le remplace).
+        return payload, bool(doc.get("pack")) or self._now() - fetched_at <= OSM_MAX_AGE
 
     def _fetch_osm(
         self,
@@ -433,6 +437,14 @@ class ZoneStore:
             payloads[c] = payload
             if not frais:
                 manquants.append(c)
+        if manquants and self.packs is not None and self.packs.ensure_for(
+            manquants, progress, cancelled
+        ):
+            relus = {c: self._read_osm(self._osm_path(*c)) for c in manquants}
+            for c, (payload, _) in relus.items():
+                if payload is not None:
+                    payloads[c] = payload
+            manquants = [c for c in manquants if not relus[c][1]]
         for k, c in enumerate(manquants, 1):
             avant_telechargement(f"Téléchargement des chemins ({k}/{len(manquants)})")
             path = self._osm_path(*c)
@@ -457,9 +469,10 @@ class ZoneStore:
 
     def close(self) -> None:
         """Libère les connexions du téléchargeur (s'il en a)."""
-        close = getattr(self.downloader, "close", None)
-        if close is not None:
-            close()
+        for owner in (self.downloader, self.packs):
+            close = getattr(owner, "close", None)
+            if close is not None:
+                close()
 
     def clear(self) -> None:
         """Vide le cache (le dossier racine est conservé)."""
@@ -489,4 +502,7 @@ def _fusionner(parts: list[OsmData]) -> OsmData:
 
 
 def default_store() -> ZoneStore:
-    return ZoneStore(data_dir() / "parcours", HttpDownloader())
+    from coach.parcours.packs import HttpPackSource, Packs, pack_repo
+
+    root = data_dir() / "parcours"
+    return ZoneStore(root, HttpDownloader(), packs=Packs(root, HttpPackSource(pack_repo())))

@@ -152,6 +152,46 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
     typer.echo("Objectif : écart moyen ≤ 10 %")
 
 
+@app.command("parcours-pack")
+def parcours_pack(
+    nom: str = typer.Argument(..., help="Nom du lieu, en minuscules (ex. nancy)"),
+    centre: str = typer.Option(..., "--centre", help="Centre « lat,lon » (ex. 48.6921,6.1844)"),
+    rayon_km: float = typer.Option(15.0, "--rayon-km", help="Demi-côté du carré couvert (km)"),
+    sortie: Path = typer.Option(Path("dist/cartes"), "--sortie", help="Dossier du zip et du catalogue"),
+    travail: Path | None = typer.Option(None, "--travail", help="Cache de travail (reprise)"),
+):
+    """Construit un pack de cartes (zip + catalogue.json) à publier dans la release `cartes`."""
+    from datetime import date
+
+    try:
+        lat_s, lon_s = centre.split(",")
+        lat, lon = float(lat_s), float(lon_s)
+    except ValueError:
+        raise typer.BadParameter("format attendu : lat,lon", param_hint="--centre")
+    # Import tardif : httpx, numpy et Pillow ne se chargent que pour cette commande.
+    from coach.parcours import packs, zone
+
+    travail = travail or sortie / f".travail-{nom}"
+    downloader = zone.HttpDownloader(pauses=zone.BUILD_PAUSES_S)
+    try:
+        info = packs.build_pack(
+            nom, lat, lon, rayon_km, travail, sortie, downloader, date.today(),
+            progress=lambda m: typer.echo(m),
+        )
+    finally:
+        close = getattr(downloader, "close", None)
+        if close is not None:
+            close()
+    catalogue = packs.merge_catalogue(packs.fetch_catalogue(), info)
+    (sortie / packs.CATALOGUE_FILE).write_text(
+        json.dumps(catalogue, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    typer.echo(f"Pack : {sortie / info.fichier} ({info.taille / 1e6:.1f} Mo)")
+    typer.echo(f"SHA-256 : {info.sha256}")
+    typer.echo(f"Catalogue : {sortie / packs.CATALOGUE_FILE}")
+    typer.echo("À joindre à la release `cartes` (marquée pre-release).")
+
+
 REPO = "romigour/CoachCloclo"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 

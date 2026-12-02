@@ -501,8 +501,13 @@ def _fusionner(parts: list[OsmData]) -> OsmData:
     return OsmData(list(ways.values()), forests)
 
 
-def default_store() -> ZoneStore:
+def default_packs():
+    """Packs de cartes du cache de l'application (`coach.parcours.packs.Packs`)."""
     from coach.parcours.packs import HttpPackSource, Packs, pack_repo
 
-    root = data_dir() / "parcours"
-    return ZoneStore(root, HttpDownloader(), packs=Packs(root, HttpPackSource(pack_repo())))
+    return Packs(data_dir() / "parcours", HttpPackSource(pack_repo()))
+
+
+def default_store() -> ZoneStore:
+    packs = default_packs()
+    return ZoneStore(packs.root, HttpDownloader(), packs=packs)

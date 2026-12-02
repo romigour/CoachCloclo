@@ -1,0 +1,228 @@
+"""Service des packs de cartes : vue, installation et construction en tâche de fond."""
+
+import json
+import threading
+import time
+from datetime import date
+
+import pytest
+
+from coach.parcours.models import BuildRequest, ParcoursError
+from coach.parcours.packs import PackInfo, Packs, merge_catalogue, pack_bbox
+from coach.parcours.zone import ZoneStore
+from coach.services.packs import PacksService
+from coach.services.parcours import ParcoursRunner
+from tests.parcours.test_packs import Clock, FakePackSource, _build
+from tests.parcours.test_zone import FakeDownloader
+
+EPINAL = BuildRequest(nom="epinal", lat=48.1724, lon=6.4496, cote_km=20)
+WAIT_S = 20.0
+
+
+def _info(pack_id, nom, cree_le="2026-12-01", bbox=(48.6, 6.1, 48.8, 6.3)):
+    return PackInfo(pack_id, nom, bbox, f"{pack_id}.zip", 10, "x" * 64, cree_le)
+
+
+class BlockingDownloader(FakeDownloader):
+    """Bloque le premier appel Overpass jusqu'à `release`."""
+
+    def __init__(self):
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def overpass(self, query, cancelled=None, progress=None):
+        self.entered.set()
+        assert self.release.wait(WAIT_S)
+        return super().overpass(query, cancelled, progress)
+
+
+class Env:
+    def __init__(self, tmp_path, catalogue=None, fail=None, downloader=None):
+        self.root = tmp_path / "cache"
+        self.source = FakePackSource(tmp_path / "sortie", catalogue, fail=fail)
+        self.downloader = downloader or FakeDownloader()
+        self.runner = ParcoursRunner(store_factory=lambda: ZoneStore(self.root, FakeDownloader()))
+        self.svc = PacksService(
+            self.runner,
+            packs_factory=lambda: Packs(self.root, self.source, now=Clock()),
+            downloader_factory=lambda: self.downloader,
+            today=lambda: date(2026, 12, 2),
+        )
+
+    def packs(self):
+        return Packs(self.root, self.source, now=Clock())
+
+    def wait(self):
+        deadline = time.monotonic() + WAIT_S
+        while self.svc.job().status == "running":
+            assert time.monotonic() < deadline, "job jamais terminé"
+            time.sleep(0.01)
+        return self.svc.job()
+
+    def install_by_hand(self, info, fiche=True):
+        d = self.root / "packs"
+        (d / "fiches").mkdir(parents=True, exist_ok=True)
+        if fiche:
+            (d / "fiches" / f"{info.id}.json").write_text(json.dumps(info.to_json()), encoding="utf-8")
+        reg = d / "installes.json"
+        ids = json.loads(reg.read_text(encoding="utf-8")) if reg.exists() else []
+        reg.write_text(json.dumps(ids + [info.id]), encoding="utf-8")
+
+
+def _by_id(view):
+    return {p["id"]: p for p in view["packs"]}
+
+
+def test_view_statuses(tmp_path):
+    cat = merge_catalogue(
+        merge_catalogue(None, _info("nancy-2026-12", "Nancy")),
+        _info("metz-2026-12", "Metz", bbox=(49.0, 6.0, 49.2, 6.3)),
+    )
+    env = Env(tmp_path, cat)
+    env.install_by_hand(_info("nancy-2026-12", "Nancy"), fiche=False)
+    env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01", bbox=(49.0, 6.0, 49.2, 6.3)))
+    view = env.svc.view()
+    packs = _by_id(view)
+    assert set(packs) == {"nancy-2026-12", "metz-2026-06"}
+    assert packs["nancy-2026-12"]["status"] == "installed"
+    assert packs["metz-2026-06"]["status"] == "update"
+    assert packs["metz-2026-06"]["cree_le"] == "2026-06-01"
+    assert [p["nom"] for p in view["packs"]].count("Metz") == 1
+    assert not [p for p in view["packs"] if p["status"] == "available"]
+    assert view["catalogue_at"] is not None and view["job"] is None
+
+
+def test_view_available_and_refused(tmp_path):
+    env = Env(tmp_path, merge_catalogue(None, _info("toul-2026-12", "Toul")))
+    (env.root / "packs").mkdir(parents=True)
+    (env.root / "packs" / "refuses.json").write_text('["Toul"]', encoding="utf-8")
+    p = _by_id(env.svc.view())["toul-2026-12"]
+    assert p["status"] == "available" and p["refuse"] is True
+    assert p["bbox"] == [48.6, 6.1, 48.8, 6.3] and p["centre"] == pytest.approx([48.7, 6.2])
+    assert p["cote_km"] == 22 and p["taille"] == 10
+
+
+def test_view_without_catalogue(tmp_path):
+    env = Env(tmp_path, fail="catalogue")
+    env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01"))
+    env.install_by_hand(_info("toul-2026-01", "Toul"), fiche=False)
+    view = env.svc.view()
+    packs = _by_id(view)
+    assert view["catalogue_at"] is None
+    assert packs["metz-2026-06"]["status"] == "installed"
+    # Installé avant les fiches et absent du catalogue : affiché sans emprise.
+    assert packs["toul-2026-01"]["nom"] == "Pack toul-2026-01"
+    assert packs["toul-2026-01"]["bbox"] is None and packs["toul-2026-01"]["status"] == "installed"
+
+
+def test_build_then_local_then_published(tmp_path):
+    env = Env(tmp_path)
+    job_id = env.svc.start_build(EPINAL)
+    job = env.wait()
+    assert (job.id, job.kind, job.pack_nom, job.status, job.error) == (job_id, "build", "Epinal", "done", None)
+    assert env.packs().installed() == {"epinal-2026-12"}
+    assert (env.root / "packs" / "locaux" / "epinal-2026-12.zip").is_file()
+    p = _by_id(env.svc.view())["epinal-2026-12"]
+    assert p["status"] == "local" and p["cote_km"] == 20 and p["nom"] == "Epinal"
+    assert p["centre"] == [48.1724, 6.4496]
+    assert p["bbox"] == pytest.approx(list(pack_bbox(48.1724, 6.4496, 10)))
+    env.source.cat = merge_catalogue(None, _info("epinal-2027-01", "Epinal", "2027-01-01"))
+    packs = _by_id(env.svc.view(refresh=True))
+    assert packs["epinal-2026-12"]["status"] == "published"
+    assert "epinal-2027-01" not in packs
+
+
+def test_install_from_catalogue(tmp_path):
+    info, _ = _build(tmp_path)
+    env = Env(tmp_path, merge_catalogue(None, info))
+    env.svc.start_install(info.id)
+    job = env.wait()
+    assert (job.kind, job.pack_nom, job.status) == ("install", "Nancy", "done")
+    assert env.packs().installed() == {info.id}
+    assert _by_id(env.svc.view())[info.id]["status"] == "installed"
+    with pytest.raises(ParcoursError):
+        env.svc.start_install("inconnu-2026-12")
+
+
+def test_second_job_refused(tmp_path):
+    env = Env(tmp_path, downloader=BlockingDownloader())
+    env.svc.start_build(EPINAL)
+    assert env.downloader.entered.wait(WAIT_S)
+    with pytest.raises(ParcoursError):
+        env.svc.start_build(EPINAL)
+    with pytest.raises(ParcoursError):
+        env.svc.start_install("nancy-2026-12")
+    env.downloader.release.set()
+    assert env.wait().status == "done"
+
+
+def test_cancel_build(tmp_path):
+    env = Env(tmp_path, downloader=BlockingDownloader())
+    env.svc.start_build(EPINAL)
+    assert env.downloader.entered.wait(WAIT_S)
+    env.svc.cancel()
+    env.downloader.release.set()
+    assert env.wait().status == "cancelled"
+    assert not list((env.root / "packs" / "locaux").glob("*.zip"))
+    assert env.packs().installed() == set()
+
+
+def test_clear_cache_refused_while_pack_job(tmp_path):
+    env = Env(tmp_path, downloader=BlockingDownloader())
+    env.svc.start_build(EPINAL)
+    assert env.downloader.entered.wait(WAIT_S)
+    assert env.runner.busy()
+    with pytest.raises(ParcoursError):
+        env.runner.clear_cache()
+    env.svc.cancel()
+    env.downloader.release.set()
+    env.wait()
+    assert not env.runner.busy()
+    env.runner.clear_cache()
+
+
+def test_remove_refused_while_busy(tmp_path):
+    env = Env(tmp_path)
+    env.install_by_hand(_info("metz-2026-06", "Metz"))
+    with env.runner.hold():
+        with pytest.raises(ParcoursError):
+            env.svc.remove("metz-2026-06", refuser=False)
+    env.svc.remove("metz-2026-06", refuser=True)
+    assert env.packs().installed() == set() and env.packs().refused() == {"Metz"}
+
+
+def test_proposal(tmp_path, monkeypatch):
+    monkeypatch.delenv("COACH_UPDATE_REPO", raising=False)
+    env = Env(tmp_path)
+    env.svc.start_build(EPINAL)
+    assert env.wait().status == "done"
+    prop = env.svc.proposal("epinal-2026-12")
+    assert prop["toml"] == 'nom = "epinal"\ncentre = [48.1724, 6.4496]\nrayon_km = 10\n'
+    assert prop["url"].startswith(
+        "https://github.com/romigour/CoachCloclo/new/master"
+        "?filename=cartes%2Fpacks%2Fepinal.toml&value="
+    )
+    assert "message=Pack+de+cartes+%3A+Epinal" in prop["url"]
+    with pytest.raises(ParcoursError):
+        env.svc.proposal("nancy-2026-12")
+    # Supprimer un pack construit ici retire aussi son zip et sa proposition.
+    env.svc.remove("epinal-2026-12", refuser=False)
+    assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()
+    with pytest.raises(ParcoursError):
+        env.svc.proposal("epinal-2026-12")
+
+
+def test_spec_toml_formats():
+    from coach.parcours.packs import spec_toml
+
+    assert spec_toml("toul", 48.675049, 5.89123, 7.5) == 'nom = "toul"\ncentre = [48.675, 5.8912]\nrayon_km = 7.5\n'
+
+
+def test_build_request_validation():
+    from pydantic import ValidationError
+
+    for bad in ({"nom": "Épinal"}, {"nom": "e"}, {"cote_km": 25}, {"lat": 86}):
+        with pytest.raises(ValidationError):
+            BuildRequest(**{**EPINAL.model_dump(), **bad})
+

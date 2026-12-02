@@ -10,7 +10,8 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -287,8 +288,25 @@ class ParcoursRunner:
             name = job.filenames.get(proposal_id, f"parcours-{proposal_id}.gpx")
             return name, job.gpx[proposal_id]
 
+    def busy(self) -> bool:
+        """Vrai tant qu'une génération ou une opération sur les packs tourne."""
+        with self._lock:
+            return self._active > 0
+
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        """Compte une opération longue sur le cache (packs) : « Vider le cache » est
+        refusé tant qu'elle dure."""
+        with self._lock:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active -= 1
+
     def clear_cache(self) -> None:
-        """Vide le cache des zones ; refusé pendant une génération."""
+        """Vide le cache des zones ; refusé pendant une génération ou une opération sur les packs."""
         with self._lock:
             if self._active:
                 raise ParcoursError(MSG_EN_COURS)

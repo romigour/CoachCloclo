@@ -82,6 +82,15 @@ class RouteRequest(BaseModel):
         return self
 
 
+class BuildRequest(BaseModel):
+    """Construction d'un pack de cartes sur ce poste : carré de `cote_km` centré sur (lat, lon)."""
+
+    nom: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,39}$")
+    lat: float = Field(ge=-85, le=85)
+    lon: float = Field(ge=-180, le=180)
+    cote_km: Literal[20, 30, 40, 60]
+
+
 class RouteProposal(BaseModel):
     id: str
     distance_km: float

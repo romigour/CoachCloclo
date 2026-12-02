@@ -288,10 +288,12 @@ def to_proposal(
 ) -> tuple[RouteProposal, str]:
     """Proposition affichable et texte GPX du chemin (trace nommée d'après le contrôle)."""
     points = points_of(graph, path)
-    gpx_text = to_gpx(points, route_name(kind, check.distance_km, check.d_plus_m))
+    name = route_name(kind, check.distance_km, check.d_plus_m)
+    gpx_text = to_gpx(points, name)
     prof = profile(gpx_text.encode()) or []
     proposal = RouteProposal(
         id=pid,
+        name=name,
         distance_km=check.distance_km,
         d_plus_m=check.d_plus_m,
         d_minus_m=check.d_minus_m,

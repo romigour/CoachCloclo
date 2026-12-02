@@ -84,6 +84,7 @@ class RouteRequest(BaseModel):
 
 class RouteProposal(BaseModel):
     id: str
+    name: str  # nom par défaut du parcours (celui de la trace GPX)
     distance_km: float
     d_plus_m: int
     d_minus_m: int

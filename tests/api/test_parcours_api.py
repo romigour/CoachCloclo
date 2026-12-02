@@ -5,10 +5,12 @@ from coach.api.deps import hash_pin
 from coach.config import load_settings, save_settings
 from coach.parcours import geocode
 from coach.parcours.models import ParcoursError, RouteRequest, RouteResult
+from coach.parcours.trace import to_gpx
 from coach.services.parcours import JobState
 from tests.api.test_app import make_client  # noqa: F401  (fixture)
 from tests.api.test_app import _history_done, _home, fake_garmin  # noqa: F401
 
+GPX = to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0), (48.002, 6.001, 205.0)], "x")
 LOOP = {"kind": "loop", "start": {"lat": 45.9, "lon": 6.1}, "distance_km": 10}
 
 
@@ -28,7 +30,7 @@ class FakeRunner:
 
     def gpx_file(self, job_id, proposal_id):
         if (job_id, proposal_id) == ("j1", "p1"):
-            return "boucle-12-3km-dplus-240m.gpx", "<gpx/>"
+            return "boucle-12-3km-dplus-240m.gpx", GPX
         return None
 
     def clear_cache(self):
@@ -76,7 +78,7 @@ def test_unknown_job_404(make_client, runner):
 def test_download_gpx_headers(make_client, runner):
     c = make_client(parcours_runner=runner)
     r = c.get("/api/parcours/jobs/j1/proposals/p1.gpx")
-    assert r.status_code == 200 and r.text == "<gpx/>"
+    assert r.status_code == 200 and r.text == GPX
     assert r.headers["content-type"].startswith("application/gpx+xml")
     assert r.headers["content-disposition"] == 'attachment; filename="boucle-12-3km-dplus-240m.gpx"'
     missing = c.get("/api/parcours/jobs/j1/proposals/p9.gpx")
@@ -155,3 +157,34 @@ def test_job_state_exposes_download_detail(make_client, runner):
     c = make_client(parcours_runner=runner)
     body = c.get("/api/parcours/jobs/j2").json()
     assert body["stage"] == "zone" and body["detail"] == "Téléchargement des chemins (2/6)"
+
+
+# --- envoi sur la montre ---------------------------------------------------------------
+
+
+def test_send_course_to_garmin(make_client, runner, fake_garmin):
+    c = make_client(parcours_runner=runner)
+    r = c.post("/api/parcours/jobs/j1/proposals/p1/garmin", json={"name": "  Ma boucle  "})
+    assert r.status_code == 200
+    cid = r.json()["course_id"]
+    assert fake_garmin.courses[cid]["courseName"] == "Ma boucle"
+    assert len(fake_garmin.courses[cid]["geoPoints"]) == 3
+
+
+def test_send_course_unknown_404(make_client, runner, fake_garmin):
+    r = make_client(parcours_runner=runner).post("/api/parcours/jobs/j1/proposals/p9/garmin", json={"name": "x"})
+    assert r.status_code == 404 and r.json()["detail"] == "Parcours introuvable"
+    assert fake_garmin.courses == {}
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 61])
+def test_send_course_invalid_name_422(make_client, runner, fake_garmin, name):
+    r = make_client(parcours_runner=runner).post("/api/parcours/jobs/j1/proposals/p1/garmin", json={"name": name})
+    assert r.status_code == 422 and fake_garmin.courses == {}
+
+
+def test_send_course_garmin_auth_401(make_client, runner):
+    r = make_client(parcours_runner=runner, garmin="auth").post(
+        "/api/parcours/jobs/j1/proposals/p1/garmin", json={"name": "x"}
+    )
+    assert r.status_code == 401

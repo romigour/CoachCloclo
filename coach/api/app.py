@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from coach.analysis.compliance import activity_types_for
 from coach.analysis.gpx import GpxError
+from coach.export.garmin_course import NAME_MAX
 from coach.api.desktop_routes import desktop_router
 from coach.api.deps import get_garmin, get_llm, is_loopback, verify_pin
 from coach import trace
@@ -146,6 +147,10 @@ NO_DB_PATHS = (
 DB_FREE_PATHS = tuple(p for p in NO_DB_PATHS if p != "/api/status")
 
 log = logging.getLogger(__name__)
+
+
+class CourseBody(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX)]
 
 
 class LoginBody(BaseModel):
@@ -1389,6 +1394,15 @@ def create_app(
             media_type="application/gpx+xml",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    @api.post("/parcours/jobs/{job_id}/proposals/{proposal_id}/garmin")
+    def parcours_to_garmin(job_id: str, proposal_id: str, body: CourseBody, garmin: GarminDep):
+        from coach.services.parcours import send_course
+
+        course_id = send_course(parcours(), garmin, job_id, proposal_id, body.name)
+        if course_id is None:
+            return _error(404, "not_found", "Parcours introuvable")
+        return {"course_id": course_id}
 
     @api.delete("/parcours/cache")
     def parcours_clear_cache():

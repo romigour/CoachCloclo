@@ -321,6 +321,8 @@ def build_graph(
     loop = np.array([p.u == p.v for p in pieces])
     ok = (uncovered[pb + 1] - uncovered[pa] == 0) & ~(loop & (length < SNAP_REUSE_M))
     keep_idx = np.flatnonzero(ok)
+    if not len(keep_idx):
+        return graph  # tout hors altitude ou dégénéré
     pa, pb, rev, length = pa[keep_idx], pb[keep_idx], rev[keep_idx], length[keep_idx]
 
     # Échantillons intérieurs : k × 20 m depuis le début dans le sens de parcours,

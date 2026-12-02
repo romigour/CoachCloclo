@@ -600,3 +600,36 @@ test("Annuler ferme le panneau sans requête", async () => {
   expect(screen.queryByLabelText("Nom du parcours")).toBeNull();
   expect(sendCalls()).toEqual([]);
 });
+
+test("bon de commande d'une séance : distance et D+ cible préremplis, départ mémorisé gardé", async () => {
+  localStorage.setItem("parcours.start", JSON.stringify({ lat: 48.84, lon: 2.43 }));
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 12.5, d_plus_m: 150 }));
+  render(Parcours);
+  await flush();
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(12.5);
+  expect(screen.getByLabelText("Cible")).toBeChecked();
+  expect(screen.getByLabelText(/D\+ visé/)).toHaveValue(150);
+  expect(sessionStorage.getItem("parcours.prefill")).toBeNull();
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({
+    start: { lat: 48.84, lon: 2.43 }, distance_km: 12.5, elevation: { mode: "target", d_plus_m: 150 },
+  });
+});
+
+test("bon de commande sans D+ : Plat", async () => {
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 8, d_plus_m: null }));
+  render(Parcours);
+  await flush();
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(8);
+  expect(screen.getByLabelText("Plat")).toBeChecked();
+});
+
+test("bon de commande avec des propositions affichées : le formulaire s'ouvre quand même", async () => {
+  sessionStorage.setItem("parcours.job", "j1"); // states = done([p1,p2,p3]) par défaut
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 10, d_plus_m: 0 }));
+  render(Parcours);
+  await flush();
+  expect(generateButton()).toBeVisible();
+  expect(screen.getByRole("button", { name: /Revenir aux 3 propositions/ })).toBeVisible();
+});

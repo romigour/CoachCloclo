@@ -8,6 +8,7 @@
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
   import SendToWatch from "../components/parcours/SendToWatch.svelte";
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
+  import { takePrefill } from "../lib/sessionRoute";
 
   const START_KEY = "parcours.start";
   const START_NAME_KEY = "parcours.startName";
@@ -65,6 +66,8 @@
 
   let kind = $state<RouteRequest["kind"]>("loop");
   let distance = $state<number | null>(10);
+  let elevation = $state<RouteRequest["elevation"]["mode"]>("flat");
+  let dPlus = $state<number | null>(150);
   let start = $state<LatLon | null>(savedStart());
   let startName = $state<string | null>(savedStart() ? savedStartName() : null);
   let end = $state<LatLon | null>(null);
@@ -230,6 +233,17 @@
   }
 
   onMount(() => {
+    // Arrivée depuis une séance : distance et dénivelé réglés, formulaire affiché même sur des propositions.
+    const prefill = takePrefill();
+    if (prefill) {
+      kind = "loop";
+      distance = prefill.distance_km;
+      if (prefill.d_plus_m) {
+        elevation = "target";
+        dPlus = prefill.d_plus_m;
+      } else elevation = "flat";
+      editing = true;
+    }
     const id = savedJob();
     if (id) {
       lastRequest = savedRequest();
@@ -289,6 +303,8 @@
       <RouteForm
         bind:kind
         bind:distance
+        bind:elevation
+        bind:dPlus
         {start}
         end={shownEnd}
         {startName}

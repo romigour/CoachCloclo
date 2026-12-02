@@ -10,23 +10,31 @@ contient aussi `catalogue.json`, la liste des packs disponibles.
 import gzip
 import hashlib
 import json
+import logging
 import os
+import re
 import tempfile
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Protocol
 
+from coach.parcours.models import JobCancelled
 from coach.parcours.zone import (
     Bbox,
     Downloader,
     ZoneStore,
+    _Tenu,
+    _verrou,
+    _write_atomic,
     carreaux,
     dlat_km,
     dlon_km,
     elevation_keys,
 )
+from coach.version import app_version
 
 ATTRIBUTION = "© contributeurs OpenStreetMap (ODbL), altitude Tilezen/Mapzen Terrarium"
 PACK_RELEASE_TAG = "cartes"
@@ -229,3 +237,207 @@ def fetch_catalogue(repo: str | None = None) -> dict | None:
     except (httpx.HTTPError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
+
+
+# --- Côté application : catalogue, téléchargement et installation ---------------
+
+_log = logging.getLogger(__name__)
+
+CATALOGUE_MAX_AGE = timedelta(hours=24)
+_CHUNK = 64 * 1024
+# Seuls chemins admis dans un pack (jamais de « .. », de chemin absolu ni d'autre fichier).
+_MEMBRE = re.compile(r"(manifest\.json|osm/-?\d+_-?\d+\.json\.gz|elevation/13/\d+/\d+\.(png|none))")
+
+
+class PackSource(Protocol):
+    def catalogue(self) -> bytes | None:
+        """Contenu de catalogue.json, ou None s'il n'est pas publié (404)."""
+        ...
+
+    def download(
+        self,
+        fichier: str,
+        dest: Path,
+        on_bytes: Callable[[int, int], None],
+        cancelled: Callable[[], bool],
+    ) -> None:
+        """Écrit le fichier dans `dest` ; `on_bytes(reçus, total)` ; JobCancelled si
+        `cancelled()` devient vrai ; OSError ou httpx.HTTPError en cas d'échec."""
+        ...
+
+
+class HttpPackSource:
+    """Fichiers de la release `cartes` du dépôt `repo` (URL directes, sans l'API)."""
+
+    def __init__(self, repo: str, transport=None):
+        import httpx
+
+        self.repo = repo
+        self._client = httpx.Client(
+            transport=transport,
+            headers={"User-Agent": f"CoachCloclo/{app_version()}"},
+            follow_redirects=True,
+            timeout=30,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def catalogue(self) -> bytes | None:
+        r = self._client.get(pack_url(CATALOGUE_FILE, self.repo))
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.content
+
+    def download(self, fichier, dest, on_bytes, cancelled) -> None:
+        with self._client.stream("GET", pack_url(fichier, self.repo)) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length") or 0)
+            recus = 0
+            with open(dest, "wb") as f:
+                for bloc in r.iter_bytes(_CHUNK):
+                    if cancelled():
+                        raise JobCancelled()
+                    f.write(bloc)
+                    recus += len(bloc)
+                    on_bytes(recus, total)
+
+
+def _mo(recus: int, total: int) -> tuple[int, int]:
+    """(reçus, total) en Mo arrondis ; le dernier message montre toujours le total."""
+    total_mo = max(1, round(total / 1e6))
+    return (total_mo if recus >= total else min(round(recus / 1e6), total_mo)), total_mo
+
+
+class Packs:
+    """Installe à la demande, dans le cache `root`, les packs du catalogue publié."""
+
+    def __init__(
+        self,
+        root: Path,
+        source: PackSource,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self.root = Path(root)
+        self.source = source
+        self._now = now
+
+    @property
+    def _dir(self) -> Path:
+        return self.root / "packs"
+
+    def close(self) -> None:
+        close = getattr(self.source, "close", None)
+        if close is not None:
+            close()
+
+    # -- catalogue --
+
+    def _local_catalogue(self) -> tuple[object, datetime] | None:
+        try:
+            doc = json.loads((self._dir / CATALOGUE_FILE).read_text(encoding="utf-8"))
+            return doc["catalogue"], datetime.fromisoformat(doc["fetched_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def catalogue(self) -> list[PackInfo]:
+        """Packs publiés : copie locale de moins de 24 h, sinon relue sur GitHub ; si
+        GitHub ne répond pas, la copie locale (même ancienne) ; sinon aucun."""
+        local = self._local_catalogue()
+        if local is not None and self._now() - local[1] <= CATALOGUE_MAX_AGE:
+            return parse_catalogue(local[0])
+        try:
+            raw = self.source.catalogue()
+            doc = None if raw is None else json.loads(raw)
+        except Exception as e:  # réseau, HTTP, JSON : on se rabat sur la copie locale
+            _log.warning("Catalogue des packs indisponible : %s", e)
+            return parse_catalogue(local[0]) if local is not None else []
+        if doc is None:
+            return []
+        _write_atomic(
+            self._dir / CATALOGUE_FILE,
+            json.dumps({"fetched_at": self._now().isoformat(), "catalogue": doc}).encode("utf-8"),
+        )
+        return parse_catalogue(doc)
+
+    # -- installation --
+
+    def installed(self) -> set[str]:
+        try:
+            ids = json.loads((self._dir / "installes.json").read_text(encoding="utf-8"))
+            return {i for i in ids if isinstance(i, str)}
+        except (OSError, ValueError, TypeError):
+            return set()
+
+    def ensure_for(
+        self,
+        tiles: list[tuple[int, int]],
+        progress: Callable[[str], None] | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> bool:
+        """Installe chaque pack non installé qui couvre au moins un des carreaux OSM
+        `tiles`. Vrai si un pack a été installé. Ne lève que JobCancelled : un échec
+        (GitHub, pack corrompu) est journalisé et le pack sera retenté plus tard."""
+        try:
+            catalogue = self.catalogue()
+        except Exception as e:
+            _log.warning("Catalogue des packs illisible : %s", e)
+            return False
+        voulus = set(tiles)
+        installe = False
+        for info in catalogue:
+            if not voulus & set(carreaux(info.bbox)):
+                continue
+            # Deux générations simultanées : la seconde attend puis voit le pack installé.
+            with _Tenu(_verrou(self._dir / info.id), cancelled):
+                if info.id in self.installed():
+                    continue
+                try:
+                    self._install(info, progress, cancelled)
+                    installe = True
+                except JobCancelled:
+                    raise
+                except Exception as e:
+                    _log.warning("Pack %s non installé : %s", info.id, e)
+        return installe
+
+    def _install(
+        self,
+        info: PackInfo,
+        progress: Callable[[str], None] | None,
+        cancelled: Callable[[], bool],
+    ) -> None:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._dir / f".tmp-{info.id}.zip"
+        dernier: list[tuple[int, int] | None] = [None]
+
+        def on_bytes(recus: int, total: int) -> None:
+            mo = _mo(recus, total or info.taille)
+            if progress is not None and mo != dernier[0]:
+                dernier[0] = mo
+                progress(f"Téléchargement des cartes de {info.nom} ({mo[0]} / {mo[1]} Mo)")
+
+        try:
+            on_bytes(0, info.taille)
+            self.source.download(info.fichier, tmp, on_bytes, cancelled)
+            if tmp.stat().st_size != info.taille or _sha256(tmp) != info.sha256:
+                raise ValueError("taille ou empreinte SHA-256 inattendue")
+            with zipfile.ZipFile(tmp) as z:
+                noms = z.namelist()
+                refuses = [n for n in noms if not _MEMBRE.fullmatch(n)]
+                if refuses:
+                    raise ValueError(f"chemins refusés dans le pack : {refuses[:3]}")
+                for n in noms:
+                    if n == MANIFEST_FILE:
+                        continue
+                    if cancelled():
+                        raise JobCancelled()
+                    dest = self.root / n
+                    data = z.read(n)
+                    with _Tenu(_verrou(dest), cancelled):
+                        _write_atomic(dest, data)
+            ids = sorted(self.installed() | {info.id})
+            _write_atomic(self._dir / "installes.json", json.dumps(ids).encode("utf-8"))
+        finally:
+            tmp.unlink(missing_ok=True)

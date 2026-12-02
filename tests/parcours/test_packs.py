@@ -2,22 +2,29 @@ import gzip
 import hashlib
 import json
 import zipfile
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
 import coach.cli as cli
 from coach.parcours import packs, zone
+from coach.parcours.models import JobCancelled, ZoneUnavailable
+from coach.parcours.osm import SATURE
 from coach.parcours.packs import (
     ATTRIBUTION,
+    HttpPackSource,
     PackInfo,
+    Packs,
     build_pack,
     merge_catalogue,
     pack_bbox,
     pack_members,
     parse_catalogue,
 )
+from coach.parcours.zone import ZoneStore, carreaux, default_store
 from tests.parcours.test_zone import FakeDownloader
 
 TODAY = date(2026, 12, 1)
@@ -105,3 +112,236 @@ def test_cli_parcours_pack(tmp_path, monkeypatch):
 def test_cli_parcours_pack_bad_centre(tmp_path):
     r = CliRunner().invoke(cli.app, ["parcours-pack", "nancy", "--centre", "48.69", "--sortie", str(tmp_path)])
     assert r.exit_code == 2
+
+
+# --- Côté application ---
+
+INSIDE = pack_bbox(*NANCY, 1.0)  # emprise d'une génération, dans le pack de 3 km
+T0 = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
+
+class Clock:
+    def __init__(self, t=T0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class FakePackSource:
+    """Sert un catalogue et des zips depuis un dossier ; compte les appels."""
+
+    def __init__(self, folder, catalogue=None, fail=None, on_chunk=None):
+        self.folder = Path(folder)
+        self.cat = catalogue
+        self.fail = fail
+        self.on_chunk = on_chunk
+        self.catalogue_calls = 0
+        self.downloads = 0
+
+    def catalogue(self):
+        self.catalogue_calls += 1
+        if self.fail == "catalogue":
+            raise httpx.ConnectError("GitHub injoignable")
+        return None if self.cat is None else json.dumps(self.cat).encode()
+
+    def download(self, fichier, dest, on_bytes, cancelled):
+        self.downloads += 1
+        data = (self.folder / fichier).read_bytes()
+        with open(dest, "wb") as f:
+            for k in range(0, len(data), 1000):
+                if self.on_chunk:
+                    self.on_chunk()
+                if cancelled():
+                    raise JobCancelled()
+                f.write(data[k:k + 1000])
+                on_bytes(min(k + 1000, len(data)), len(data))
+
+
+@pytest.fixture
+def built(tmp_path):
+    info, _ = _build(tmp_path)
+    return info, tmp_path / "sortie"
+
+
+def _store(root, source, clock=None, dl=None):
+    clock = clock or Clock()
+    return ZoneStore(root, dl or FakeDownloader(), now=clock, packs=Packs(root, source, now=clock)), clock
+
+
+def test_pack_installed_then_no_overpass(tmp_path, built):
+    info, folder = built
+    src = FakePackSource(folder, merge_catalogue(None, info))
+    store, _ = _store(tmp_path / "cache", src)
+    store.load(INSIDE)
+    assert store.downloader.overpass_calls == 0 and store.downloader.tile_calls == 0
+    assert store.packs.installed() == {info.id}
+    store.load(INSIDE)
+    assert src.downloads == 1
+
+
+def test_pack_tiles_never_stale(tmp_path, built):
+    info, folder = built
+    store, clock = _store(tmp_path / "cache", FakePackSource(folder, merge_catalogue(None, info)))
+    store.load(INSIDE)
+    clock.t = T0 + timedelta(days=400)
+    store.load(INSIDE)
+    assert store.downloader.overpass_calls == 0
+
+
+def test_stale_tile_replaced_by_pack(tmp_path, built):
+    info, folder = built
+    root = tmp_path / "cache"
+    old_clock = Clock(T0 - timedelta(days=200))
+    ZoneStore(root, FakeDownloader(), now=old_clock).load(INSIDE)
+    store, _ = _store(root, FakePackSource(folder, merge_catalogue(None, info)))
+    store.load(INSIDE)
+    assert store.downloader.overpass_calls == 0
+    (i, j) = carreaux(INSIDE)[0]
+    doc = json.loads(gzip.decompress((root / f"osm/{i}_{j}.json.gz").read_bytes()))
+    assert doc["pack"] == info.id
+
+
+def test_bad_sha_not_installed_falls_back(tmp_path, built):
+    info, folder = built
+    bad = PackInfo(**{**info.__dict__, "sha256": "0" * 64})
+    root = tmp_path / "cache"
+    store, _ = _store(root, FakePackSource(folder, merge_catalogue(None, bad)))
+    store.load(INSIDE)
+    assert store.downloader.overpass_calls > 0
+    assert store.packs.installed() == set()
+    assert not list(root.rglob(".tmp-*"))
+    # Pack corrigé : installé à la génération suivante (catalogue relu après 24 h).
+    store2, clock = _store(root, FakePackSource(folder, merge_catalogue(None, info)),
+                           clock=Clock(T0 + timedelta(hours=25)))
+    store2.packs.ensure_for(carreaux(INSIDE))
+    assert store2.packs.installed() == {info.id}
+
+
+@pytest.mark.parametrize("evil", ["../evil", "osm/../../evil", "/abs", "autre.txt"])
+def test_zip_slip_rejected(tmp_path, evil):
+    folder = tmp_path / "f"
+    folder.mkdir()
+    zpath = folder / "x-2026-12.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("osm/486_61.json.gz", b"ok")
+        z.writestr(evil, b"evil")
+    data = zpath.read_bytes()
+    info = PackInfo("x-2026-12", "X", pack_bbox(*NANCY, 3.0), zpath.name, len(data),
+                    hashlib.sha256(data).hexdigest(), "2026-12-01")
+    root = tmp_path / "cache"
+    packs_ = Packs(root, FakePackSource(folder, merge_catalogue(None, info)), now=Clock())
+    assert packs_.ensure_for(carreaux(INSIDE)) is False
+    assert packs_.installed() == set()
+    assert not (root / "osm").exists()
+    assert not (tmp_path / "evil").exists()
+
+
+def test_github_down_no_catalogue_uses_overpass(tmp_path):
+    root = tmp_path / "cache"
+    store, _ = _store(root, FakePackSource(tmp_path, fail="catalogue"))
+    store.load(INSIDE)
+    plain = ZoneStore(tmp_path / "plain", FakeDownloader(), now=Clock())
+    plain.load(INSIDE)
+    assert store.downloader.overpass_calls == plain.downloader.overpass_calls > 0
+
+
+def test_github_down_error_message_unchanged(tmp_path):
+    class Down(FakeDownloader):
+        def overpass(self, query, cancelled=None, progress=None):
+            raise ZoneUnavailable(SATURE)
+
+    store, _ = _store(tmp_path / "cache", FakePackSource(tmp_path, fail="catalogue"), dl=Down())
+    with pytest.raises(ZoneUnavailable) as exc:
+        store.load(INSIDE)
+    assert str(exc.value) == SATURE
+
+
+def test_catalogue_cached_24h(tmp_path, built):
+    info, folder = built
+    clock = Clock()
+    src = FakePackSource(folder, merge_catalogue(None, info))
+    p = Packs(tmp_path / "cache", src, now=clock)
+    assert [x.id for x in p.catalogue()] == [info.id]
+    clock.t = T0 + timedelta(hours=1)
+    p.catalogue()
+    assert src.catalogue_calls == 1
+    clock.t = T0 + timedelta(hours=25)
+    p.catalogue()
+    assert src.catalogue_calls == 2
+    src.fail = "catalogue"
+    clock.t = T0 + timedelta(hours=50)
+    assert [x.id for x in p.catalogue()] == [info.id]
+
+
+def test_cancel_during_pack_download(tmp_path, built):
+    info, folder = built
+    state = {"n": 0}
+    src = FakePackSource(folder, merge_catalogue(None, info),
+                         on_chunk=lambda: state.update(n=state["n"] + 1))
+    root = tmp_path / "cache"
+    store, _ = _store(root, src)
+    with pytest.raises(JobCancelled):
+        store.load(INSIDE, cancelled=lambda: state["n"] >= 3)
+    assert store.packs.installed() == set()
+    assert not list(root.rglob(".tmp-*"))
+    assert not (root / "osm").exists()
+
+
+def test_pack_progress_message(tmp_path, built):
+    info, folder = built
+    seen = []
+    store, _ = _store(tmp_path / "cache", FakePackSource(folder, merge_catalogue(None, info)))
+    store.load(INSIDE, progress=seen.append)
+    msgs = [m for m in seen if m.startswith("Téléchargement des cartes")]
+    assert msgs[0] == "Téléchargement des cartes de Nancy (0 / 1 Mo)"
+    assert msgs[-1] == "Téléchargement des cartes de Nancy (1 / 1 Mo)"
+
+
+def test_tiles_outside_pack_still_overpass(tmp_path, built):
+    info, folder = built
+    store, _ = _store(tmp_path / "cache", FakePackSource(folder, merge_catalogue(None, info)))
+    big = pack_bbox(*NANCY, 12.0)
+    store.load(big)
+    hors_pack = set(carreaux(big)) - set(carreaux(info.bbox))
+    assert hors_pack and store.downloader.overpass_calls == len(hors_pack)
+
+
+def test_unknown_catalogue_version_ignored(tmp_path, built):
+    info, folder = built
+    cat = dict(merge_catalogue(None, info), version=2)
+    store, _ = _store(tmp_path / "cache", FakePackSource(folder, cat))
+    store.load(INSIDE)
+    assert store.packs.installed() == set() and store.downloader.overpass_calls > 0
+
+
+def test_default_store_has_packs(monkeypatch, tmp_path):
+    monkeypatch.setenv("COACH_HOME", str(tmp_path))
+    monkeypatch.setenv("COACH_UPDATE_REPO", "moi/essai")
+    store = default_store()
+    try:
+        assert isinstance(store.packs, Packs)
+        assert store.packs.source.repo == "moi/essai"
+    finally:
+        store.close()
+    monkeypatch.delenv("COACH_UPDATE_REPO")
+    assert packs.pack_repo() == "romigour/CoachCloclo"
+
+
+def test_http_pack_source(tmp_path):
+    log = []
+
+    def handler(request):
+        log.append(str(request.url))
+        if request.url.path.endswith("/catalogue.json"):
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"x" * 150_000)
+
+    src = HttpPackSource("moi/essai", transport=httpx.MockTransport(handler))
+    assert src.catalogue() is None
+    seen = []
+    src.download("a.zip", tmp_path / "a.zip", lambda r, t: seen.append((r, t)), lambda: False)
+    assert (tmp_path / "a.zip").read_bytes() == b"x" * 150_000
+    assert seen[-1] == (150_000, 150_000)
+    assert log[0] == "https://github.com/moi/essai/releases/download/cartes/catalogue.json"
+    src.close()

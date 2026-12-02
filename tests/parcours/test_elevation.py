@@ -118,3 +118,25 @@ def test_covers_false_outside_mosaic():
     assert not grid.covers(lat, lon)
     with pytest.raises(ValueError):
         grid.sample(lat, lon)
+
+
+def test_sample_points_matches_scalar_sampling():
+    grid = ElevationGrid.from_tiles(
+        {(X0, Y0): np.full((256, 256), 50.0), (X0 + 2, Y0): _ramp(0)}
+    )
+    rng = np.random.default_rng(3)
+    pts = [
+        _pixel_latlon(X0 + int(rng.integers(-1, 4)), Y0 + int(rng.integers(-1, 2)),
+                      px=float(rng.uniform(0, 256)), py=float(rng.uniform(0, 256)))
+        for _ in range(500)
+    ]
+    lats = np.array([p[0] for p in pts])
+    lons = np.array([p[1] for p in pts])
+    alts, cov = grid.sample_points(lats, lons)
+    assert cov.any() and not cov.all()
+    for (lat, lon), a, c in zip(pts, alts, cov):
+        assert c == grid.covers(lat, lon)
+        if c:
+            assert a == pytest.approx(grid.sample(lat, lon), abs=1e-9)
+        else:
+            assert math.isnan(a)

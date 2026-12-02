@@ -136,6 +136,33 @@ class ElevationGrid:
             raise ValueError("Point hors de la zone d'altitude chargée")
         return alt
 
+    def sample_points(
+        self, lats: np.ndarray, lons: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """(altitudes, couverts) de points, vectorisé (mêmes calculs que `sample`).
+
+        L'altitude d'un point non couvert vaut NaN.
+        """
+        lats = np.asarray(lats, dtype=np.float64)
+        lons = np.asarray(lons, dtype=np.float64)
+        fx = (lons + 180.0) / 360.0
+        fy = (1.0 - np.arcsinh(np.tan(np.radians(lats))) / np.pi) / 2.0
+        n = 2**self._z
+        u = fx * n * TILE_PX - self._x0 * TILE_PX - 0.5
+        v = fy * n * TILE_PX - self._y0 * TILE_PX - 0.5
+        h, w = self._data.shape
+        inside = (u >= 0) & (u <= w - 1) & (v >= 0) & (v <= h - 1)
+        # Hors mosaïque : indices ramenés dans la grille, le point reste non couvert.
+        c0 = np.clip(np.where(inside, u, 0).astype(np.intp), 0, w - 2)
+        r0 = np.clip(np.where(inside, v, 0).astype(np.intp), 0, h - 2)
+        ok = self._valid
+        cov = inside & ok[r0, c0] & ok[r0, c0 + 1] & ok[r0 + 1, c0] & ok[r0 + 1, c0 + 1]
+        dx, dy = u - c0, v - r0
+        d = self._data
+        top = d[r0, c0] * (1 - dx) + d[r0, c0 + 1] * dx
+        bot = d[r0 + 1, c0] * (1 - dx) + d[r0 + 1, c0 + 1] * dx
+        return np.where(cov, top * (1 - dy) + bot * dy, np.nan), cov
+
     def sample_or_none(self, lat: float, lon: float) -> float | None:
         """Altitude (m) par interpolation bilinéaire, ou None si non couvert."""
         nb = self._neighbours(lat, lon)

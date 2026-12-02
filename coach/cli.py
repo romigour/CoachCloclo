@@ -154,20 +154,35 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
 
 @app.command("parcours-pack")
 def parcours_pack(
-    nom: str = typer.Argument(..., help="Nom du lieu, en minuscules (ex. nancy)"),
-    centre: str = typer.Option(..., "--centre", help="Centre « lat,lon » (ex. 48.6921,6.1844)"),
-    rayon_km: float = typer.Option(15.0, "--rayon-km", help="Demi-côté du carré couvert (km)"),
+    nom: str | None = typer.Argument(None, help="Nom du lieu, en minuscules (ex. nancy)"),
+    centre: str | None = typer.Option(None, "--centre", help="Centre « lat,lon » (ex. 48.6921,6.1844)"),
+    rayon_km: float | None = typer.Option(None, "--rayon-km", help="Demi-côté du carré couvert (km, 15 par défaut)"),
+    spec: Path | None = typer.Option(None, "--spec", help="Fichier cartes/packs/<nom>.toml (remplace nom, --centre, --rayon-km)"),
     sortie: Path = typer.Option(Path("dist/cartes"), "--sortie", help="Dossier du zip et du catalogue"),
     travail: Path | None = typer.Option(None, "--travail", help="Cache de travail (reprise)"),
 ):
     """Construit un pack de cartes (zip + catalogue.json) à publier dans la release `cartes`."""
     from datetime import date
 
-    try:
-        lat_s, lon_s = centre.split(",")
-        lat, lon = float(lat_s), float(lon_s)
-    except ValueError:
-        raise typer.BadParameter("format attendu : lat,lon", param_hint="--centre")
+    if spec is not None:
+        if nom is not None or centre is not None or rayon_km is not None:
+            raise typer.BadParameter("--spec ne se combine pas avec le nom, --centre ni --rayon-km")
+        from coach.parcours.pack_spec import load_spec
+
+        try:
+            ps = load_spec(spec)
+        except ValueError as e:
+            raise typer.BadParameter(str(e), param_hint="--spec")
+        nom, lat, lon, rayon_km = ps.nom, ps.lat, ps.lon, ps.rayon_km
+    else:
+        if nom is None or centre is None:
+            raise typer.BadParameter("indiquer --spec, ou bien le nom et --centre")
+        try:
+            lat_s, lon_s = centre.split(",")
+            lat, lon = float(lat_s), float(lon_s)
+        except ValueError:
+            raise typer.BadParameter("format attendu : lat,lon", param_hint="--centre")
+        rayon_km = 15.0 if rayon_km is None else rayon_km
     # Import tardif : httpx, numpy et Pillow ne se chargent que pour cette commande.
     from coach.parcours import packs, zone
 
@@ -190,6 +205,26 @@ def parcours_pack(
     typer.echo(f"SHA-256 : {info.sha256}")
     typer.echo(f"Catalogue : {sortie / packs.CATALOGUE_FILE}")
     typer.echo("À joindre à la release `cartes` (marquée pre-release).")
+
+
+@app.command("parcours-pack-check")
+def parcours_pack_check(fichier: Path = typer.Argument(..., help="Fichier cartes/packs/<nom>.toml")):
+    """Valide un fichier de pack proposé (format, nom, chevauchement avec le catalogue)."""
+    from coach.parcours import packs
+    from coach.parcours.pack_spec import check_spec, load_spec
+
+    try:
+        ps = load_spec(fichier)
+    except ValueError as e:
+        typer.echo(f"{fichier} : {e}")
+        raise typer.Exit(1)
+    catalogue = packs.parse_catalogue(packs.fetch_catalogue())
+    problemes = check_spec(ps, fichier, catalogue)
+    for p in problemes:
+        typer.echo(f"{fichier} : {p}")
+    if problemes:
+        raise typer.Exit(1)
+    typer.echo(f"{fichier} : OK")
 
 
 REPO = "romigour/CoachCloclo"

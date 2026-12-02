@@ -18,6 +18,7 @@ const PHONE = [390, 844];
 // hash : écran ; waitFor : sélecteur qui prouve le chargement ;
 // scrollTo : élément amené en haut ; clip : capture limitée à l'élément (avec marge).
 // click : texte exact d'un bouton à cliquer avant la capture (ouvre un formulaire, ne valide rien).
+// storage : clés posées dans sessionStorage avant d'ouvrir l'écran (la première est obligatoire).
 // Un sélecteur peut être 'text=…' : premier élément dont le texte commence par …
 export const SHOTS = [
   { name: 'week', hash: '#/week', waitFor: 'main h1' },
@@ -25,7 +26,12 @@ export const SHOTS = [
   { name: 'goals', hash: '#/goal', waitFor: 'ul.goals' },
   { name: 'goals-close', hash: '#/goal', waitFor: 'ul.goals', clip: 'ul.goals' },
   { name: 'event', hash: '#/week', waitFor: 'main h1', click: 'Signaler un imprévu' },
-  { name: 'race', hash: '#/race/9', waitFor: 'table[aria-label="Segments"]' },
+  { name: 'race', hash: '#/race/6', waitFor: 'text=À retenir le matin' },
+  { name: 'race-phases', hash: '#/race/6', waitFor: 'text=Pendant la course', scrollTo: 'text=Pendant la course' },
+  // Parcours : reprend une génération déjà lancée dans l'appli (PARCOURS_JOB = son id, lu dans
+  // sessionStorage['parcours.job'] de l'onglet qui l'a lancée). Les générations vivent en mémoire de l'appli.
+  { name: 'parcours', hash: '#/parcours', waitFor: 'text=Télécharger le GPX',
+    storage: { 'parcours.job': process.env.PARCOURS_JOB || '', 'parcours.request': process.env.PARCOURS_REQUEST || '' } },
   { name: 'stats-top', hash: '#/stats', waitFor: 'main h1' },
   { name: 'stats-run', hash: '#/stats/progress', waitFor: 'main h1' },
   { name: 'stats-records', hash: '#/stats/races', waitFor: 'main h1', viewport: [1600, 900],
@@ -104,6 +110,13 @@ async function shoot(send, s) {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: s.scheme || 'light' }] });
   await send('Page.navigate', { url: 'about:blank' });  // repart d'une page neuve (ni dialogue ni défilement)
   await sleep(200);
+  if (s.storage) {
+    if (!Object.values(s.storage)[0]) throw new Error(`${s.name} : storage incomplet (variable d'environnement manquante)`);
+    await send('Page.navigate', { url: BASE + '/' });
+    await sleep(500);
+    await evalJs(send, `(() => { const kv = ${JSON.stringify(s.storage)};
+      for (const k in kv) if (kv[k]) sessionStorage.setItem(k, kv[k]); })()`);
+  }
   await send('Page.navigate', { url: BASE + '/' + s.hash });
   const found = await evalJs(send, `(async () => { const f = ${FIND};
     for (let i = 0; i < 150; i++) { if (f(${JSON.stringify(s.waitFor)})) return true; await new Promise(r => setTimeout(r, 100)); }

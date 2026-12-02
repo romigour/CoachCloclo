@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 
 from coach.parcours.models import BuildRequest, ParcoursError
-from coach.parcours.packs import PackInfo, Packs, merge_catalogue, pack_bbox
+from coach.parcours.packs import PackInfo, Packs, build_pack, merge_catalogue, pack_bbox
 from coach.parcours.zone import ZoneStore
 from coach.services.packs import PacksService
 from coach.services.parcours import ParcoursRunner
@@ -145,6 +145,23 @@ def test_install_from_catalogue(tmp_path):
         env.svc.start_install("inconnu-2026-12")
 
 
+def test_install_update_replaces_old_version(tmp_path):
+    new = build_pack(
+        "metz", 49.1193, 6.1757, 2.0, tmp_path / "travail", tmp_path / "sortie",
+        FakeDownloader(), date(2026, 12, 1),
+    )
+    env = Env(tmp_path, merge_catalogue(None, new))
+    env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01", bbox=new.bbox))
+    env.install_by_hand(_info("nancy-2026-12", "Nancy"))
+    assert _by_id(env.svc.view())["metz-2026-06"]["status"] == "update"
+    env.svc.start_install("metz-2026-06")
+    assert env.wait().status == "done"
+    assert env.packs().installed() == {"metz-2026-12", "nancy-2026-12"}
+    assert env.packs().refused() == set()
+    metz = [p for p in env.svc.view()["packs"] if p["nom"] == "Metz"]
+    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12", "installed")]
+
+
 def test_second_job_refused(tmp_path):
     env = Env(tmp_path, downloader=BlockingDownloader())
     env.svc.start_build(EPINAL)
@@ -206,6 +223,12 @@ def test_proposal(tmp_path, monkeypatch):
     assert "message=Pack+de+cartes+%3A+Epinal" in prop["url"]
     with pytest.raises(ParcoursError):
         env.svc.proposal("nancy-2026-12")
+    locaux = json.loads((env.root / "packs" / "locaux.json").read_text(encoding="utf-8"))
+    assert locaux[0]["nom"] == "epinal"
+    # Entrée écrite sans « nom » : déduit de l'id.
+    del locaux[0]["nom"]
+    (env.root / "packs" / "locaux.json").write_text(json.dumps(locaux), encoding="utf-8")
+    assert env.svc.proposal("epinal-2026-12")["toml"].startswith('nom = "epinal"\n')
     # Supprimer un pack construit ici retire aussi son zip et sa proposition.
     env.svc.remove("epinal-2026-12", refuser=False)
     assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()

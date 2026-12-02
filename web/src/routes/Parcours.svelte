@@ -6,6 +6,7 @@
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
+  import SendToWatch from "../components/parcours/SendToWatch.svelte";
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
 
   const START_KEY = "parcours.start";
@@ -383,6 +384,7 @@
             </div>
           {/if}
           <a class="button primary gpx" href={api.parcoursGpxUrl(job.id, selected.id)} download><Icon name="download" />Télécharger le GPX</a>
+          {#key `${job.id}/${selected.id}`}<SendToWatch jobId={job.id} proposal={selected} />{/key}
         </div>
         <ElevationProfile {profile} segments={[]} stations={[]} height="130px" />
       </section>

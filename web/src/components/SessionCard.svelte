@@ -12,6 +12,7 @@
   import { READONLY } from "../lib/mode";
   import ExportDialog from "./ExportDialog.svelte";
   import IntensityProfile from "./IntensityProfile.svelte";
+  import { estimateDistanceKm, savePrefill } from "../lib/sessionRoute";
 
   /** Fenêtre des courses proposées au rattachement manuel. */
   const FREE_DAYS = 14;
@@ -68,6 +69,20 @@
   const lines = $derived(formatSteps(session.steps, currentZones()));
   const levels = $derived(session.steps.map((item) => ("repeat" in item ? peakLevel([item]) : stepLevel(item))));
   const total = $derived(totalSeconds(session.steps));
+  /** Distance du parcours à générer : course à l'allure seulement, null si la séance n'est pas chiffrable. */
+  const routeKm = $derived(
+    session.sport === "run" && session.target_kind === "pace" ? estimateDistanceKm(session.steps, currentZones()) : null,
+  );
+  // où s'affichent les actions : en ligne (grand format sans rattachement) ou en bas de carte
+  const inlineActions = $derived(large && !matched && session.status !== "done" && session.status !== "missed");
+  const bottomActions = $derived(session.status !== "done" && session.status !== "missed" && (!large || !!matched));
+
+  /** Ouvre la page Parcours avec la distance et le D+ de la séance. */
+  function generateRoute() {
+    if (routeKm == null) return;
+    savePrefill({ distance_km: routeKm, d_plus_m: session.d_plus_m ?? null });
+    location.hash = "#/parcours";
+  }
 
   async function act(fn: () => Promise<unknown>) {
     busy = true;
@@ -134,7 +149,14 @@
   }
 </script>
 
+{#snippet routeButton()}
+  {#if routeKm != null}
+    <button onclick={generateRoute} disabled={busy}>Générer un parcours</button>
+  {/if}
+{/snippet}
+
 {#snippet actionButtons()}
+  {@render routeButton()}
   {#if session.status === "todo"}
     <button class="primary" onclick={() => (dialog = "export")} disabled={busy}>Envoyer sur la montre</button>
   {/if}
@@ -210,7 +232,7 @@
           <span class="meta">Activité :</span>
           {matched ? formatActivity(matched) : "rattachée"}
         </span>
-      {:else if large && session.status !== "missed"}
+      {:else if inlineActions}
         <!-- en grand : actions sur la même ligne que le rattachement -->
         <span class="row tight">{@render actionButtons()}</span>
       {:else}
@@ -287,8 +309,10 @@
 
   {#if session.sync_error}<p class="banner error">{session.sync_error}</p>{/if}
 
-  {#if !READONLY && !readonly && session.status !== "done" && session.status !== "missed" && (!large || matched)}
+  {#if !READONLY && !readonly && bottomActions}
     <div class="actions">{@render actionButtons()}</div>
+  {:else if !READONLY && !readonly && !inlineActions && routeKm != null}
+    <div class="actions">{@render routeButton()}</div>
   {/if}
 </article>
 

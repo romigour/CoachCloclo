@@ -129,6 +129,19 @@ def carreaux(bbox: Bbox) -> list[tuple[int, int]]:
     ]
 
 
+def elevation_keys(bbox: Bbox) -> list[tuple[int, int]]:
+    """Tuiles d'altitude (x, y) de l'emprise, plus une tuile de marge tout autour
+    (le flou rend les bords inutilisables)."""
+    inner = tiles_for_bbox(*bbox, z=ZOOM)
+    xs = [x for x, _ in inner]
+    ys = [y for _, y in inner]
+    return [
+        (x, y)
+        for y in range(min(ys) - 1, max(ys) + 2)
+        for x in range(min(xs) - 1, max(xs) + 2)
+    ]
+
+
 class Downloader(Protocol):
     def overpass(
         self,
@@ -375,15 +388,7 @@ class ZoneStore:
             if progress is not None:
                 progress(message)
 
-        # Marge d'une tuile : le flou rend les bords inutilisables.
-        inner = tiles_for_bbox(*bbox, z=ZOOM)
-        xs = [x for x, _ in inner]
-        ys = [y for _, y in inner]
-        tuiles = [
-            (x, y)
-            for y in range(min(ys) - 1, max(ys) + 2)
-            for x in range(min(xs) - 1, max(xs) + 2)
-        ]
+        tuiles = elevation_keys(bbox)
         grilles: dict[tuple[int, int], np.ndarray] = {}
         a_telecharger = []
         for t in tuiles:

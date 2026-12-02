@@ -55,6 +55,18 @@ Le menu « Parcours » génère des boucles (distance, dénivelé et terrain au 
 
 Aucune donnée n'est fournie avec l'application : les cartes (OpenStreetMap, via Overpass) et les altitudes (tuiles Tilezen) d'une zone sont téléchargées à la demande, puis gardées dans le dossier de données, sous `parcours/`. Le premier téléchargement d'une zone peut prendre une à deux minutes ; ensuite elle est relue depuis le disque et fonctionne hors ligne. Une boucle de 10 à 20 km se génère en quelques secondes ; une très grande boucle en ville dense (60 km autour de Vincennes, 440 000 voies) prend environ 40 s et 3,5 Go de mémoire. Le bouton « Vider le cache des zones » supprime ces fichiers. Les cartes affichent la mention « © contributeurs OpenStreetMap », obligatoire d'après la licence ODbL.
 
+### Packs de cartes
+
+Pour ne pas dépendre d'Overpass (souvent saturé), une zone peut être publiée sous forme de pack : un zip des cartes et altitudes d'un carré autour d'une ville. Quand un départ tombe dans la zone d'un pack et que les cartes manquent, l'application télécharge le pack depuis la release GitHub `cartes`, vérifie son empreinte SHA-256 puis l'installe dans son cache ; les données d'un pack ne périment pas. Si GitHub ne répond pas, elle revient à Overpass.
+
+Construire un pack (Overpass est interrogé avec beaucoup de patience ; relancer la commande reprend là où elle s'était arrêtée) :
+
+```
+coach parcours-pack nancy --centre 48.6921,6.1844 --rayon-km 15 --sortie dist/cartes
+```
+
+La commande écrit `dist/cartes/nancy-AAAA-MM.zip` et `dist/cartes/catalogue.json` (catalogue publié, complété ou mis à jour pour ce lieu). Pour publier, crée (ou modifie) la release au tag `cartes` sur GitHub **en cochant « Set as a pre-release »**, puis joins-y ces deux fichiers (ou `gh release upload cartes dist/cartes/nancy-AAAA-MM.zip dist/cartes/catalogue.json --clobber`). Sans pre-release, elle deviendrait la « latest » lue par les mises à jour et les scripts d'installation, qui ne trouveraient plus l'application. La variable `COACH_UPDATE_REPO` change le dépôt utilisé, comme pour les mises à jour.
+
 Pour vérifier le calcul du dénivelé, exporte des traces GPX réelles depuis Garmin Connect puis lance `coach parcours-calage FICHIER.gpx …` : la commande compare, pour chaque trace, le D+ de la montre au D+ calculé pour plusieurs niveaux de lissage et indique celui qui s'en rapproche le plus.
 
 ## Ce que vérifie `coach doctor`

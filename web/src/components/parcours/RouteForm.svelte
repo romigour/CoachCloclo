@@ -6,6 +6,8 @@
   let {
     kind = $bindable("loop"),
     distance = $bindable(10),
+    elevation = $bindable("flat"),
+    dPlus = $bindable(150),
     start,
     end,
     startName = null,
@@ -19,6 +21,9 @@
     kind?: RouteRequest["kind"];
     /** Longueur de la boucle (km) : partagée avec la page, qui dessine la zone explorée. */
     distance?: number | null;
+    /** Mode de dénivelé et D+ visé : réglables par la page (parcours prérempli depuis une séance). */
+    elevation?: RouteRequest["elevation"]["mode"];
+    dPlus?: number | null;
     start: LatLon | null;
     end: LatLon | null;
     /** Nom du lieu choisi dans la recherche ; nul pour un point placé sur la carte. */
@@ -33,8 +38,6 @@
     ongenerate: (req: RouteRequest) => void;
   } = $props();
 
-  let elevation = $state<RouteRequest["elevation"]["mode"]>("flat");
-  let dPlus = $state<number | null>(150);
   let carFree = $state(true);
   let forest = $state(false);
 

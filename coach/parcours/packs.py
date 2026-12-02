@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -91,15 +92,33 @@ class PackInfo:
             raise ValueError(f"entrée de catalogue invalide : {e}") from e
         textes = (info.id, info.nom, info.fichier, info.sha256, info.cree_le)
         if (
-            len(bbox) != 4
-            or not all(isinstance(t, str) and t for t in textes)
+            not all(isinstance(t, str) and t for t in textes)
+            or not _NOM_FICHIER.fullmatch(info.id)
+            or not _NOM_FICHIER.fullmatch(info.fichier)
             or not isinstance(info.taille, int)
             or isinstance(info.taille, bool)
-            or "/" in info.fichier
-            or "\\" in info.fichier
+            or not _bbox_ok(bbox)
         ):
             raise ValueError("entrée de catalogue invalide")
         return info
+
+
+# id et fichier servent de noms de fichier : ni séparateur, ni « .. ».
+_NOM_FICHIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(\.zip)?")
+# Un pack couvre une ville et ses environs : au plus 2° de côté.
+_PACK_MAX_DEG = 2.0
+
+
+def _bbox_ok(bbox: tuple) -> bool:
+    if len(bbox) != 4 or not all(math.isfinite(v) for v in bbox):
+        return False
+    s, w, n, e = bbox
+    return (
+        -90 <= s < n <= 90
+        and -180 <= w < e <= 180
+        and n - s <= _PACK_MAX_DEG
+        and e - w <= _PACK_MAX_DEG
+    )
 
 
 def parse_catalogue(doc: object) -> list[PackInfo]:
@@ -284,7 +303,8 @@ class HttpPackSource:
         self._client.close()
 
     def catalogue(self) -> bytes | None:
-        r = self._client.get(pack_url(CATALOGUE_FILE, self.repo))
+        # Délai court : ce petit fichier ne doit jamais retarder longtemps Overpass.
+        r = self._client.get(pack_url(CATALOGUE_FILE, self.repo), timeout=10)
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -387,7 +407,11 @@ class Packs:
         voulus = set(tiles)
         installe = False
         for info in catalogue:
-            if not voulus & set(carreaux(info.bbox)):
+            try:
+                if not voulus & set(carreaux(info.bbox)):
+                    continue
+            except (ValueError, OverflowError) as e:  # filet : bbox déjà validée
+                _log.warning("Pack %s ignoré : %s", info.id, e)
                 continue
             # Deux générations simultanées : la seconde attend puis voit le pack installé.
             with _Tenu(_verrou(self._dir / info.id), cancelled):
@@ -437,7 +461,10 @@ class Packs:
                     data = z.read(n)
                     with _Tenu(_verrou(dest), cancelled):
                         _write_atomic(dest, data)
-            ids = sorted(self.installed() | {info.id})
-            _write_atomic(self._dir / "installes.json", json.dumps(ids).encode("utf-8"))
+            registre = self._dir / "installes.json"
+            # Verrou commun : deux packs installés en même temps ne s'effacent pas.
+            with _Tenu(_verrou(registre), lambda: False):
+                ids = sorted(self.installed() | {info.id})
+                _write_atomic(registre, json.dumps(ids).encode("utf-8"))
         finally:
             tmp.unlink(missing_ok=True)

@@ -94,6 +94,32 @@ def test_parse_catalogue_rejects_bad_entries():
     assert parse_catalogue(None) == []
 
 
+@pytest.mark.parametrize("change", [
+    {"bbox": [0, 0, 1e999, 1]},
+    {"bbox": [0, 0, float("nan"), 1]},
+    {"bbox": [-80, -170, 80, 170]},  # monde entier : jamais un pack de ville
+    {"bbox": [2, 0, 1, 1]},  # sud > nord
+    {"id": "../../x"},
+    {"fichier": "..\\x.zip"},
+])
+def test_parse_catalogue_rejects_unsafe_values(change):
+    good = PackInfo("a-2026-12", "A", (48.5, 6.0, 48.8, 6.4), "a.zip", 1, "x", "2026-12-01").to_json()
+    assert parse_catalogue({"version": 1, "packs": [dict(good, **change)]}) == []
+
+
+def test_catalogue_with_infinite_bbox_falls_back(tmp_path):
+    raw = b'{"version": 1, "packs": [{"id": "a", "nom": "A", "bbox": [0, 0, 1e999, 1],' \
+          b' "fichier": "a.zip", "taille": 1, "sha256": "x", "cree_le": "2026-12-01"}]}'
+
+    class Src(FakePackSource):
+        def catalogue(self):
+            return raw
+
+    store, _ = _store(tmp_path / "cache", Src(tmp_path))
+    store.load(INSIDE)
+    assert store.downloader.overpass_calls > 0
+
+
 def test_cli_parcours_pack(tmp_path, monkeypatch):
     monkeypatch.setattr(zone, "HttpDownloader", lambda **kw: FakeDownloader())
     monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None: None)

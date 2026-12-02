@@ -534,6 +534,17 @@ def test_login_never_logs_credentials(ctor, coach_home):
         assert secret not in log
 
 
+def test_course_points_summarized_in_trace(coach_home):
+    _trace_on()
+    points = [{"latitude": 48.0, "longitude": 6.0, "elevation": 200.0, "distance": i} for i in range(2700)]
+    course = {"courseName": "Ma boucle", "geoPoints": points}
+    GarminClient(FakeLib({"create_course": {"courseId": 1}})).create_course(course)
+    log = garmin_log(coach_home)
+    assert '"Ma boucle"' in log and "[2700 éléments]" in log
+    assert log.count('"latitude"') == 0 and len(log.splitlines()) < 50
+    assert len(course["geoPoints"]) == 2700  # l'appel lui-même reçoit le parcours complet
+
+
 def test_no_garmin_trace_when_disabled(coach_home):
     GarminClient(FakeLib({"get_activities": []})).activities_page(0, 1)
     assert not (coach_home / "logs" / "garmin.log").exists()

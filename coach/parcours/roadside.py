@@ -37,30 +37,27 @@ class RoadIndex:
     ):
         self._r = float(radius_m)
         self._cell = 2 * self._r
-        ax: list[float] = []
-        ay: list[float] = []
-        bx: list[float] = []
-        by: list[float] = []
-        lv: list[int] = []
-        self._proj: LocalProjection | None = None
-        for coords, cls in roads:
-            level = ROAD_LEVEL.get(cls)
-            if level is None or len(coords) < 2:
-                continue
-            if self._proj is None:
-                self._proj = LocalProjection(coords[0])
-            x, y = self._xy(np.array([c[0] for c in coords]), np.array([c[1] for c in coords]))
-            ax.extend(x[:-1].tolist())
-            ay.extend(y[:-1].tolist())
-            bx.extend(x[1:].tolist())
-            by.extend(y[1:].tolist())
-            lv.extend([level] * (len(coords) - 1))
-        self._ax, self._ay = np.array(ax), np.array(ay)
-        self._vx, self._vy = np.array(bx) - self._ax, np.array(by) - self._ay
-        self._level = np.array(lv, dtype=np.int8)
+        roads = [(c, ROAD_LEVEL[cls]) for c, cls in roads if cls in ROAD_LEVEL and len(c) >= 2]
+        self._proj: LocalProjection | None = LocalProjection(roads[0][0][0]) if roads else None
+        if roads:
+            n_pts = np.array([len(c) for c, _ in roads])
+            pts = np.array([p for c, _ in roads for p in c], dtype=np.float64)
+            x, y = self._xy(pts[:, 0], pts[:, 1])
+            # Un segment par paire de points consécutifs d'une même route.
+            a = np.ones(len(pts), dtype=bool)
+            a[np.cumsum(n_pts) - 1] = False
+            ia = np.flatnonzero(a)
+            self._ax, self._ay = x[ia], y[ia]
+            self._vx, self._vy = x[ia + 1] - self._ax, y[ia + 1] - self._ay
+            self._level = np.repeat(
+                np.array([lv for _, lv in roads], dtype=np.int8), n_pts - 1
+            )
+        else:
+            self._ax = self._ay = self._vx = self._vy = np.empty(0)
+            self._level = np.empty(0, dtype=np.int8)
         self._keys = np.empty(0, dtype=np.int64)
         self._segs = np.empty(0, dtype=np.int64)
-        if not lv:
+        if not len(self._level):
             return
         bx_, by_ = self._ax + self._vx, self._ay + self._vy
         i0 = np.floor((np.minimum(self._ax, bx_) - self._r) / self._cell).astype(np.int64)
@@ -69,7 +66,7 @@ class RoadIndex:
         j1 = np.floor((np.maximum(self._ay, by_) + self._r) / self._cell).astype(np.int64)
         ni, nj = i1 - i0 + 1, j1 - j0 + 1
         n = ni * nj
-        seg = np.repeat(np.arange(len(lv)), n)
+        seg = np.repeat(np.arange(len(self._level)), n)
         rank = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
         ci = i0[seg] + rank // nj[seg]
         cj = j0[seg] + rank % nj[seg]
@@ -122,21 +119,39 @@ class RoadIndex:
         return out
 
 
-def roadside_class(levels: np.ndarray, tagged: bool) -> CostClass | None:
-    """Classe d'une arête d'après les niveaux de ses points, ou None si inchangée.
+def roadside_levels(
+    levels: np.ndarray, starts: np.ndarray, tagged: np.ndarray
+) -> np.ndarray:
+    """Niveau retenu pour chaque arête (0 : classe inchangée), en un passage.
 
-    Non taggée : reclassée seulement si au moins ROADSIDE_MIN_SHARE de ses points
-    sont au bord d'une route. La classe est celle du niveau majoritaire parmi ces
-    points (à égalité, le plus haut) : le trottoir d'une rue qui débouche sur un
-    boulevard reste une petite route. Taggée trottoir : toujours reclassée, en
-    petite route faute de route trouvée.
+    `levels` : niveaux des points de toutes les arêtes bout à bout ; l'arête k couvre
+    `levels[starts[k]:starts[k + 1]]` (la dernière va jusqu'au bout) ; `tagged[k]` :
+    trottoir taggé. Non taggée : reclassée seulement si au moins ROADSIDE_MIN_SHARE de
+    ses points sont au bord d'une route. Le niveau est le majoritaire parmi ces points
+    (à égalité, le plus haut) : le trottoir d'une rue qui débouche sur un boulevard
+    reste une petite route. Taggée trottoir : toujours reclassée, en petite route faute
+    de route trouvée.
     """
     levels = np.asarray(levels)
-    near = levels[levels > 0]
-    if not tagged and (not len(levels) or len(near) / len(levels) < ROADSIDE_MIN_SHARE):
-        return None
-    if not len(near):
-        return "small_road"
-    counts = np.bincount(near, minlength=4)
-    best = int(np.flatnonzero(counts == counts.max())[-1])
-    return LEVEL_CLASS[best]
+    starts = np.asarray(starts, dtype=np.int64)
+    tagged = np.asarray(tagged, dtype=bool)
+    if not len(starts):
+        return np.zeros(0, dtype=np.int8)
+    n = np.diff(np.append(starts, len(levels)))
+    # Comptes par niveau (3, 2, 1 : argmax garde le plus haut à égalité).
+    counts = np.stack(
+        [np.add.reduceat((levels == k).astype(np.int64), starts) for k in (3, 2, 1)]
+    )
+    counts[:, n == 0] = 0
+    near = counts.sum(axis=0)
+    best = (3 - counts.argmax(axis=0)).astype(np.int8)
+    out = np.where(near > 0, best, np.int8(1))
+    keep = tagged | ((n > 0) & (near >= ROADSIDE_MIN_SHARE * np.maximum(n, 1)))
+    return np.where(keep, out, np.int8(0)).astype(np.int8)
+
+
+def roadside_class(levels: np.ndarray, tagged: bool) -> CostClass | None:
+    """Classe d'une arête d'après les niveaux de ses points, ou None si inchangée
+    (règle de `roadside_levels`)."""
+    level = int(roadside_levels(np.asarray(levels), np.array([0]), np.array([tagged]))[0])
+    return LEVEL_CLASS[level] if level else None

@@ -324,6 +324,12 @@
               <p class="meta">Tu as demandé à ne plus l'installer automatiquement : l'installer ici annule ce choix.</p>
             {/if}
             <div class="row">
+              {#if p.installe === false}
+                <!-- construit ici, plus installé (cache vidé) : réinstallé depuis son zip -->
+                <button type="button" class="primary" onclick={() => install(p)} disabled={busy}>
+                  <Icon name="download" />Installer
+                </button>
+              {/if}
               {#if p.status === "update"}
                 <button type="button" class="primary" onclick={() => install(p)} disabled={busy}>Mettre à jour</button>
               {:else if p.status === "available"}

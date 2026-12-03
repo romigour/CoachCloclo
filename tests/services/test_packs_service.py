@@ -133,6 +133,29 @@ def test_build_then_local_then_published(tmp_path):
     assert "epinal-2027-01" not in packs
 
 
+def test_local_pack_after_clear_cache_reinstalls_from_zip(tmp_path):
+    env = Env(tmp_path)
+    env.svc.start_build(EPINAL)
+    assert env.wait().status == "done"
+    assert _by_id(env.svc.view())["epinal-2026-12"]["installe"] is True
+    env.runner.clear_cache()
+    assert env.packs().installed() == set()
+    p = _by_id(env.svc.view())["epinal-2026-12"]
+    assert (p["status"], p["installe"], p["cote_km"]) == ("local", False, 20)
+    env.svc.start_install("epinal-2026-12")
+    job = env.wait()
+    assert (job.kind, job.pack_nom, job.status) == ("install", "Epinal", "done")
+    assert env.source.downloads == 0
+    assert env.packs().installed() == {"epinal-2026-12"}
+    p = _by_id(env.svc.view())["epinal-2026-12"]
+    assert (p["status"], p["installe"]) == ("local", True)
+    # Un pack local non installé peut aussi être retiré de « Mes packs ».
+    env.runner.clear_cache()
+    env.svc.remove("epinal-2026-12", refuser=False)
+    assert "epinal-2026-12" not in _by_id(env.svc.view())
+    assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()
+
+
 def test_install_from_catalogue(tmp_path):
     info, _ = _build(tmp_path)
     env = Env(tmp_path, merge_catalogue(None, info))

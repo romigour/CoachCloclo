@@ -475,14 +475,25 @@ class ZoneStore:
                 close()
 
     def clear(self) -> None:
-        """Vide le cache (le dossier racine est conservé)."""
+        """Vide le cache (le dossier racine est conservé). Les choix de l'utilisateur
+        sur les packs sont gardés : refus, packs construits ici et leurs zips."""
         if not self.root.exists():
             return
+        gardes = {self.root / "packs" / n for n in _PACKS_GARDES}
         for p in self.root.iterdir():
-            if p.is_dir() and not p.is_symlink():
-                shutil.rmtree(p)
+            if p == self.root / "packs" and p.is_dir() and not p.is_symlink():
+                enfants = [c for c in p.iterdir() if c not in gardes]
             else:
-                p.unlink()
+                enfants = [p]
+            for c in enfants:
+                if c.is_dir() and not c.is_symlink():
+                    shutil.rmtree(c)
+                else:
+                    c.unlink()
+
+
+# Fichiers de `packs/` que « Vider le cache » conserve.
+_PACKS_GARDES = ("refuses.json", "locaux.json", "locaux")
 
 
 def _fusionner(parts: list[OsmData]) -> OsmData:

@@ -49,3 +49,8 @@ test("le menu Parcours apparaît hors lecture seule, après Statistiques", () =>
   const hrefs = [...document.querySelectorAll(".nav a")].map((a) => a.getAttribute("href"));
   expect(hrefs.indexOf("#/parcours")).toBe(hrefs.indexOf("#/stats") + 1);
 });
+
+test("le menu Parcours reste actif sur la page des packs de cartes", () => {
+  render(Sidebar, { route: "packs", status: null });
+  expect(screen.getByRole("link", { name: "Parcours" })).toHaveClass("active");
+});

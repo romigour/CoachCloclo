@@ -51,7 +51,7 @@
       <Icon name="chart" /> Statistiques
     </a>
     {#if !READONLY}
-      <a href="#/parcours" class:active={route === "parcours"} aria-current={route === "parcours" ? "page" : undefined}>
+      <a href="#/parcours" class:active={route === "parcours" || route === "packs"} aria-current={route === "parcours" ? "page" : undefined}>
         <Icon name="map" /> Parcours
       </a>
     {/if}

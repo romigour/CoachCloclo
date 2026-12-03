@@ -183,6 +183,8 @@ test("App : un hash de page de bureau est renvoyé vers une route autorisée", a
   await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
   location.hash = "#/parcours";
   await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
+  location.hash = "#/parcours/packs";
+  await waitFor(() => expect(["#/week", "#/stats"]).toContain(location.hash));
 });
 
 test("App : première connexion, les zones sont relues après l'enregistrement", async () => {

@@ -266,6 +266,7 @@
       </button>
       {#if menuOpen}
         <div class="menu-pop" id="parcours-options">
+          <a class="button small ghost" href="#/parcours/packs" onclick={() => (menuOpen = false)}>Packs de cartes…</a>
           <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
         </div>
       {/if}
@@ -401,7 +402,13 @@
     position: absolute; right: 0; top: calc(100% + 6px); z-index: 1200; padding: 6px; min-width: 220px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
   }
-  .menu-pop button { width: 100%; justify-content: flex-start; }
+  .menu-pop { display: flex; flex-direction: column; gap: 2px; }
+  .menu-pop button, .menu-pop .button { width: 100%; box-sizing: border-box; justify-content: flex-start; }
+  /* lien en forme de petit bouton discret (comme button.small.ghost) */
+  .menu-pop .button {
+    min-height: 32px; padding: 0 10px; border-radius: 8px; font-weight: 500; font-size: 13px;
+    background: transparent; color: var(--text-2);
+  }
 
   /* panneau + carte côte à côte ; empilés (carte d'abord) quand la place manque */
   .wrap { container-type: inline-size; }

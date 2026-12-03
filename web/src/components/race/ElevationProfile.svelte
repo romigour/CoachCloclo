@@ -10,7 +10,34 @@
     segments,
     stations,
     height = "240px",
-  }: { profile: [number, number][] | null; segments: RaceSegment[]; stations: AidStation[]; height?: string } = $props();
+    cursorKm = null,
+    onhover,
+  }: {
+    profile: [number, number][] | null;
+    segments: RaceSegment[];
+    stations: AidStation[];
+    height?: string;
+    /** Km à montrer (curseur et infobulle), venu d'ailleurs : la carte du parcours. */
+    cursorKm?: number | null;
+    /** Km survolé sur le graphique, null quand la souris le quitte. */
+    onhover?: (km: number | null) => void;
+  } = $props();
+
+  // Survol en cours sur le graphique : il pilote déjà son curseur, on ne le re-pilote pas.
+  let hovering = $state(false);
+  function axis(km: number | null) {
+    hovering = km !== null;
+    onhover?.(km);
+  }
+
+  const pointer = $derived.by(() => {
+    if (hovering || cursorKm == null || !profile?.length) return null;
+    let best = 0;
+    for (let i = 1; i < profile.length; i++) {
+      if (Math.abs(profile[i][0] - cursorKm) < Math.abs(profile[best][0] - cursorKm)) best = i;
+    }
+    return { seriesIndex: 0, dataIndex: best };
+  });
 
   const option = $derived.by(() => {
     const c = themeColors();
@@ -67,7 +94,7 @@
 </script>
 
 {#if profile}
-  <EChart {option} {height}label="Profil d'altitude du parcours, avec les segments et les ravitaillements" />
+  <EChart {option} {height} {pointer} onaxis={axis} label="Profil d'altitude du parcours, avec les segments et les ravitaillements" />
   {#if segments.length}
     <ul class="legend">
       <li><span class="swatch" style:background="var(--z4)"></span>Montée</li>

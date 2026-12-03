@@ -38,6 +38,9 @@ _EXCLUS = {
     "proposed", "raceway", "bus_guideway", "abandoned", "disused",
 }
 _CAR_FREE = {"path", "footway", "bridleway", "track", "pedestrian", "cycleway"}
+# Voies piétonnes ou cyclables qui peuvent longer une route (trottoir, piste, passage).
+ROADSIDE_CANDIDATES: frozenset[str] = frozenset({"footway", "path", "cycleway"})
+_BORD_DE_ROUTE = {"sidewalk", "crossing"}
 _SMALL = {"residential", "unclassified"}
 _ROAD = {"tertiary", "tertiary_link"}
 _MAJOR = {"secondary", "secondary_link", "primary", "primary_link"}
@@ -54,6 +57,13 @@ _EXCLUS_SERVEUR = (
     "bus_guideway|abandoned|disused|platform|bus_stop|elevator|corridor"
 )
 SATURE = "Le service de cartes est saturé, réessaie dans une minute"
+
+
+def is_roadside_tagged(tags: dict[str, str]) -> bool:
+    """Trottoir ou passage taggé comme tel : il longe ou traverse une route."""
+    if tags.get("highway") not in ROADSIDE_CANDIDATES:
+        return False
+    return any(tags.get(k) in _BORD_DE_ROUTE for k in ("footway", "cycleway", "path"))
 
 
 def classify(tags: dict[str, str]) -> CostClass | None:
@@ -79,6 +89,10 @@ def classify(tags: dict[str, str]) -> CostClass | None:
     )
     if not connu:
         return None
+    # Trottoir ou passage taggé : au bord de la circulation, même s'il est interdit
+    # aux véhicules motorisés. La classe définitive dépend de la route longée (graphe).
+    if is_roadside_tagged(tags):
+        return "small_road"
     # Accès réservé aux piétons ou interdit aux véhicules motorisés.
     if (
         tags.get("motor_vehicle") in _MOTEUR_RESTREINT

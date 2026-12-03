@@ -4,6 +4,7 @@ from coach.parcours.osm import (
     PROFILES,
     ForestIndex,
     classify,
+    is_roadside_tagged,
     overpass_query,
     parse_overpass,
 )
@@ -49,10 +50,27 @@ from coach.parcours.models import ZoneUnavailable
         ({"highway": "service", "motor_vehicle": "no"}, "car_free"),
         ({"highway": "residential", "motorcar": "no"}, "car_free"),
         ({"highway": "residential", "motor_vehicle": "yes"}, "small_road"),
+        ({"highway": "footway", "footway": "sidewalk"}, "small_road"),
+        ({"highway": "footway", "footway": "crossing"}, "small_road"),
+        ({"highway": "path", "footway": "sidewalk"}, "small_road"),
+        ({"highway": "cycleway", "cycleway": "sidewalk"}, "small_road"),
+        ({"highway": "cycleway", "cycleway": "crossing"}, "small_road"),
+        ({"highway": "footway", "footway": "sidewalk", "motor_vehicle": "no"}, "small_road"),
+        ({"highway": "footway", "footway": "sidewalk", "foot": "no"}, None),
+        ({"highway": "footway", "footway": "access_aisle"}, "car_free"),
+        # Tag ignoré hors des voies candidates (piétonnes ou cyclables).
+        ({"highway": "residential", "footway": "sidewalk"}, "small_road"),
     ],
 )
 def test_classify(tags, expected):
     assert classify(tags) == expected
+
+
+def test_is_roadside_tagged():
+    assert is_roadside_tagged({"highway": "footway", "footway": "sidewalk"})
+    assert is_roadside_tagged({"highway": "path", "path": "crossing"})
+    assert not is_roadside_tagged({"highway": "footway"})
+    assert not is_roadside_tagged({"highway": "residential", "footway": "sidewalk"})
 
 
 def test_profiles_never_favour_roads():

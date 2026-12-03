@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from coach.analysis.gpx import _NO_ELE, ProfilePoint, profile, waypoints
 from coach.analysis.race_guide import RaceGuide, build_race_guide
 from coach.analysis.race_plan import AidStation, RaceBasis, RacePlan, RaceSettings, build_race_plan
+from coach.analysis.zones import HrZoneName, Zones
 from coach.export.garmin_workout import race_phases_to_workout_json, race_to_workout_json
 from coach.garmin.port import GarminAuthRequired, GarminPort, GarminRateLimited, GarminUnavailable
 from coach.llm.prompts import race_text
@@ -50,8 +51,25 @@ class RaceView(BaseModel):
     updated_at: datetime | None = None  # date de la copie stockée pour le mobile
 
 
-def _capture_basis(garmin: GarminPort) -> RaceBasis:
+def _snapshot_hr(repo: Repo) -> dict[HrZoneName, tuple[int, int]] | None:
+    """Zones FC du dernier instantané, ou None s'il n'y en a pas ou si ses zones sont illisibles."""
+    last = repo.latest_snapshot()
+    if last is None:
+        return None
+    try:
+        return Zones.model_validate_json(last.zones_json).hr
+    except ValueError:
+        return None
+
+
+def _capture_basis(repo: Repo, garmin: GarminPort) -> RaceBasis:
+    """Base de calcul : prédictions et allure seuil lues sur Garmin, zones FC du dernier instantané.
+
+    Ce sont les zones des séances, avec la FC repos retenue (saisie, nuits portées…) : la FC repos brute
+    de Garmin, souvent vide, ne sert qu'en l'absence d'instantané.
+    """
     m = garmin.metrics()
+    hr = _snapshot_hr(repo)
     return RaceBasis(
         captured_on=garmin.today(),
         pred_5k_s=m.pred_5k_s,
@@ -59,7 +77,7 @@ def _capture_basis(garmin: GarminPort) -> RaceBasis:
         pred_half_s=m.pred_half_s,
         pred_marathon_s=m.pred_marathon_s,
         threshold_pace_s_km=m.threshold_pace_s_km,
-        hr=zones_from_metrics(m).hr,
+        hr=hr if hr is not None else zones_from_metrics(m).hr,
     )
 
 
@@ -192,7 +210,7 @@ def _get_or_create(repo: Repo, garmin: GarminPort, goal: Goal) -> RaceStrategy:
         RaceStrategy(
             goal_id=goal.id,
             settings_json=settings.model_dump_json(),
-            basis_json=_capture_basis(garmin).model_dump_json(),
+            basis_json=_capture_basis(repo, garmin).model_dump_json(),
         )
     )
 
@@ -218,7 +236,7 @@ def refresh_basis(repo: Repo, garmin: GarminPort, goal_id: int) -> RaceView:
     """Recapture la base de calcul depuis Garmin."""
     goal = _get_goal(repo, goal_id)
     strategy = _get_or_create(repo, garmin, goal)
-    strategy.basis_json = _capture_basis(garmin).model_dump_json()
+    strategy.basis_json = _capture_basis(repo, garmin).model_dump_json()
     return _view(repo, repo.update(strategy), goal, garmin.today())
 
 

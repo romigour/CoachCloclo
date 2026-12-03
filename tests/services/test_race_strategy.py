@@ -4,9 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from coach.analysis.race_plan import AidStation, RaceSettings
+from coach.analysis.race_plan import AidStation, RaceBasis, RaceSettings
+from coach.analysis.zones import Zones, hr_zones
 from coach.garmin.port import FakeGarminClient, GarminUnavailable, Metrics
-from coach.plan.models import GpxFile
+from coach.plan.models import AthleteSnapshot, GpxFile
 from coach.services import CoachError
 from coach.llm.provider import FakeLLMProvider
 from coach.services.goals import GoalError, GoalInput, add_goal, remove_goal
@@ -427,3 +428,56 @@ def test_export_unpaced_phases_is_a_coach_error(repo, coach_home, garmin, monkey
     set_target(repo, goal, 3000)
     with pytest.raises(CoachError, match="montre"):
         export_race(repo, garmin, goal.id)
+
+
+def add_snapshot(repo, garmin, hr_rest=50, zones_json=None):
+    zones = Zones(pace=None, hr=hr_zones(190, hr_rest), source=["karvonen"])
+    return repo.add(
+        AthleteSnapshot(
+            date=garmin.today(), hr_max=190, hr_rest=hr_rest, zones_json=zones_json or zones.model_dump_json()
+        )
+    )
+
+
+def basis(repo, goal):
+    return RaceBasis.model_validate_json(repo.race_strategy(goal.id).basis_json)
+
+
+def test_basis_takes_hr_zones_from_snapshot_when_garmin_rest_missing(repo, coach_home, garmin):
+    goal = make_goal(repo, garmin)
+    add_snapshot(repo, garmin, hr_rest=50)
+    garmin._metrics = Metrics(hr_max=190, hr_rest=None, pred_10k_s=2880)
+    get_race_view(repo, garmin, goal.id)
+    assert basis(repo, goal).hr == hr_zones(190, 50)
+
+
+def test_snapshot_zones_win_over_garmin_rest(repo, coach_home, garmin):
+    goal = make_goal(repo, garmin)
+    add_snapshot(repo, garmin, hr_rest=45)  # ex. saisie manuelle
+    get_race_view(repo, garmin, goal.id)  # Garmin donne 50
+    assert basis(repo, goal).hr == hr_zones(190, 45)
+
+
+def test_refresh_basis_uses_snapshot_when_garmin_rest_missing(repo, coach_home, garmin):
+    goal = make_goal(repo, garmin)
+    get_race_view(repo, garmin, goal.id)
+    add_snapshot(repo, garmin, hr_rest=48)
+    garmin._metrics = Metrics(hr_max=190, hr_rest=None, pred_10k_s=2400)
+    refresh_basis(repo, garmin, goal.id)
+    assert basis(repo, goal).hr == hr_zones(190, 48)
+    assert basis(repo, goal).pred_10k_s == 2400
+
+
+def test_basis_without_snapshot_and_garmin_rest_keeps_error(repo, coach_home, garmin):
+    goal = make_goal(repo, garmin)
+    assert repo.latest_snapshot() is None
+    garmin._metrics = Metrics(hr_max=190, hr_rest=None)
+    with pytest.raises(CoachError, match="FC repos inconnue : synchronise ta montre avec Garmin Connect"):
+        get_race_view(repo, garmin, goal.id)
+
+
+def test_unreadable_snapshot_zones_fall_back_on_garmin(repo, coach_home, garmin):
+    goal = make_goal(repo, garmin)
+    add_snapshot(repo, garmin, zones_json="pas du json")
+    get_race_view(repo, garmin, goal.id)  # Garmin : hr_rest=50
+    assert basis(repo, goal).hr == hr_zones(190, 50)

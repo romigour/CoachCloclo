@@ -852,7 +852,15 @@ const rawApi = {
     del<{ status: string }>(`/parcours/packs/${encodeURIComponent(id)}${refuser ? "?refuser=1" : ""}`),
   packBuild: (req: { nom: string; lat: number; lon: number; cote_km: number }) =>
     post<{ id: string }>("/parcours/packs/build", req),
-  packJob: () => get<PackJob>("/parcours/packs/job"),
+  /** `null` quand aucune tâche n'existe (l'endpoint répond 404). */
+  packJob: async (): Promise<PackJob | null> => {
+    try {
+      return await get<PackJob>("/parcours/packs/job");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
   packCancel: () => del<{ status: string }>("/parcours/packs/job"),
   packProposal: (id: string) => get<{ url: string; toml: string }>(`/parcours/packs/${encodeURIComponent(id)}/proposal`),
 };

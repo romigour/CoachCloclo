@@ -22,7 +22,11 @@ describe("formats", () => {
     expect(fmtCentre([48.6921, 6.1844])).toBe("48,69° N · 6,18° E");
     expect(fmtCentre([-33.9, -70.6])).toBe("33,90° S · 70,60° O");
   });
-  it("tailleEstimee", () => expect(tailleEstimee(30)).toBe("≈ 24 Mo"));
+  it("tailleEstimee", () => {
+    expect(tailleEstimee(20)).toBe("≈ 11 Mo");
+    expect(tailleEstimee(30)).toBe("≈ 24 Mo");
+    expect(tailleEstimee(40)).toBe("≈ 42 Mo");
+  });
   it("STATUS_LABEL", () => {
     expect(STATUS_LABEL.installed).toBe("À jour");
     expect(STATUS_LABEL.local).toBe("Local · non publié");

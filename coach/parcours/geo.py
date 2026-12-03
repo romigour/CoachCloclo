@@ -26,6 +26,10 @@ class LocalProjection:
     def to_xy(self, lat: float, lon: float) -> tuple[float, float]:
         return (lon - self.lon0) * self._kx, (lat - self.lat0) * self._ky
 
+    def to_xy_np(self, lats, lons):
+        """`to_xy` pour des tableaux numpy (ou des scalaires)."""
+        return (lons - self.lon0) * self._kx, (lats - self.lat0) * self._ky
+
     def to_latlon(self, x: float, y: float) -> tuple[float, float]:
         return self.lat0 + y / self._ky, self.lon0 + x / self._kx
 

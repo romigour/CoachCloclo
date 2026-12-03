@@ -493,7 +493,10 @@
   .map-progress .bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
 
   .detail { flex: none; padding: 12px 18px 6px; border-top: 1px solid var(--border); }
-  .detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+  /* boutons serrés entre eux (10 px) ; stats et groupe de boutons aérés par une marge */
+  .detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .detail-head > .stat, .detail-head > .nav-btns, .detail-head > .stat + .gpx { margin-left: 10px; }
+  .detail-head > .title + .stat { margin-left: 0; } /* en étroit, la 1re stat ouvre la ligne */
   .detail-head .title { display: flex; flex-direction: column; line-height: 1.2; margin-right: auto; }
   .detail-head .eyebrow { font-size: 12px; font-weight: 600; color: var(--muted); }
   .detail-head .title strong { font-family: var(--font-display); font-size: 20px; font-weight: 800; }

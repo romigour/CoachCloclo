@@ -68,6 +68,8 @@
       error = null;
     } catch (e) {
       error = e;
+      // vue d'un autre objectif : son guide induirait en erreur et ses conseils viseraient l'objectif choisi
+      if (view && view.goal_id !== goal.id) [view, draft] = [null, null];
       report?.(e);
     } finally {
       busy = null;

@@ -103,3 +103,42 @@ export function kmMarks(geometry: [number, number][]): ({ km: number } & LatLon)
   }
   return marks;
 }
+
+/** Point d'une ligne plane (pixels) le plus proche de `p` : segment `seg`, position `t` (0 à 1) sur ce segment, distance. */
+export function nearestOnLine(line: [number, number][], p: [number, number]): { dist: number; seg: number; t: number } | null {
+  let best: { dist: number; seg: number; t: number } | null = null;
+  for (let i = 1; i < line.length; i++) {
+    const [ax, ay] = line[i - 1];
+    const dx = line[i][0] - ax;
+    const dy = line[i][1] - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? Math.min(1, Math.max(0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2)) : 0;
+    const dist = Math.hypot(p[0] - (ax + t * dx), p[1] - (ay + t * dy));
+    if (!best || dist < best.dist) best = { dist, seg: i - 1, t };
+  }
+  return best;
+}
+
+/** Distance (m) parcourue le long du tracé jusqu'à la position `t` du segment `seg`. */
+export function alongM(geometry: [number, number][], seg: number, t: number): number {
+  let done = 0;
+  for (let i = 1; i <= seg; i++) done += distanceM(geometry[i - 1], geometry[i]);
+  return seg + 1 < geometry.length ? done + t * distanceM(geometry[seg], geometry[seg + 1]) : done;
+}
+
+/** Longueur totale (m) du tracé. */
+export function lengthM(geometry: [number, number][]): number {
+  return alongM(geometry, geometry.length - 1, 0);
+}
+
+/** Km du profil → mètres le long du tracé, en proportion (les deux longueurs diffèrent un peu). */
+export function profileKmToM(km: number, profileTotalKm: number, geometryM: number): number {
+  if (profileTotalKm <= 0) return 0;
+  return Math.min(geometryM, Math.max(0, (km / profileTotalKm) * geometryM));
+}
+
+/** Mètres le long du tracé → km du profil, en proportion. */
+export function mToProfileKm(m: number, geometryM: number, profileTotalKm: number): number {
+  if (geometryM <= 0) return 0;
+  return Math.min(profileTotalKm, Math.max(0, (m / geometryM) * profileTotalKm));
+}

@@ -58,3 +58,13 @@ it("onaxis ignore le curseur piloté par pointer (souris hors du graphique)", ()
   handlers.updateAxisPointer({ axesInfo: [{ value: 3.25 }] });
   expect(onaxis).not.toHaveBeenCalled();
 });
+
+it("onaxis reçoit null quand la souris passe hors de la zone tracée (étiquettes d'axes)", () => {
+  const onaxis = vi.fn();
+  render(EChart, { option: {}, label: "L", onaxis });
+  fireEvent.mouseEnter(screen.getByRole("img"));
+  handlers.updateAxisPointer({ axesInfo: [{ value: 3.25 }] });
+  handlers.updateAxisPointer({ axesInfo: [] });
+  handlers.updateAxisPointer({ axesInfo: [] });
+  expect(onaxis.mock.calls).toEqual([[3.25], [null]]);
+});

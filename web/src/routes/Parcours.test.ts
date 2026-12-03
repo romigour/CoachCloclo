@@ -675,3 +675,11 @@ test("changer de proposition efface le curseur", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Proposition suivante" }));
   expect(map().dataset.cursor).toBe("");
 });
+
+test("proposition sans profil d'altitude : survoler le tracé n'affiche aucun point", async () => {
+  states = [done([prop("p1", { profile: [] })])];
+  render(Parcours);
+  await generate();
+  await fireEvent(map(), new CustomEvent("maphover", { detail: halfway() }));
+  expect(map().dataset.cursor).toBe("");
+});

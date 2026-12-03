@@ -1,5 +1,6 @@
 import time
 
+import numpy as np
 import pytest
 
 import coach.parcours.graph as graph_mod
@@ -15,7 +16,7 @@ from coach.parcours.graph import (
     snap,
 )
 from coach.parcours.models import JobCancelled, ParcoursError
-from coach.parcours.osm import ForestIndex, OsmData
+from coach.parcours.osm import ForestIndex, OsmData, classify
 from coach.parcours.zone import _fusionner
 from tests.parcours.factories import (
     CENTER,
@@ -236,6 +237,103 @@ def test_forest_share():
     assert g.edges[0].forest_share == pytest.approx(0.5, abs=0.05)
 
 
+PRIMARY = {"highway": "primary"}
+RESID = {"highway": "residential"}
+SIDEWALK = {"highway": "footway", "footway": "sidewalk"}
+
+
+def _cls_by_way(osm: OsmData) -> dict[int, str]:
+    return {e.way_id: e.cls for e in build_graph(osm, FlatGrid(0)).edges}
+
+
+def test_path_along_road_takes_road_class():
+    osm = OsmData(
+        [way(1, [1, 2], [(0, 0), (400, 0)], PRIMARY), way(2, [3, 4], [(0, 8), (400, 8)])], []
+    )
+    assert _cls_by_way(osm)[2] == "major_road"
+
+
+def test_path_40m_from_road_stays_car_free():
+    osm = OsmData(
+        [way(1, [1, 2], [(0, 0), (400, 0)], PRIMARY), way(2, [3, 4], [(0, 40), (400, 40)])], []
+    )
+    assert _cls_by_way(osm)[2] == "car_free"
+
+
+def test_path_leaving_road_stays_car_free():
+    osm = OsmData(
+        [
+            way(1, [1, 2, 3], [(0, 0), (200, 0), (400, 0)], PRIMARY),
+            way(2, [2, 4], [(200, 0), (200, 300)]),
+        ],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "car_free"
+
+
+def test_long_path_crossing_road_stays_car_free():
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(-500, 0), (500, 0)], PRIMARY),
+            way(2, [3, 4], [(0, -300), (0, 300)]),  # pas de nœud partagé
+        ],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "car_free"
+
+
+def test_sidewalk_ending_on_boulevard_is_small_road():
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (400, 0)], RESID),
+            way(3, [5, 6], [(400, -200), (400, 200)], PRIMARY),
+            way(2, [3, 4], [(0, 8), (392, 8)]),
+        ],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "small_road"
+
+
+def test_path_along_service_road_stays_car_free():
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (400, 0)], {"highway": "service"}),
+            way(2, [3, 4], [(0, 8), (400, 8)]),
+        ],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "car_free"
+
+
+def test_tagged_sidewalk_without_road_is_small_road():
+    osm = OsmData([way(2, [3, 4], [(0, 8), (400, 8)], SIDEWALK)], [])
+    assert _cls_by_way(osm)[2] == "small_road"
+
+
+def test_tagged_sidewalk_along_primary_is_major_road():
+    osm = OsmData(
+        [way(1, [1, 2], [(0, 0), (400, 0)], PRIMARY), way(2, [3, 4], [(0, 8), (400, 8)], SIDEWALK)],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "major_road"
+
+
+def test_path_along_road_only_reclassified_where_it_runs_alongside():
+    # Longe la route sur 400 m puis s'en écarte : coupé au nœud 9, partagé avec un autre chemin.
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (400, 0)], PRIMARY),
+            way(2, [3, 9, 4], [(0, 8), (400, 8), (400, 400)]),
+            way(5, [9, 6], [(400, 8), (600, 8)]),
+        ],
+        [],
+    )
+    g = build_graph(osm, FlatGrid(0))
+    cls = {(e.way_id, round(e.length_m)): e.cls for e in g.edges}
+    assert cls[(2, 400)] == "major_road"
+    assert cls[(2, 392)] == "car_free"
+
+
 def test_partially_covered_way_is_cut():
     # Altitude disponible seulement pour x ≤ 250 m.
     grid = FlatGrid(0, covered=lambda lat, lon: xy(lat, lon)[0] <= 250)
@@ -286,16 +384,30 @@ def test_build_performance_grid(monkeypatch):
     ways = []
     for i in range(n):
         ways.append(
-            way(1000 + i, [i * n + j for j in range(n)], [(j * step, i * step) for j in range(n)])
+            way(
+                1000 + i,
+                [i * n + j for j in range(n)],
+                [(j * step, i * step) for j in range(n)],
+                RESID,
+            )
         )
         ways.append(
             way(2000 + i, [j * n + i for j in range(n)], [(i * step, j * step) for j in range(n)])
+        )
+        # Trottoir non taggé à 8 m au nord de chaque route horizontale (nœuds propres).
+        ways.append(
+            way(
+                3000 + i,
+                [100_000 + i * n + j for j in range(n)],
+                [(j * step, i * step + 8) for j in range(n)],
+            )
         )
     t0 = time.perf_counter()
     g = build_graph(OsmData(ways, []), RampGrid(0.01))
     # Borne large (machine chargée) : un coût quadratique la dépasserait de loin.
     assert time.perf_counter() - t0 < 60
-    assert len(g.edges) == 2 * n * (n - 1)
+    assert len(g.edges) == 2 * n * (n - 1) + n
+    assert {e.cls for e in g.edges if e.way_id >= 3000} == {"small_road"}
     # L'accroche n'examine que les arêtes voisines (index spatial), jamais tout le graphe.
     examined = []
     real = graph_mod._nearest_on_edge
@@ -379,10 +491,13 @@ def _reference_build(osm, elevation, forests):
 
     from coach.parcours.geo import resample
     from coach.parcours.graph import _length, _oneway, _up_down
-    from coach.parcours.osm import classify
+    from coach.parcours.osm import ROADSIDE_CANDIDATES, is_roadside_tagged
+    from coach.parcours.roadside import ROAD_LEVEL, RoadIndex, roadside_class
 
     kept = [(w, c) for w in osm.ways if (c := classify(w.tags)) is not None
             and len(w.nodes) >= 2 and len(w.nodes) == len(w.coords)]
+    roads = RoadIndex([(w.coords, c) for w, c in kept
+                       if c in ROAD_LEVEL and not is_roadside_tagged(w.tags)])
     usage = Counter(n for w, _ in kept for n in w.nodes)
     edges = []
     for w, cls in kept:
@@ -411,7 +526,14 @@ def _reference_build(osm, elevation, forests):
             points[-1] = (*coords[-1], points[-1][2])
             up, down = _up_down(points)
             forest = sum(forests.contains(p[0], p[1]) for p in points) / len(points)
-            edges.append((nodes, length, up, down, cls, forest, w.id, points, sens != 0))
+            edge_cls = cls
+            tagged = is_roadside_tagged(w.tags)
+            if tagged or (cls == "car_free" and w.tags.get("highway") in ROADSIDE_CANDIDATES):
+                levels = roads.levels_near(
+                    np.array([p[0] for p in points]), np.array([p[1] for p in points])
+                )
+                edge_cls = roadside_class(levels, tagged) or cls
+            edges.append((nodes, length, up, down, edge_cls, forest, w.id, points, sens != 0))
     return edges
 
 
@@ -439,8 +561,11 @@ def test_vectorised_build_matches_scalar_reference_on_real_zone():
     assert len(g.edges) == len(ref) > 1000
     assert any(r[5] > 0 for r in ref)  # la zone a des forêts
     forest_diffs = 0
+    cls_diffs = 0
     for e, (nodes, length, up, down, cls, forest, way_id, points, oneway) in zip(g.edges, ref):
-        assert (e.u, e.v, e.cls, e.way_id, e.oneway) == (*nodes, cls, way_id, oneway)
+        assert (e.u, e.v, e.way_id, e.oneway) == (*nodes, way_id, oneway)
+        # Points interpolés à 1e-4 m près : une arête pile à un seuil peut basculer.
+        cls_diffs += e.cls != cls
         assert e.length_m == pytest.approx(length, abs=1e-6)
         assert e.up_m == pytest.approx(up, abs=1e-6)
         assert e.down_m == pytest.approx(down, abs=1e-6)
@@ -453,3 +578,7 @@ def test_vectorised_build_matches_scalar_reference_on_real_zone():
         for p, q in zip(e.points, points):
             assert haversine_m(p[:2], q[:2]) < 1e-4 and p[2] == pytest.approx(q[2], abs=1e-6)
     assert forest_diffs <= len(ref) // 1000
+    assert cls_diffs <= len(ref) // 1000
+    # La zone réelle a des chemins en bord de route : le reclassement s'y applique.
+    raw = {w.id: classify(w.tags) for w in osm.ways}
+    assert sum(e.cls != raw[e.way_id] for e in g.edges) > 0

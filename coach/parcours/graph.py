@@ -14,7 +14,16 @@ import numpy as np
 
 from coach.parcours.geo import R_TERRE_M, LocalProjection, haversine_m
 from coach.parcours.models import JobCancelled, ParcoursError
-from coach.parcours.osm import CostClass, ForestIndex, OsmData, classify
+from coach.parcours.osm import (
+    ROADSIDE_CANDIDATES,
+    CostClass,
+    ForestIndex,
+    OsmData,
+    OsmWay,
+    classify,
+    is_roadside_tagged,
+)
+from coach.parcours.roadside import LEVEL_CLASS, ROAD_LEVEL, RoadIndex, roadside_levels
 
 SAMPLE_STEP_M = 20
 SNAP_MAX_M = 300
@@ -262,7 +271,8 @@ def build_graph(
     CANCEL_POLL_WAYS voies, puis arêtes).
 
     Le rééchantillonnage (un point tous les 20 m depuis le début de l'arête dans son
-    sens de parcours), l'altitude, le dénivelé et la part en forêt sont calculés en
+    sens de parcours), l'altitude, le dénivelé, la part en forêt et le reclassement des
+    chemins en bord de route (`coach.parcours.roadside`) sont calculés en
     une fois pour toute la zone (numpy) : la zone d'une boucle de 60 km en ville
     compte des centaines de milliers de voies.
     """
@@ -386,6 +396,8 @@ def build_graph(
     else:
         forest = np.zeros(len(pa))
 
+    edge_cls = _roadside_classes(kept, pieces, keep_idx, n_pts, plat, plon)
+
     lat_l, lon_l, alt_l = plat.tolist(), plon.tolist(), alt.tolist()
     off_l = off.tolist()
     for e, i in enumerate(keep_idx.tolist()):
@@ -393,7 +405,7 @@ def build_graph(
         if not edge_ok[e]:
             continue
         p = pieces[i]
-        w, cls = kept[p.way]
+        w, _ = kept[p.way]
         s, t = off_l[e], off_l[e + 1]
         u, v = (p.v, p.u) if p.reverse else (p.u, p.v)
         graph.add_edge(
@@ -404,7 +416,7 @@ def build_graph(
                 length_m=float(length[e]),
                 up_m=float(up[e]),
                 down_m=float(down[e]),
-                cls=cls,
+                cls=edge_cls[e],
                 forest_share=float(forest[e]),
                 name=w.tags.get("name"),
                 way_id=w.id,
@@ -413,6 +425,41 @@ def build_graph(
             )
         )
     return graph
+
+
+def _roadside_classes(
+    kept: list[tuple[OsmWay, CostClass]],
+    pieces: list[_Piece],
+    keep_idx: np.ndarray,
+    n_pts: np.ndarray,
+    plat: np.ndarray,
+    plon: np.ndarray,
+) -> list[CostClass]:
+    """Classe de chaque arête gardée : un trottoir ou une piste qui longe une route
+    ouverte aux voitures prend la classe de cette route (voir `roadside_levels`)."""
+    classes: list[CostClass] = [kept[pieces[i].way][1] for i in keep_idx.tolist()]
+    tagged_w = np.array([is_roadside_tagged(w.tags) for w, _ in kept], dtype=bool)
+    cand_w = tagged_w | np.array(
+        [c == "car_free" and w.tags.get("highway") in ROADSIDE_CANDIDATES for w, c in kept],
+        dtype=bool,
+    )
+    wi = np.array([pieces[i].way for i in keep_idx.tolist()], dtype=np.int64)
+    cand = cand_w[wi]
+    if not cand.any():
+        return classes
+    # Un trottoir taggé est classé petite route mais n'est pas une route ouverte aux voitures.
+    index = RoadIndex(
+        [(w.coords, c) for (w, c), t in zip(kept, tagged_w) if c in ROAD_LEVEL and not t]
+    )
+    ce = np.flatnonzero(cand)
+    mask = np.repeat(cand, n_pts)
+    levels = index.levels_near(plat[mask], plon[mask])
+    starts = np.concatenate(([0], np.cumsum(n_pts[ce])[:-1]))
+    chosen = roadside_levels(levels, starts, tagged_w[wi][ce])
+    for e, lv in zip(ce.tolist(), chosen.tolist()):
+        if lv:
+            classes[e] = LEVEL_CLASS[lv]
+    return classes
 
 
 def component_with(graph: Graph, node: int) -> Graph:

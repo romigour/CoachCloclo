@@ -5,6 +5,7 @@ from coach.parcours.roadside import (
     ROADSIDE_RADIUS_M,
     RoadIndex,
     roadside_class,
+    roadside_levels,
 )
 from tests.parcours.factories import pt, xy
 
@@ -94,3 +95,11 @@ def test_roadside_class_untagged():
 def test_roadside_class_tagged():
     assert roadside_class(np.array([0, 0]), tagged=True) == "small_road"
     assert roadside_class(np.array([0, 3, 3]), tagged=True) == "major_road"
+
+
+def test_roadside_levels_matches_per_edge_rule():
+    edges = [[0, 1, 1, 1, 1], [0, 0, 1, 1, 0], [1, 1, 1, 1, 3], [2, 2, 3, 3, 0], [0, 0], [0, 3, 3]]
+    tagged = [False, False, False, False, True, True]
+    levels = np.array([lv for e in edges for lv in e])
+    starts = np.cumsum([0] + [len(e) for e in edges[:-1]])
+    assert roadside_levels(levels, starts, np.array(tagged)).tolist() == [1, 0, 1, 3, 1, 3]

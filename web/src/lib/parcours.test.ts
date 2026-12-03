@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { bearing, distanceM, fmtKm, fmtShare, kmMarks, pointAt } from "./parcours";
+import { alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM } from "./parcours";
 
 test("formats français", () => {
   expect(fmtKm(12.2)).toBe("12,2 km");
@@ -27,4 +27,34 @@ test("bornes tous les kilomètres", () => {
 test("point le long du tracé", () => {
   expect(pointAt(line, 500)).toMatchObject({ lat: 0, heading: expect.closeTo(90) });
   expect(pointAt(line, 10000)).toBeNull();
+});
+
+test("nearestOnLine projette sur le segment le plus proche", () => {
+  const line: [number, number][] = [[0, 0], [10, 0], [10, 10]];
+  expect(nearestOnLine(line, [4, 3])).toEqual({ dist: 3, seg: 0, t: 0.4 });
+  expect(nearestOnLine(line, [12, 5])).toEqual({ dist: 2, seg: 1, t: 0.5 });
+  expect(nearestOnLine(line, [-5, 0])).toEqual({ dist: 5, seg: 0, t: 0 });
+});
+
+test("nearestOnLine : moins de 2 points → null ; segment nul sans NaN", () => {
+  expect(nearestOnLine([[1, 1]], [0, 0])).toBeNull();
+  expect(nearestOnLine([[0, 0], [0, 0], [10, 0]], [5, 1])).toEqual({ dist: 1, seg: 1, t: 0.5 });
+});
+
+test("alongM et lengthM cumulent les distances haversine", () => {
+  const g: [number, number][] = [[48.84, 2.43], [48.85, 2.44], [48.84, 2.43]];
+  const d = distanceM(g[0], g[1]);
+  expect(lengthM(g)).toBeCloseTo(2 * d, 6);
+  expect(alongM(g, 1, 0.5)).toBeCloseTo(1.5 * d, 6);
+  expect(alongM(g, 0, 0)).toBe(0);
+});
+
+test("conversion km du profil ↔ mètres du tracé, en proportion et bornée", () => {
+  expect(profileKmToM(6.1, 12.2, 2000)).toBeCloseTo(1000, 6);
+  expect(profileKmToM(20, 12.2, 2000)).toBe(2000);
+  expect(profileKmToM(-1, 12.2, 2000)).toBe(0);
+  expect(profileKmToM(3, 0, 2000)).toBe(0);
+  expect(mToProfileKm(1000, 2000, 12.2)).toBeCloseTo(6.1, 6);
+  expect(mToProfileKm(5000, 2000, 12.2)).toBe(12.2);
+  expect(mToProfileKm(10, 0, 12.2)).toBe(0);
 });

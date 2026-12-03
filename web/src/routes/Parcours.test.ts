@@ -505,3 +505,13 @@ test("menu Options : se ferme au clic ailleurs et sur Échap", async () => {
   expect(screen.queryByRole("button", { name: "Vider le cache des zones" })).toBeNull();
   expect(toggle).toHaveFocus();
 });
+
+test("menu Options : lien vers les packs de cartes, avant « Vider le cache des zones »", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  const link = screen.getByRole("link", { name: "Packs de cartes…" });
+  expect(link).toHaveAttribute("href", "#/parcours/packs");
+  const menu = document.getElementById("parcours-options")!;
+  const items = [...menu.querySelectorAll("a, button")].map((e) => e.textContent?.trim());
+  expect(items).toEqual(["Packs de cartes…", "Vider le cache des zones"]);
+});

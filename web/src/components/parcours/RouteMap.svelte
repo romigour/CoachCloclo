@@ -4,7 +4,7 @@
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
   import type { LatLon, RouteProposal } from "../../lib/api";
-  import { kmMarks, pointAt, ROUTE_COLOR } from "../../lib/parcours";
+  import { alongM, kmMarks, nearestOnLine, pointAt, ROUTE_COLOR } from "../../lib/parcours";
 
   let {
     start,
@@ -14,6 +14,8 @@
     zone = null,
     onpick,
     onselect,
+    cursorM = null,
+    onhover,
   }: {
     start: LatLon | null;
     end: LatLon | null;
@@ -24,7 +26,13 @@
     onpick: (p: LatLon) => void;
     /** Clic sur le numéro d'une proposition. */
     onselect?: (id: string) => void;
+    /** Point survolé sur le profil : distance (m) le long du tracé choisi. */
+    cursorM?: number | null;
+    /** Survol du tracé choisi (à 15 px au plus) : distance (m) le long du tracé, null en dehors. */
+    onhover?: (m: number | null) => void;
   } = $props();
+
+  const HOVER_PX = 15;
 
   const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   const ATTRIBUTION = "© contributeurs OpenStreetMap";
@@ -36,6 +44,11 @@
   let map = $state.raw<Leaflet.Map | null>(null);
   let loadError = $state(false);
   let layers: Leaflet.LayerGroup | null = null;
+  // Couche à part pour le point survolé : il bouge sans redessiner les tracés.
+  let cursorLayer = $state.raw<Leaflet.LayerGroup | null>(null);
+  // Tracé choisi, lu par le survol (hors réactivité) ; dernière valeur émise, pour ne pas répéter null.
+  let hoverGeometry: [number, number][] | null = null;
+  let lastHover: number | null = null;
   let destroyed = false;
   let fitted: string | null = null; // tracé sur lequel la vue a été cadrée
   let chosenBounds: Leaflet.LatLngBounds | null = null;
@@ -53,6 +66,20 @@
       else m.setView([46.6, 2.4], 6); // France entière
       m.on("click", (e: Leaflet.LeafletMouseEvent) => onpick({ lat: round(e.latlng.lat), lon: round(e.latlng.lng) }));
       layers = lib.layerGroup().addTo(m);
+      cursorLayer = lib.layerGroup().addTo(m);
+      m.on("mousemove", (e: Leaflet.LeafletMouseEvent) => {
+        const near = hoverGeometry
+          ? nearestOnLine(
+              hoverGeometry.map(([lat, lon]) => {
+                const pt = m.latLngToContainerPoint([lat, lon]);
+                return [pt.x, pt.y] as [number, number];
+              }),
+              [e.containerPoint.x, e.containerPoint.y],
+            )
+          : null;
+        emitHover(near && hoverGeometry && near.dist <= HOVER_PX ? alongM(hoverGeometry, near.seg, near.t) : null);
+      });
+      m.on("mouseout", () => emitHover(null));
       // La carte change de taille (bandeau de détail, rotation, fenêtre) : Leaflet doit le savoir,
       // et le tracé choisi est recadré.
       if (typeof ResizeObserver !== "undefined") {
@@ -74,6 +101,12 @@
     resizes?.disconnect();
     map?.remove();
   });
+
+  function emitHover(at: number | null) {
+    if (at === null && lastHover === null) return;
+    lastHover = at;
+    onhover?.(at);
+  }
 
   const round = (x: number) => Math.round(x * 1e6) / 1e6;
 
@@ -98,6 +131,7 @@
       lib.polyline(p.geometry, { color: GREY, weight: 3.5, opacity: 0.75, interactive: false }).addTo(layers);
     }
     const chosen = proposals.find((p) => p.id === selected);
+    hoverGeometry = chosen && chosen.geometry.length > 1 ? chosen.geometry : null;
     if (chosen) {
       // liseré blanc sous le tracé : il se détache aussi sur les zones sombres (forêt, eau)
       lib.polyline(chosen.geometry, { color: "#ffffff", weight: 9, opacity: 0.95, interactive: false }).addTo(layers);
@@ -170,6 +204,23 @@
       .bindTooltip(label, { direction: "top", offset: [0, -8] })
       .addTo(layers!);
   }
+
+  // Point survolé sur le profil, sur le tracé choisi (au-delà de la fin : dernier point).
+  $effect(() => {
+    const lib = L;
+    const group = cursorLayer;
+    if (!lib || !group) return;
+    group.clearLayers();
+    const chosen = proposals.find((p) => p.id === selected);
+    if (cursorM == null || !chosen?.geometry.length) return;
+    const pt = pointAt(chosen.geometry, cursorM);
+    const last = chosen.geometry[chosen.geometry.length - 1];
+    lib
+      .circleMarker(pt ? [pt.lat, pt.lon] : last, {
+        radius: 7, color: "#ffffff", weight: 3, fillColor: ROUTE_COLOR, fillOpacity: 1, interactive: false,
+      })
+      .addTo(group);
+  });
 
   // Départ placé hors de la vue (recherche, « Ma position ») : la carte s'y déplace.
   $effect(() => {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, ApiError, type JobState, type LatLon, type RouteRequest } from "../lib/api";
-  import { fmtKm, fmtShare, loopZone, requestSummary, STAGES, STEPS } from "../lib/parcours";
+  import { fmtKm, fmtShare, lengthM, loopZone, mToProfileKm, profileKmToM, requestSummary, STAGES, STEPS } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
@@ -105,6 +105,14 @@
   const selectedIndex = $derived(proposals.findIndex((p) => p.id === selectedId));
   const selected = $derived(proposals[selectedIndex] ?? null);
   const profile = $derived(selected ? selected.profile.map((p): [number, number] => [p.km, p.ele_m]) : null);
+  // Km survolé (profil ou tracé sur la carte), rattaché à sa proposition : changer de proposition l'efface.
+  let hover = $state<{ id: string; km: number } | null>(null);
+  const hoverKm = $derived(hover && hover.id === selectedId ? hover.km : null);
+  const geometryM = $derived(selected ? lengthM(selected.geometry) : 0);
+  const profileTotalKm = $derived(selected?.profile.at(-1)?.km ?? 0);
+  function hoverAt(km: number | null) {
+    hover = km === null || !selectedId ? null : { id: selectedId, km };
+  }
   const mode = $derived<"form" | "running" | "results">(
     running ? "running" : job?.status === "done" && !editing ? "results" : "form",
   );
@@ -373,7 +381,9 @@
 
   <div class="mapcol">
     <div class="map">
-      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} onpick={pick} onselect={(id) => (selectedId = id)} />
+      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} onpick={pick} onselect={(id) => (selectedId = id)}
+        cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
+        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} />
       {#if mode === "form"}
         <p class="map-hint"><Icon name="pointer" size={16} />{hint}</p>
       {:else if mode === "running"}
@@ -403,7 +413,7 @@
           <a class="button primary gpx" href={api.parcoursGpxUrl(job.id, selected.id)} download><Icon name="download" />Télécharger le GPX</a>
           {#key `${job.id}/${selected.id}`}<SendToWatch jobId={job.id} proposal={selected} />{/key}
         </div>
-        <ElevationProfile {profile} segments={[]} stations={[]} height="130px" />
+        <ElevationProfile {profile} segments={[]} stations={[]} height="130px" cursorKm={hoverKm} onhover={hoverAt} />
       </section>
     {/if}
   </div>

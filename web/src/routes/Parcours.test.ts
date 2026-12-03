@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { JobState, RouteProposal } from "../lib/api";
+import { distanceM } from "../lib/parcours";
 
 vi.mock("../components/parcours/RouteMap.svelte", () => import("../test/RouteMapStub.svelte"));
 vi.mock("../components/stats/EChart.svelte", () => import("../test/EChartStub.svelte"));
@@ -642,4 +643,35 @@ test("bon de commande avec des propositions affichées : le formulaire s'ouvre q
   await flush();
   expect(generateButton()).toBeVisible();
   expect(screen.getByRole("button", { name: /Revenir aux 3 propositions/ })).toBeVisible();
+});
+
+// Profil de test : 12,2 km ; tracé de test : aller-retour de 2 × distanceM([48.84, 2.43], [48.85, 2.44]).
+const profileChart = () => screen.getByRole("img", { name: /Profil d'altitude/ });
+const halfway = () => distanceM([48.84, 2.43], [48.85, 2.44]);
+
+test("survoler le profil place le point sur la carte, en proportion du tracé", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent(profileChart(), new CustomEvent("echartaxis", { detail: 6.1 }));
+  expect(Number(map().dataset.cursor)).toBeCloseTo(halfway(), 3);
+  await fireEvent(profileChart(), new CustomEvent("echartaxis", { detail: null }));
+  expect(map().dataset.cursor).toBe("");
+});
+
+test("survoler le tracé sur la carte pilote le profil", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent(map(), new CustomEvent("maphover", { detail: halfway() }));
+  // 6,1 km → point de profil le plus proche : { km: 6 }, indice 1
+  expect(profileChart().dataset.pointer).toBe(JSON.stringify({ seriesIndex: 0, dataIndex: 1 }));
+  await fireEvent(map(), new CustomEvent("maphover", { detail: null }));
+  expect(profileChart().dataset.pointer).toBe("null");
+});
+
+test("changer de proposition efface le curseur", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent(profileChart(), new CustomEvent("echartaxis", { detail: 6.1 }));
+  await fireEvent.click(screen.getByRole("button", { name: "Proposition suivante" }));
+  expect(map().dataset.cursor).toBe("");
 });

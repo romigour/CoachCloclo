@@ -1,9 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import SessionCard from "./SessionCard.svelte";
-import type { Activity, Comparison, Session, StepResult } from "../lib/api";
+import type { Activity, Comparison, Session, StepResult, Zones } from "../lib/api";
 
-afterEach(() => vi.unstubAllGlobals());
+/** Zones lues par la carte : nulles par défaut, comme avant le premier chargement. */
+const z = vi.hoisted(() => ({ zones: null as Zones | null }));
+vi.mock("../lib/zones.svelte", () => ({ currentZones: () => z.zones }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  z.zones = null;
+  sessionStorage.clear();
+  location.hash = "";
+});
 
 const session: Session = {
   id: 7, order: 1, type: "EF", title: "Sortie EF", description: "", target_kind: "pace",
@@ -260,4 +269,56 @@ test("manual linking of a bike session lists bike activities", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Rattacher une activité" }));
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0].url).toBe("/api/activities/free?days=14&sport=bike");
+});
+
+const ZONES: Zones = { pace: { EF: [360, 396] }, hr: { Z2: [134, 148] }, source: [] };
+const ef = (over: Partial<Session> = {}): Session =>
+  ({ ...session, status: "todo", steps: [{ kind: "active", duration_s: 3600, zone: "EF" }], d_plus_m: 150, ...over });
+const routeButton = () => screen.queryByRole("button", { name: "Générer un parcours" });
+
+test("Générer un parcours écrit le bon de commande et ouvre la page Parcours", async () => {
+  z.zones = ZONES;
+  stubApi();
+  render(SessionCard, { session: ef(), weekMonday: "2026-11-09" });
+  await fireEvent.click(routeButton()!);
+  // 3600 s ÷ 378 s/km = 9,52 km → 9,5
+  expect(JSON.parse(sessionStorage.getItem("parcours.prefill")!)).toEqual({ distance_km: 9.5, d_plus_m: 150 });
+  expect(location.hash).toBe("#/parcours");
+});
+
+test("Générer un parcours visible aussi pour une séance terminée ou manquée", () => {
+  z.zones = ZONES;
+  stubApi();
+  const { unmount } = render(SessionCard, { session: ef({ status: "done" }), weekMonday: "2026-11-09" });
+  expect(routeButton()).toBeVisible();
+  unmount();
+  render(SessionCard, { session: ef({ status: "missed" }), weekMonday: "2026-11-09", large: true });
+  expect(routeButton()).toBeVisible();
+});
+
+test("Générer un parcours n'apparaît qu'une fois, en grand comme en petit", () => {
+  z.zones = ZONES;
+  stubApi();
+  const { unmount } = render(SessionCard, { session: ef(), weekMonday: "2026-11-09", large: true });
+  expect(screen.getAllByRole("button", { name: "Générer un parcours" })).toHaveLength(1);
+  unmount();
+  render(SessionCard, { session: ef({ status: "exported" }), weekMonday: "2026-11-09" });
+  expect(screen.getAllByRole("button", { name: "Générer un parcours" })).toHaveLength(1);
+});
+
+test.each([
+  ["vélo", { sport: "bike" as const }],
+  ["pilotée à la FC", { target_kind: "hr" as const }],
+  ["zone sans allure", { steps: [{ kind: "active" as const, duration_s: 600, zone: "Z2" }] }],
+])("pas de bouton Générer un parcours : %s", (_, over) => {
+  z.zones = ZONES;
+  stubApi();
+  render(SessionCard, { session: ef(over), weekMonday: "2026-11-09" });
+  expect(routeButton()).toBeNull();
+});
+
+test("pas de bouton Générer un parcours en lecture seule", () => {
+  z.zones = ZONES;
+  render(SessionCard, { session: ef(), weekMonday: "2026-11-09", readonly: true });
+  expect(routeButton()).toBeNull();
 });

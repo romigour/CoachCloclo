@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from coach.export.garmin_course import gpx_to_course
+from coach.garmin.port import GarminPort
 from coach.parcours.graph import (
     Graph,
     SnapTooFar,
@@ -315,3 +317,11 @@ class ParcoursRunner:
                 store.clear()
             finally:
                 store.close()
+
+
+def send_course(runner: ParcoursRunner, garmin: GarminPort, job_id: str, proposal_id: str, name: str) -> int | None:
+    """Crée la proposition dans les parcours Garmin (même trace que le GPX) ; None si elle n'existe plus."""
+    found = runner.gpx_file(job_id, proposal_id)
+    if found is None:
+        return None
+    return garmin.create_course(gpx_to_course(found[1], name))

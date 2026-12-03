@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
   return {
-    id, distance_km: 12.2, d_plus_m: 158, d_minus_m: 158, car_free_share: 0.92, reused_share: 0.03, forest_share: 0.4,
+    id, name: `Boucle 12,2 km · D+ 158 m (${id})`, distance_km: 12.2, d_plus_m: 158, d_minus_m: 158, car_free_share: 0.92, reused_share: 0.03, forest_share: 0.4,
     conforming: true, issues: [],
     geometry: [[48.84, 2.43], [48.85, 2.44], [48.84, 2.43]],
     profile: [{ km: 0, ele_m: 50 }, { km: 6, ele_m: 90 }, { km: 12.2, ele_m: 50 }],
@@ -32,6 +32,9 @@ let states: (JobState | number)[] = [];
 let stateGate: Promise<unknown> | null = null;
 let geocode: (q: string) => Response = () => json([]);
 let startReply: () => Response = () => json({ id: "j1" }, 202);
+/** Réponse de POST …/garmin ; `garminGate` la retient tant qu'elle n'est pas résolue. */
+let garminReply: () => Response = () => json({ course_id: 8000 });
+let garminGate: Promise<unknown> | null = null;
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 beforeEach(() => {
@@ -43,6 +46,8 @@ beforeEach(() => {
   geocode = () => json([]);
   startReply = () => json({ id: "j1" }, 202);
   stateGate = null;
+  garminReply = () => json({ course_id: 8000 });
+  garminGate = null;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -57,6 +62,10 @@ beforeEach(() => {
       return json(next);
     }
     if (url.startsWith("/api/parcours/geocode")) return geocode(new URL(url, "http://x").searchParams.get("q") ?? "");
+    if (url.endsWith("/garmin") && method === "POST") {
+      await garminGate;
+      return garminReply();
+    }
     if (url === "/api/parcours/cache" && method === "DELETE") return json({ status: "cleared" });
     return json({}, 404);
   }));
@@ -514,4 +523,123 @@ test("menu Options : lien vers les packs de cartes, avant « Vider le cache des 
   const menu = document.getElementById("parcours-options")!;
   const items = [...menu.querySelectorAll("a, button")].map((e) => e.textContent?.trim());
   expect(items).toEqual(["Packs de cartes…", "Vider le cache des zones"]);
+});
+
+// --- envoi sur la montre ---------------------------------------------------------------
+
+const sendCalls = () => calls.filter((c) => c.url.endsWith("/garmin"));
+const SENT = "Parcours envoyé : synchronise ta montre pour le retrouver dans Navigation";
+
+async function openSend() {
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer sur la montre" }));
+  return screen.getByLabelText("Nom du parcours") as HTMLInputElement;
+}
+
+test("envoi sur la montre avec le nom par défaut", async () => {
+  render(Parcours);
+  await generate();
+  const field = await openSend();
+  expect(field.value).toBe("Boucle 12,2 km · D+ 158 m (p1)");
+  expect(field.maxLength).toBe(60);
+  await fireEvent.input(field, { target: { value: "Sortie du dimanche" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  expect(sendCalls()).toEqual([
+    { url: "/api/parcours/jobs/j1/proposals/p1/garmin", method: "POST", body: { name: "Sortie du dimanche" } },
+  ]);
+  expect(screen.getByRole("status")).toHaveTextContent(SENT);
+});
+
+test("nom vide : Envoyer désactivé", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent.input(await openSend(), { target: { value: "   " } });
+  expect(screen.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+});
+
+test("double clic : une seule requête", async () => {
+  let release!: () => void;
+  garminGate = new Promise<void>((r) => (release = r));
+  render(Parcours);
+  await generate();
+  await openSend();
+  const send = screen.getByRole("button", { name: "Envoyer" });
+  await fireEvent.click(send);
+  await fireEvent.click(send);
+  expect(send).toBeDisabled();
+  release();
+  await flush();
+  expect(sendCalls()).toHaveLength(1);
+});
+
+test("erreur Garmin affichée, panneau ouvert", async () => {
+  garminReply = () => json({ code: "garmin_auth", detail: "Connexion Garmin requise" }, 401);
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  expect(screen.getByRole("alert")).toHaveTextContent("Connexion Garmin requise");
+  expect(screen.getByLabelText("Nom du parcours")).toBeInTheDocument();
+});
+
+test("job disparu : Parcours introuvable", async () => {
+  garminReply = () => json({ code: "not_found", detail: "Parcours introuvable" }, 404);
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  expect(screen.getByRole("alert")).toHaveTextContent("Parcours introuvable");
+});
+
+test("changer de proposition ferme le panneau", async () => {
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(cards()[1]);
+  expect(screen.queryByLabelText("Nom du parcours")).toBeNull();
+  expect((await openSend()).value).toBe("Boucle 12,2 km · D+ 158 m (p2)");
+});
+
+test("Annuler ferme le panneau sans requête", async () => {
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+  expect(screen.queryByLabelText("Nom du parcours")).toBeNull();
+  expect(sendCalls()).toEqual([]);
+});
+
+test("bon de commande d'une séance : distance et D+ cible préremplis, départ mémorisé gardé", async () => {
+  localStorage.setItem("parcours.start", JSON.stringify({ lat: 48.84, lon: 2.43 }));
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 12.5, d_plus_m: 150 }));
+  render(Parcours);
+  await flush();
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(12.5);
+  expect(screen.getByLabelText("Cible")).toBeChecked();
+  expect(screen.getByLabelText(/D\+ visé/)).toHaveValue(150);
+  expect(sessionStorage.getItem("parcours.prefill")).toBeNull();
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({
+    start: { lat: 48.84, lon: 2.43 }, distance_km: 12.5, elevation: { mode: "target", d_plus_m: 150 },
+  });
+});
+
+test("bon de commande sans D+ : Plat", async () => {
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 8, d_plus_m: null }));
+  render(Parcours);
+  await flush();
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(8);
+  expect(screen.getByLabelText("Plat")).toBeChecked();
+});
+
+test("bon de commande avec des propositions affichées : le formulaire s'ouvre quand même", async () => {
+  sessionStorage.setItem("parcours.job", "j1"); // states = done([p1,p2,p3]) par défaut
+  sessionStorage.setItem("parcours.prefill", JSON.stringify({ distance_km: 10, d_plus_m: 0 }));
+  render(Parcours);
+  await flush();
+  expect(generateButton()).toBeVisible();
+  expect(screen.getByRole("button", { name: /Revenir aux 3 propositions/ })).toBeVisible();
 });

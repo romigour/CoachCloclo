@@ -340,3 +340,11 @@ def test_a_to_b_ignores_d_plus_target():
     c = check(g, path[:2], a_to_b_req(d_plus=50))
     assert c.d_plus_m > 80
     assert c.conforming and c.issues == []
+
+
+def test_proposal_default_name_is_the_track_name():
+    g, path = _ramp_loop(0.125)
+    c = check(g, path, loop_req(km=3, d_plus=100))
+    prop, gpx_text = to_proposal(g, path, c, "p1", "loop")
+    assert prop.name == f"Boucle {c.distance_km:.1f} km · D+ 125 m".replace(".", ",")
+    assert f"<name>{prop.name}</name>" in gpx_text

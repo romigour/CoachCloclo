@@ -294,6 +294,33 @@ def test_sidewalk_ending_on_boulevard_is_small_road():
     assert _cls_by_way(osm)[2] == "small_road"
 
 
+def test_short_passage_between_two_streets_stays_car_free():
+    # Raccourci piéton de 40 m entre deux rues parallèles : ses extrémités touchent les
+    # routes, mais il ne les longe pas.
+    for gap in (40, 55):
+        osm = OsmData(
+            [
+                way(1, [1, 2, 3], [(0, 0), (100, 0), (200, 0)], PRIMARY),
+                way(3, [4, 5, 6], [(0, gap), (100, gap), (200, gap)], RESID),
+                way(2, [2, 5], [(100, 0), (100, gap)]),
+            ],
+            [],
+        )
+        assert _cls_by_way(osm)[2] == "car_free", gap
+
+
+def test_short_stub_from_road_stays_car_free():
+    osm = OsmData(
+        [
+            way(1, [1, 2, 3], [(0, 0), (100, 0), (200, 0)], PRIMARY),
+            way(2, [2, 4], [(100, 0), (100, 10)]),
+            way(5, [4, 6], [(100, 10), (100, 300)]),
+        ],
+        [],
+    )
+    assert _cls_by_way(osm)[2] == "car_free"
+
+
 def test_path_along_service_road_stays_car_free():
     osm = OsmData(
         [
@@ -492,7 +519,7 @@ def _reference_build(osm, elevation, forests):
     from coach.parcours.geo import resample
     from coach.parcours.graph import _length, _oneway, _up_down
     from coach.parcours.osm import ROADSIDE_CANDIDATES, is_roadside_tagged
-    from coach.parcours.roadside import ROAD_LEVEL, RoadIndex, roadside_class
+    from coach.parcours.roadside import ROAD_LEVEL, RoadIndex, near_own_ends, roadside_class
 
     kept = [(w, c) for w in osm.ways if (c := classify(w.tags)) is not None
             and len(w.nodes) >= 2 and len(w.nodes) == len(w.coords)]
@@ -529,9 +556,11 @@ def _reference_build(osm, elevation, forests):
             edge_cls = cls
             tagged = is_roadside_tagged(w.tags)
             if tagged or (cls == "car_free" and w.tags.get("highway") in ROADSIDE_CANDIDATES):
-                levels = roads.levels_near(
-                    np.array([p[0] for p in points]), np.array([p[1] for p in points])
-                )
+                plats = np.array([p[0] for p in points])
+                plons = np.array([p[1] for p in points])
+                levels = roads.levels_near(plats, plons)
+                if not tagged:
+                    levels[near_own_ends(plats, plons, np.array([0]))] = -1
                 edge_cls = roadside_class(levels, tagged) or cls
             edges.append((nodes, length, up, down, edge_cls, forest, w.id, points, sens != 0))
     return edges

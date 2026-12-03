@@ -23,7 +23,13 @@ from coach.parcours.osm import (
     classify,
     is_roadside_tagged,
 )
-from coach.parcours.roadside import LEVEL_CLASS, ROAD_LEVEL, RoadIndex, roadside_levels
+from coach.parcours.roadside import (
+    LEVEL_CLASS,
+    ROAD_LEVEL,
+    RoadIndex,
+    near_own_ends,
+    roadside_levels,
+)
 
 SAMPLE_STEP_M = 20
 SNAP_MAX_M = 300
@@ -453,9 +459,14 @@ def _roadside_classes(
     )
     ce = np.flatnonzero(cand)
     mask = np.repeat(cand, n_pts)
-    levels = index.levels_near(plat[mask], plon[mask])
+    lat_c, lon_c = plat[mask], plon[mask]
+    levels = index.levels_near(lat_c, lon_c)
     starts = np.concatenate(([0], np.cumsum(n_pts[ce])[:-1]))
-    chosen = roadside_levels(levels, starts, tagged_w[wi][ce])
+    tagged_e = tagged_w[wi][ce]
+    # Arête non taggée : les points proches de ses propres extrémités ne comptent pas.
+    ignore = near_own_ends(lat_c, lon_c, starts) & ~np.repeat(tagged_e, n_pts[ce])
+    levels[ignore] = -1
+    chosen = roadside_levels(levels, starts, tagged_e)
     for e, lv in zip(ce.tolist(), chosen.tolist()):
         if lv:
             classes[e] = LEVEL_CLASS[lv]

@@ -156,6 +156,16 @@ def test_local_pack_after_clear_cache_reinstalls_from_zip(tmp_path):
     assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()
 
 
+def test_build_refused_when_name_in_catalogue(tmp_path):
+    env = Env(tmp_path, merge_catalogue(None, _info("epinal-2026-06", "Epinal")))
+    with pytest.raises(ParcoursError) as e:
+        env.svc.start_build(EPINAL)
+    assert str(e.value) == (
+        "Un pack « Epinal » existe déjà au catalogue : installe-le depuis l'onglet Disponibles."
+    )
+    assert env.svc.job() is None
+
+
 def test_install_from_catalogue(tmp_path):
     info, _ = _build(tmp_path)
     env = Env(tmp_path, merge_catalogue(None, info))

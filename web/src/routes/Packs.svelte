@@ -88,7 +88,7 @@
 
   function apply(next: PacksPage) {
     page = next;
-    // une tâche lancée ailleurs (génération, autre onglet) : on la suit aussi
+    // une installation ou construction lancée ailleurs (autre onglet) : on la suit aussi
     if (next.job?.status === "running" && !job) {
       job = next.job;
       const mine = ++polls;

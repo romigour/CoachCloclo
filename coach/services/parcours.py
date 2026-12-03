@@ -37,7 +37,7 @@ JobStatus = Literal["running", "done", "error", "cancelled"]
 
 MSG_NON_RELIEE = "L'arrivée n'est pas reliée au départ par des chemins praticables"
 MSG_SANS_ITINERAIRE = "Aucun itinéraire praticable entre ces deux points"
-MSG_EN_COURS = "Une génération est en cours"
+MSG_EN_COURS = "Une génération ou une opération sur les cartes est en cours"
 MSG_INATTENDUE = "Erreur inattendue pendant la génération"
 MSG_DEPART_LOIN = "Aucun chemin praticable près du départ"
 MSG_ARRIVEE_LOIN = "Aucun chemin praticable près de l'arrivée"

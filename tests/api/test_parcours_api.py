@@ -91,7 +91,7 @@ def test_clear_cache(make_client, runner):
 
 
 def test_clear_cache_refused_while_running(make_client, runner):
-    runner.clear_error = ParcoursError("Une génération est en cours")
+    runner.clear_error = ParcoursError("Une génération ou une opération sur les cartes est en cours")
     r = make_client(parcours_runner=runner).delete("/api/parcours/cache")
     assert r.status_code == 422 and r.json()["code"] == "invalid"
 

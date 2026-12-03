@@ -13,6 +13,9 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   check:
     if: github.event_name == 'pull_request'
@@ -27,17 +30,18 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          fichiers=$(git diff --name-only --diff-filter=AM "origin/${BASE_REF}...HEAD" -- cartes/packs | grep '\.toml$' || true)
+          liste=$(git -c core.quotepath=false diff --name-only --diff-filter=AM "origin/${BASE_REF}...HEAD" -- cartes/packs)
+          fichiers=$(grep '\.toml$' <<< "$liste" || true)
           if [ -z "$fichiers" ]; then
             echo "Aucun pack à valider."
             exit 0
           fi
           echec=0
-          while IFS= read -r f; do
+          while IFS= read -r -u3 f; do
             echo "::group::$f"
-            uv run coach parcours-pack-check "$f" || echec=1
+            uv run coach parcours-pack-check "$f" </dev/null || { echo "::error file=$f::Pack invalide : $f"; echec=1; }
             echo "::endgroup::"
-          done <<< "$fichiers"
+          done 3<<< "$fichiers"
           exit $echec
 
   publish:
@@ -65,12 +69,22 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! [[ "$FICHIER" =~ ^cartes/packs/[a-z0-9][a-z0-9-]*\.toml$ ]]; then
+              echo "::error::Fichier invalide : « $FICHIER » (attendu : cartes/packs/<nom>.toml)"
+              exit 1
+            fi
+            if [ ! -f "$FICHIER" ]; then
+              echo "::error::Fichier introuvable : $FICHIER"
+              exit 1
+            fi
             fichiers="$FICHIER"
           elif [ -z "${AVANT//0/}" ]; then
             # nouvelle branche : pas de base de comparaison, on prend le dernier commit
-            fichiers=$(git diff-tree --no-commit-id --name-only -r --diff-filter=AM "$APRES" -- cartes/packs | grep '\.toml$' || true)
+            liste=$(git -c core.quotepath=false diff-tree --no-commit-id --name-only -r --diff-filter=AM "$APRES" -- cartes/packs)
+            fichiers=$(grep '\.toml$' <<< "$liste" || true)
           else
-            fichiers=$(git diff --name-only --diff-filter=AM "$AVANT" "$APRES" -- cartes/packs | grep '\.toml$' || true)
+            liste=$(git -c core.quotepath=false diff --name-only --diff-filter=AM "$AVANT" "$APRES" -- cartes/packs)
+            fichiers=$(grep '\.toml$' <<< "$liste" || true)
           fi
           if [ -z "$fichiers" ]; then
             echo "Aucun pack à publier."
@@ -78,9 +92,11 @@ jobs:
           fi
           mkdir -p dist/cartes
           # un pack à la fois : le catalogue publié est relu à chaque construction
-          while IFS= read -r f; do
+          while IFS= read -r -u3 f; do
             echo "::group::$f"
-            uv run coach parcours-pack --spec "$f" --sortie dist/cartes
-            gh release upload cartes dist/cartes/*.zip dist/cartes/catalogue.json --clobber
+            # seuls le zip de ce pack et le catalogue fraîchement fusionné sont envoyés
+            rm -f dist/cartes/*.zip dist/cartes/catalogue.json
+            uv run coach parcours-pack --spec "$f" --sortie dist/cartes </dev/null               || { echo "::error file=$f::Échec de la construction du pack : $f"; exit 1; }
+            gh release upload cartes dist/cartes/*.zip dist/cartes/catalogue.json --clobber </dev/null               || { echo "::error file=$f::Échec de l'envoi du pack : $f"; exit 1; }
             echo "::endgroup::"
-          done <<< "$fichiers"
+          done 3<<< "$fichiers"

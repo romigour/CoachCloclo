@@ -52,8 +52,10 @@ trottoirs.
    `footway`, `path` ou `cycleway`, on mesure la part de ses points situés à moins de
    **15 m** d'une voie `small_road`, `road` ou `major_road`. Au-delà de **60 %**, l'arête est
    reclassée. L'index spatial des segments de routes est une grille, comme `ForestIndex`.
-3. **Classe retenue** : la plus haute des classes routières trouvées près de l'arête
-   (`major_road` > `road` > `small_road`). Un tronçon taggé trottoir sans route trouvée à
+3. **Classe retenue** : la classe routière majoritaire parmi les points proches d'une
+   route, à égalité la plus haute (`major_road` > `road` > `small_road`). Majoritaire plutôt
+   que maximale : le trottoir d'une rue résidentielle qui débouche sur un boulevard reste
+   une petite route. Un tronçon taggé trottoir sans route trouvée à
    proximité devient `small_road`.
 4. **Part Sans voiture** (`trace.py`) : inchangée dans sa formule (`car_free` + `steps`) ;
    elle baisse d'elle-même puisque les trottoirs ne sont plus `car_free`.

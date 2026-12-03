@@ -164,7 +164,7 @@ def _nancy_toml():
 def test_parcours_pack_check_ok(monkeypatch):
     from coach.parcours import packs
 
-    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None: None)
+    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None, strict=False: None)
     res = CliRunner().invoke(cli.app, ["parcours-pack-check", str(_nancy_toml())])
     assert res.exit_code == 0
 
@@ -172,12 +172,29 @@ def test_parcours_pack_check_ok(monkeypatch):
 def test_parcours_pack_check_invalide(monkeypatch, tmp_path):
     from coach.parcours import packs
 
-    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None: None)
+    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None, strict=False: None)
     f = tmp_path / "metz.toml"
     f.write_text('nom = "metz"\ncentre = [48.0, 6.0]\nrayon_km = 80\n', encoding="utf-8")
     res = CliRunner().invoke(cli.app, ["parcours-pack-check", str(f)])
     assert res.exit_code == 1
     assert "rayon" in res.output
+
+
+@pytest.mark.parametrize("code", [404, 500])
+def test_parcours_pack_check_catalogue(monkeypatch, code):
+    import httpx
+
+    def get(url, **kw):
+        return httpx.Response(code, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    res = CliRunner().invoke(cli.app, ["parcours-pack-check", str(_nancy_toml())])
+    if code == 404:
+        assert res.exit_code == 0, res.output
+    else:
+        # Le contrôle de chevauchement ne doit pas être sauté en silence.
+        assert res.exit_code == 1
+        assert "Catalogue publié illisible" in res.output
 
 
 def test_parcours_pack_spec_exclusif():

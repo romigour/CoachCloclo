@@ -197,7 +197,12 @@ def parcours_pack(
         close = getattr(downloader, "close", None)
         if close is not None:
             close()
-    catalogue = packs.merge_catalogue(packs.fetch_catalogue(), info)
+    try:
+        publie = packs.fetch_catalogue(strict=True)
+    except RuntimeError as e:
+        typer.echo(f"{e}. Rien n'est écrit : le catalogue publié serait écrasé.")
+        raise typer.Exit(1)
+    catalogue = packs.merge_catalogue(publie, info)
     (sortie / packs.CATALOGUE_FILE).write_text(
         json.dumps(catalogue, ensure_ascii=False, indent=1), encoding="utf-8"
     )
@@ -218,7 +223,11 @@ def parcours_pack_check(fichier: Path = typer.Argument(..., help="Fichier cartes
     except ValueError as e:
         typer.echo(f"{fichier} : {e}")
         raise typer.Exit(1)
-    catalogue = packs.parse_catalogue(packs.fetch_catalogue())
+    try:
+        catalogue = packs.parse_catalogue(packs.fetch_catalogue(strict=True))
+    except RuntimeError as e:
+        typer.echo(f"{fichier} : {e}. Chevauchement non vérifié.")
+        raise typer.Exit(1)
     problemes = check_spec(ps, fichier, catalogue)
     for p in problemes:
         typer.echo(f"{fichier} : {p}")

@@ -9,7 +9,7 @@ import pytest
 
 from coach.parcours.models import BuildRequest, ParcoursError
 from coach.parcours.packs import PackInfo, Packs, build_pack, merge_catalogue, pack_bbox
-from coach.parcours.zone import ZoneStore
+from coach.parcours.zone import ZoneStore, carreaux
 from coach.services.packs import PacksService
 from coach.services.parcours import ParcoursRunner
 from tests.parcours.test_packs import Clock, FakePackSource, _build
@@ -160,6 +160,36 @@ def test_install_update_replaces_old_version(tmp_path):
     assert env.packs().refused() == set()
     metz = [p for p in env.svc.view()["packs"] if p["nom"] == "Metz"]
     assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12", "installed")]
+
+
+def _metz(tmp_path):
+    return build_pack(
+        "metz", 49.1193, 6.1757, 2.0, tmp_path / "travail", tmp_path / "sortie",
+        FakeDownloader(), date(2026, 12, 1),
+    )
+
+
+def test_ensure_for_update_drops_old_version(tmp_path):
+    new = _metz(tmp_path)
+    env = Env(tmp_path, merge_catalogue(None, new))
+    env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01", bbox=new.bbox))
+    assert env.packs().ensure_for(carreaux(new.bbox)) is True
+    assert env.packs().installed() == {"metz-2026-12"}
+    assert env.packs().refused() == set()
+    metz = [p for p in env.svc.view()["packs"] if p["nom"] == "Metz"]
+    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12", "installed")]
+
+
+def test_install_already_installed_version_not_downloaded(tmp_path):
+    new = _metz(tmp_path)
+    env = Env(tmp_path, merge_catalogue(None, new))
+    env.packs().install(new, None, lambda: False)
+    env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01", bbox=new.bbox))
+    downloads = env.source.downloads
+    env.svc.start_install("metz-2026-06")
+    assert env.wait().status == "done"
+    assert env.source.downloads == downloads
+    assert env.packs().installed() == {"metz-2026-12"}
 
 
 def test_second_job_refused(tmp_path):

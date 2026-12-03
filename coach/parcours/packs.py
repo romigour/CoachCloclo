@@ -499,6 +499,16 @@ class Packs:
             if refuser and info is not None:
                 self._update_refused(ajoute=info.nom)
 
+    def drop_older(self, info: PackInfo) -> list[str]:
+        """Retire (sans refus) les autres packs installés de même nom que `info` :
+        une seule version d'un lieu reste installée. Renvoie les ids retirés."""
+        partis = []
+        for old_id, old in self.fiches().items():
+            if old_id != info.id and old.nom == info.nom:
+                self.remove(old_id)
+                partis.append(old_id)
+        return partis
+
     def _remove_files(self, info: PackInfo, autres: list[PackInfo]) -> None:
         for i, j in carreaux(info.bbox):
             f = self.root / f"osm/{i}_{j}.json.gz"
@@ -556,6 +566,7 @@ class Packs:
                 try:
                     self._install(info, progress, cancelled)
                     installe = True
+                    self.drop_older(info)
                 except JobCancelled:
                     raise
                 except Exception as e:

@@ -307,12 +307,11 @@ class PacksService:
         def work(job: PackJob, cancel: threading.Event) -> None:
             stack, packs = self._open()
             with stack:
-                packs.install(info, lambda text: self._set_detail(job, text), cancel.is_set)
+                if info.id not in packs.installed():
+                    packs.install(info, lambda text: self._set_detail(job, text), cancel.is_set)
                 # Toujours sous `hold` : l'ancienne version cède la place (sans refus).
-                for old_id, old in packs.fiches().items():
-                    if old_id != info.id and old.nom == info.nom:
-                        packs.remove(old_id)
-                        self._drop_local(packs, old_id)
+                for old_id in packs.drop_older(info):
+                    self._drop_local(packs, old_id)
 
         return self._start("install", info.nom, work)
 

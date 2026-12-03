@@ -497,3 +497,29 @@ test("a goal edit that leaves the plan to update goes to the goals page and its 
   await fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
   await waitFor(() => expect(location.hash).toBe("#/goal"));
 });
+
+const fcRepos = () =>
+  new Response(JSON.stringify({ code: "invalid", detail: "FC repos inconnue : synchronise ta montre avec Garmin Connect" }), { status: 422 });
+
+test("a goal that fails to load does not show the previous goal's guide", async () => {
+  const other: Goal = { ...goal, id: 9, race_date: "2027-05-22" };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+    url.includes("/goals/9/") ? fcRepos() : new Response(JSON.stringify(view()), { status: 200 })));
+  render(Race, { goals: [goal, other], goalId: 7 });
+  await screen.findByRole("region", { name: "Conseils du coach" });
+  await fireEvent.change(screen.getByLabelText("Objectif"), { target: { value: "9" } });
+  expect(await screen.findByText(/FC repos inconnue/)).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Conseils du coach" })).toBeNull();
+  // retour sur un objectif valide : la vue revient
+  await fireEvent.change(screen.getByLabelText("Objectif"), { target: { value: "7" } });
+  expect(await screen.findByRole("region", { name: "Conseils du coach" })).toBeVisible();
+});
+
+test("a failed refresh keeps the current goal's view", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) =>
+    init?.method === "POST" ? fcRepos() : new Response(JSON.stringify(view()), { status: 200 })));
+  render(Race, { goals: [goal], goalId: goal.id, cycle });
+  await fireEvent.click(await screen.findByRole("button", { name: "Actualiser" }));
+  expect(await screen.findByText(/FC repos inconnue/)).toBeVisible();
+  expect(screen.getByRole("region", { name: "Conseils du coach" })).toBeVisible();
+});

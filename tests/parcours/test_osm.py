@@ -5,6 +5,7 @@ from coach.parcours.osm import (
     ForestIndex,
     classify,
     is_roadside_tagged,
+    no_waypoint,
     overpass_query,
     parse_overpass,
 )
@@ -200,3 +201,17 @@ def test_forest_index_large_polygon_spanning_many_cells():
     idx = ForestIndex([grand])
     assert idx.contains(45.0, 5.0) and idx.contains(44.001, 5.999)
     assert not idx.contains(46.5, 5.0)
+
+
+@pytest.mark.parametrize(
+    "tags, expected",
+    [
+        ({"highway": "service", "service": "parking_aisle"}, True),
+        ({"highway": "service", "service": "driveway"}, True),
+        ({"highway": "service"}, False),
+        ({"highway": "service", "service": "alley"}, False),
+        ({"highway": "path"}, False),
+    ],
+)
+def test_no_waypoint(tags, expected):
+    assert no_waypoint(tags) is expected

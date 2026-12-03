@@ -114,3 +114,13 @@ test("createGoal envoie les précisions seulement si elles sont renseignées", a
   const bodies = (f.mock.calls as unknown as [string, RequestInit][]).map(([, i]) => i.body as FormData);
   expect(bodies.map((b) => b.get("notes"))).toEqual(["Neige", null, null]);
 });
+
+test("packJob renvoie null quand le serveur répond 404", async () => {
+  stub(404, JSON.stringify({ code: "not_found", detail: "Aucune tâche" }));
+  expect(await api.packJob()).toBeNull();
+});
+
+test("packJob propage les autres erreurs", async () => {
+  stub(500, JSON.stringify({ code: "boom", detail: "x" }));
+  await expect(api.packJob()).rejects.toBeInstanceOf(ApiError);
+});

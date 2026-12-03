@@ -32,7 +32,7 @@ export function fmtCentre([lat, lon]: [number, number]): string {
 
 /** Estimation proportionnelle à la surface (≈ 24 Mo pour 30 km de côté). */
 export function tailleEstimee(coteKm: number): string {
-  return `≈ ${Math.round(24 * (coteKm / 30) ** 2)} Mo`;
+  return `≈ ${Math.round(0.0264 * coteKm ** 2)} Mo`;
 }
 
 export function byTab(packs: PackView[]): { installes: PackView[]; disponibles: PackView[]; mesPacks: PackView[] } {

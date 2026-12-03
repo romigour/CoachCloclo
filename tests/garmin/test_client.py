@@ -534,6 +534,17 @@ def test_login_never_logs_credentials(ctor, coach_home):
         assert secret not in log
 
 
+def test_course_points_summarized_in_trace(coach_home):
+    _trace_on()
+    points = [{"latitude": 48.0, "longitude": 6.0, "elevation": 200.0, "distance": i} for i in range(2700)]
+    course = {"courseName": "Ma boucle", "geoPoints": points}
+    GarminClient(FakeLib({"create_course": {"courseId": 1}})).create_course(course)
+    log = garmin_log(coach_home)
+    assert '"Ma boucle"' in log and "[2700 éléments]" in log
+    assert log.count('"latitude"') == 0 and len(log.splitlines()) < 50
+    assert len(course["geoPoints"]) == 2700  # l'appel lui-même reçoit le parcours complet
+
+
 def test_no_garmin_trace_when_disabled(coach_home):
     GarminClient(FakeLib({"get_activities": []})).activities_page(0, 1)
     assert not (coach_home / "logs" / "garmin.log").exists()
@@ -562,3 +573,26 @@ def test_night_rest_no_sleep():
 def test_night_rest_missing_data():
     lib = FakeLib({"get_heart_rates": None, "get_sleep_data": None})
     assert GarminClient(lib).night_rest(date(2026, 11, 20)) == NightRest()
+
+
+# --- parcours (course) ------------------------------------------------------
+
+
+def test_create_course_returns_course_id():
+    lib = FakeLib({"create_course": {"courseId": 533096206}})
+    assert GarminClient(lib).create_course({"courseName": "x"}) == 533096206
+    assert lib.seen[-1][0] == "create_course" and lib.seen[-1][1] == ({"courseName": "x"},)
+
+
+def test_create_course_without_id_is_unavailable():
+    with pytest.raises(GarminUnavailable):
+        GarminClient(FakeLib({"create_course": {}})).create_course({})
+
+
+def test_fake_create_course():
+    g = FakeGarminClient()
+    cid = g.create_course({"courseName": "x"})
+    assert g.courses[cid] == {"courseName": "x"} and g.calls == ["create_course"]
+    g.fail_on.add("create_course")
+    with pytest.raises(GarminUnavailable):
+        g.create_course({})

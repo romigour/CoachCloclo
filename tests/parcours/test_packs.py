@@ -486,6 +486,20 @@ def test_remove_keeps_elevation_shared_with_other_pack(tmp_path):
             root / f"elevation/13/{x}/{y}.none").exists()
 
 
+def test_remove_keeps_osm_tiles_covered_by_other_pack(tmp_path):
+    dl = FakeDownloader()
+    a = build_pack("nancy", *NANCY, 3.0, tmp_path / "t", tmp_path / "s", dl, TODAY)
+    b = build_pack("toul", NANCY[0] + 0.02, NANCY[1] + 0.02, 3.0, tmp_path / "t",
+                   tmp_path / "s", dl, TODAY)
+    assert set(carreaux(a.bbox)) & set(carreaux(b.bbox))
+    root = tmp_path / "cache"
+    p = Packs(root, FakePackSource(tmp_path / "s", None), now=Clock())
+    p.install(b, None, lambda: False)
+    p.install(a, None, lambda: False)  # les carreaux communs portent l'id de a
+    p.remove(a.id)
+    assert all(f.exists() for f in _osm(root, b))
+
+
 def test_remove_refuser_blocks_auto_install(tmp_path, built):
     info, p, src, root = _installed(tmp_path, built)
     p.remove(info.id, refuser=True)

@@ -343,6 +343,15 @@ class PacksService:
         rayon_km = req.cote_km / 2
         if not _bbox_ok(pack_bbox(req.lat, req.lon, rayon_km)):
             raise ParcoursError(MSG_HORS_CARTE)
+        nom = display_name(req.nom)
+        stack, packs = self._open()
+        with stack:
+            catalogue = packs.catalogue()
+        if any(p.nom == nom for p in catalogue):
+            raise ParcoursError(
+                f"Un pack « {nom} » existe déjà au catalogue : "
+                "installe-le depuis l'onglet Disponibles."
+            )
 
         def work(job: PackJob, cancel: threading.Event) -> None:
             def progress(text: str) -> None:

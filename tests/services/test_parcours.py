@@ -441,7 +441,7 @@ def test_clear_cache_refused_while_running():
     jid = runner.start(loop_req(km=5, start=pt(0, 0)))
     with pytest.raises(ParcoursError) as e:
         runner.clear_cache()
-    assert str(e.value) == "Une génération est en cours"
+    assert str(e.value) == "Une génération ou une opération sur les cartes est en cours"
     assert slow.cleared == 0
     slow.release.set()
     _wait(runner, jid)

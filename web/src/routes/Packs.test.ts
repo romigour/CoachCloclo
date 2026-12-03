@@ -123,14 +123,14 @@ test("Supprimer sans cocher la case : pas de refus ; Annuler ferme la boîte", a
 });
 
 test("erreur 422 sur la suppression : message de l'API en alerte", async () => {
-  removeReply = () => json({ code: "parcours", detail: "Une génération est en cours : réessaie quand elle sera finie." }, 422);
+  removeReply = () => json({ code: "parcours", detail: "Une génération ou une opération sur les cartes est en cours" }, 422);
   render(Packs);
   await flush();
   await fireEvent.click(screen.getByRole("button", { name: "Supprimer du poste" }));
   const dialog = screen.getByRole("dialog");
   await fireEvent.click(within(dialog).getByRole("button", { name: "Supprimer du poste" }));
   await flush();
-  expect(screen.getByRole("alert")).toHaveTextContent("Une génération est en cours : réessaie quand elle sera finie.");
+  expect(screen.getByRole("alert")).toHaveTextContent("Une génération ou une opération sur les cartes est en cours");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 

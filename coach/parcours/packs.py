@@ -510,7 +510,17 @@ class Packs:
         return partis
 
     def _remove_files(self, info: PackInfo, autres: list[PackInfo]) -> None:
-        for i, j in carreaux(info.bbox):
+        # Ce qu'un autre pack installé couvre reste : un carreau commun porte l'id
+        # de `info` quand `info` a été installé en dernier.
+        osm_gardes: set[tuple[int, int]] = set()
+        gardees: set[tuple[int, int]] = set()
+        for autre in autres:
+            try:
+                osm_gardes.update(carreaux(autre.bbox))
+                gardees.update(elevation_keys(autre.bbox))
+            except (ValueError, OverflowError):
+                continue
+        for i, j in set(carreaux(info.bbox)) - osm_gardes:
             f = self.root / f"osm/{i}_{j}.json.gz"
             try:
                 with gzip.open(f, "rt", encoding="utf-8") as fh:
@@ -521,12 +531,6 @@ class Packs:
             if ok:
                 with _Tenu(_verrou(f), lambda: False):
                     f.unlink(missing_ok=True)
-        gardees: set[tuple[int, int]] = set()
-        for autre in autres:
-            try:
-                gardees.update(elevation_keys(autre.bbox))
-            except (ValueError, OverflowError):
-                continue
         for x, y in set(elevation_keys(info.bbox)) - gardees:
             for ext in ("png", "none"):
                 f = self.root / f"elevation/13/{x}/{y}.{ext}"

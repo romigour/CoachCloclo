@@ -13,6 +13,7 @@ from coach.parcours.search import (
     CostParams,
     astar,
     edge_cost,
+    cut_lollipops,
     overlap,
     rank,
     search_a_to_b,
@@ -28,6 +29,7 @@ from tests.parcours.factories import (
     grid_osm,
     mixed_grid_osm,
     pt,
+    rect_osm,
     shortcut_osm,
     straight_osm,
     way,
@@ -398,3 +400,88 @@ def test_nearest_node_none_when_only_parking_aisle():
     # 450 m au nord du sentier : seule l'allée (bout à 250 m) est à moins de 300 m.
     g = _aisle_graph()
     assert search._nearest_node(g, search._reachable(g, 1), pt(500, 450)) is None
+
+
+# -- raquettes ------------------------------------------------------------------------
+
+
+def _pocket(base: int, at: int, x0: float, c: float) -> list:
+    """Tige `at` → base (100 m vers l'est depuis x0) puis poche carrée de côté c."""
+    a, b, d, e = base, base + 1, base + 2, base + 3
+    x = x0 + 100
+    return [
+        way(base, [at, a], [(x0, 0), (x, 0)]),
+        way(base + 1, [a, b], [(x, 0), (x + c, 0)]),
+        way(base + 2, [b, d], [(x + c, 0), (x + c, c)]),
+        way(base + 3, [d, e], [(x + c, c), (x, c)]),
+        way(base + 4, [e, a], [(x, c), (x, 0)]),
+    ]
+
+
+def pocket_graph(c: float, second: bool = False):
+    """Boucle de 4 km 1 → 2 → 3 → 4 ; poche (nœuds 20-23) accrochée au nœud 2,
+    et, avec `second`, une autre (nœuds 30-33) accrochée au nœud 3 (vers le nord)."""
+    extra = _pocket(20, 2, 1000, c)
+    if second:
+        extra += [
+            way(30, [3, 30], [(1000, 1000), (1000, 1100)]),
+            way(31, [30, 31], [(1000, 1100), (1000, 1100 + c)]),
+            way(32, [31, 32], [(1000, 1100 + c), (1000 - c, 1100 + c)]),
+            way(33, [32, 33], [(1000 - c, 1100 + c), (1000 - c, 1100)]),
+            way(34, [33, 30], [(1000 - c, 1100), (1000, 1100)]),
+        ]
+    return build_graph(rect_osm(1000, 1000, extra=extra), FlatGrid(200))
+
+
+def step(g, a: int, b: int):
+    for e in g.edges:
+        if (e.u, e.v) == (a, b):
+            return (e.id, True)
+        if (e.u, e.v) == (b, a):
+            return (e.id, False)
+    raise AssertionError(f"pas d'arête {a}-{b}")
+
+
+def walk(g, nodes: list[int]):
+    return [step(g, a, b) for a, b in zip(nodes, nodes[1:])]
+
+
+OUTER = [1, 2, 3, 4, 1]
+POCKET = [1, 2, 20, 21, 22, 23, 20, 2, 3, 4, 1]
+
+
+def test_cut_lollipops_removes_pocket_and_stem():
+    g = pocket_graph(100)
+    assert cut_lollipops(g, walk(g, POCKET), 1) == walk(g, OUTER)
+
+
+def test_cut_lollipops_keeps_forest_pocket():
+    g = pocket_graph(100)
+    for e, _ in walk(g, [20, 21, 22, 23, 20]):
+        g.edges[e].forest_share = 1.0
+    path = walk(g, POCKET)
+    assert cut_lollipops(g, path, 1) == path
+
+
+def test_cut_lollipops_keeps_long_pocket():
+    g = pocket_graph(250)  # poche de 1000 m
+    path = walk(g, POCKET)
+    assert cut_lollipops(g, path, 1) == path
+
+
+def test_cut_lollipops_keeps_whole_short_loop():
+    g = build_graph(rect_osm(150, 150), FlatGrid(200))
+    path = walk(g, OUTER)
+    assert cut_lollipops(g, path, 1) == path
+
+
+def test_cut_lollipops_keeps_stem_only_path():
+    g = pocket_graph(100)
+    path = walk(g, [2, 20, 21, 22, 23, 20, 2])
+    assert cut_lollipops(g, path, 2) == path
+
+
+def test_cut_lollipops_removes_two_pockets():
+    g = pocket_graph(100, second=True)
+    path = walk(g, [1, 2, 20, 21, 22, 23, 20, 2, 3, 30, 31, 32, 33, 30, 3, 4, 1])
+    assert cut_lollipops(g, path, 1) == walk(g, OUTER)

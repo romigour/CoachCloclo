@@ -362,7 +362,8 @@ def _destination(
 def _nearest_node(
     graph: Graph, reach: set[int], point: tuple[float, float]
 ) -> int | None:
-    """Extrémité atteignable de l'arête la plus proche (≤ 300 m), sans modifier le graphe."""
+    """Extrémité atteignable de l'arête la plus proche (≤ 300 m), sans modifier le graphe,
+    hors allées de parking et voies d'accès privées."""
     lat0, lon0 = point
     kx = _M_PER_DEG * math.cos(math.radians(lat0))
 
@@ -372,6 +373,8 @@ def _nearest_node(
     best: tuple[float, int] | None = None
     for eid in sorted(graph._candidates(lat0, lon0, SNAP_MAX_M + SAMPLE_STEP_M)):
         e = graph.edges[eid]
+        if e.no_waypoint:
+            continue
         ends = [n for n in (e.u, e.v) if n in reach]
         if not ends:
             continue

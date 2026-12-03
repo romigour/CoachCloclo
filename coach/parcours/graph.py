@@ -22,6 +22,7 @@ from coach.parcours.osm import (
     OsmWay,
     classify,
     is_roadside_tagged,
+    no_waypoint,
 )
 from coach.parcours.roadside import (
     LEVEL_CLASS,
@@ -80,6 +81,7 @@ class Edge:
     way_id: int
     points: list[Point3]  # (lat, lon, alt) tous les 20 m, de u vers v
     oneway: bool = False  # True : seul le sens u → v est praticable
+    no_waypoint: bool = False  # allée de parking, voie d'accès : pas de point de passage
 
 
 def _up_down(points: list[Point3]) -> tuple[float, float]:
@@ -428,6 +430,7 @@ def build_graph(
                 way_id=w.id,
                 points=list(zip(lat_l[s:t], lon_l[s:t], alt_l[s:t])),
                 oneway=_oneway(w.tags) != 0,
+                no_waypoint=no_waypoint(w.tags),
             )
         )
     return graph
@@ -617,6 +620,7 @@ def snap(
             way_id=e.way_id,
             points=list(part),
             oneway=e.oneway,
+            no_waypoint=e.no_waypoint,
         )
         if i == 0:
             graph._replace_edge(half)

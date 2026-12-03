@@ -7,7 +7,7 @@ import pytest
 from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
 from coach.parcours import search
-from coach.parcours.osm import PROFILES
+from coach.parcours.osm import PROFILES, OsmData
 from coach.parcours.search import (
     SEARCH_BUDGET_S,
     CostParams,
@@ -27,8 +27,10 @@ from tests.parcours.factories import (
     grid_node,
     grid_osm,
     mixed_grid_osm,
+    pt,
     shortcut_osm,
     straight_osm,
+    way,
 )
 
 CENTER = grid_node(10, 10)
@@ -363,3 +365,36 @@ def test_astar_gives_up_at_deadline(monkeypatch):
     src, dst = grid_node(0, 0), grid_node(19, 19)
     assert search._astar(g, src, dst, p, costs, time.monotonic() - 1) is None
     assert search._astar(g, src, dst, p, costs, time.monotonic() + 5) is not None
+
+
+# -- points de passage ---------------------------------------------------------------
+
+
+def _aisle_graph():
+    """Sentier 1 → 5 → 2 d'ouest en est ; allée de parking 5 → 6 de 200 m vers le nord."""
+    return build_graph(
+        OsmData(
+            [
+                way(1, [1, 5, 2], [(0, 0), (500, 0), (1000, 0)]),
+                way(
+                    2,
+                    [5, 6],
+                    [(500, 0), (500, 200)],
+                    {"highway": "service", "service": "parking_aisle"},
+                ),
+            ],
+            [],
+        ),
+        FlatGrid(200),
+    )
+
+
+def test_nearest_node_skips_parking_aisle():
+    g = _aisle_graph()
+    assert search._nearest_node(g, search._reachable(g, 1), pt(500, 200)) == 5
+
+
+def test_nearest_node_none_when_only_parking_aisle():
+    # 450 m au nord du sentier : seule l'allée (bout à 250 m) est à moins de 300 m.
+    g = _aisle_graph()
+    assert search._nearest_node(g, search._reachable(g, 1), pt(500, 450)) is None

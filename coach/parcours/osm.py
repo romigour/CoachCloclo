@@ -117,6 +117,14 @@ def classify(tags: dict[str, str]) -> CostClass | None:
     return "major_road"
 
 
+def no_waypoint(tags: dict[str, str]) -> bool:
+    """Allée de parking ou voie d'accès privée : jamais de point de passage dessus."""
+    return tags.get("highway") == "service" and tags.get("service") in (
+        "parking_aisle",
+        "driveway",
+    )
+
+
 def overpass_query(south: float, west: float, north: float, east: float) -> str:
     """Requête Overpass : voies `highway` (ids de nœuds + géométrie) et forêts."""
     bbox = f"{south:.6f},{west:.6f},{north:.6f},{east:.6f}"

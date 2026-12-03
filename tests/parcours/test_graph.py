@@ -611,3 +611,18 @@ def test_vectorised_build_matches_scalar_reference_on_real_zone():
     # La zone réelle a des chemins en bord de route : le reclassement s'y applique.
     raw = {w.id: classify(w.tags) for w in osm.ways}
     assert sum(e.cls != raw[e.way_id] for e in g.edges) > 0
+
+
+PARKING_AISLE = {"highway": "service", "service": "parking_aisle"}
+
+
+def test_edge_no_waypoint_from_tags():
+    assert build_graph(straight_osm(400, PARKING_AISLE), FlatGrid(0)).edges[0].no_waypoint
+    assert not build_graph(straight_osm(400), FlatGrid(0)).edges[0].no_waypoint
+
+
+def test_snap_keeps_no_waypoint():
+    g = build_graph(straight_osm(400, PARKING_AISLE), FlatGrid(0))
+    snap(g, pt(200, 10))
+    assert len(g.edges) == 2
+    assert all(e.no_waypoint for e in g.edges)

@@ -616,6 +616,31 @@ export type JobState = {
 };
 export type Place = { name: string; lat: number; lon: number };
 
+export type PackStatus = "installed" | "update" | "available" | "local" | "published";
+
+export type PackView = {
+  id: string;
+  nom: string;
+  bbox: [number, number, number, number] | null;
+  centre: [number, number] | null;
+  cote_km: number | null;
+  taille: number;
+  cree_le: string;
+  status: PackStatus;
+  refuse: boolean;
+};
+
+export type PackJob = {
+  id: string;
+  kind: "install" | "build";
+  pack_nom: string;
+  status: "running" | "done" | "error" | "cancelled";
+  detail: string | null;
+  error: string | null;
+};
+
+export type PacksPage = { packs: PackView[]; catalogue_at: string | null; job: PackJob | null };
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (method === "GET") return send<T>(method, path, body);
   try {
@@ -821,6 +846,15 @@ const rawApi = {
     `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,
   parcoursClearCache: () => del<{ status: string }>("/parcours/cache"),
   parcoursGeocode: (q: string) => get<Place[]>(`/parcours/geocode?q=${encodeURIComponent(q)}`),
+  packs: (refresh = false) => get<PacksPage>(`/parcours/packs${refresh ? "?refresh=1" : ""}`),
+  packInstall: (id: string) => post<{ id: string }>(`/parcours/packs/${encodeURIComponent(id)}/install`),
+  packRemove: (id: string, refuser = false) =>
+    del<{ status: string }>(`/parcours/packs/${encodeURIComponent(id)}${refuser ? "?refuser=1" : ""}`),
+  packBuild: (req: { nom: string; lat: number; lon: number; cote_km: number }) =>
+    post<{ id: string }>("/parcours/packs/build", req),
+  packJob: () => get<PackJob>("/parcours/packs/job"),
+  packCancel: () => del<{ status: string }>("/parcours/packs/job"),
+  packProposal: (id: string) => get<{ url: string; toml: string }>(`/parcours/packs/${encodeURIComponent(id)}/proposal`),
 };
 
 /** Lectures servies par Turso et lectures sans objet (null) : tout le reste est refusé en lecture seule. */

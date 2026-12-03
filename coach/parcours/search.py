@@ -67,6 +67,9 @@ RADIUS_ITERS = 8
 # Marge interne sur la distance estimée (le contrôle accepte ±5 %).
 FIT_TOL = 0.04
 LOOP_OVERLAP_MAX = 0.5
+# Raquette (le chemin revient sur un nœud déjà passé) coupée si courte et hors forêt.
+LOLLIPOP_MAX_M = 800.0
+LOLLIPOP_FOREST_MAX = 0.5
 
 # -- A→B --
 A_TO_B_VARIANTS = 3
@@ -386,6 +389,56 @@ def _nearest_node(
     return None if best is None else best[1]
 
 
+def _cancel_backtracks(path: list[Step]) -> list[Step]:
+    """Retire les allers-retours (même arête prise dans un sens puis dans l'autre),
+    par exemple vers un point de passage."""
+    stack: list[Step] = []
+    for step in path:
+        if stack and stack[-1][0] == step[0] and stack[-1][1] != step[1]:
+            stack.pop()
+        else:
+            stack.append(step)
+    return stack
+
+
+def _short_urban(graph: Graph, seg: list[Step]) -> bool:
+    length = _length(graph, seg)
+    forest = sum(graph.edges[e].length_m * graph.edges[e].forest_share for e, _ in seg)
+    return length <= LOLLIPOP_MAX_M and forest < LOLLIPOP_FOREST_MAX * length
+
+
+def cut_lollipops(graph: Graph, path: list[Step], start: int) -> list[Step]:
+    """Retire les raquettes courtes hors forêt et les allers-retours qu'elles laissent.
+
+    Une raquette est un morceau du chemin qui revient sur un nœud déjà passé (tour de
+    parking, de pâté de maisons). Le retour final au départ n'en est pas une, et rien
+    n'est coupé si le chemin restant serait vide : `path` est alors rendu tel quel.
+    """
+    out = _cancel_backtracks(path)
+    while True:
+        nodes = [start] + [
+            graph.edges[e].v if fwd else graph.edges[e].u for e, fwd in out
+        ]
+        seen: dict[int, int] = {}
+        cut: tuple[int, int] | None = None
+        for i, n in enumerate(nodes):
+            j = seen.get(n)
+            if (
+                j is not None
+                and not (j == 0 and i == len(nodes) - 1)
+                and _short_urban(graph, out[j:i])
+            ):
+                cut = (j, i)
+                break
+            seen[n] = i  # dernier passage : la plus petite raquette est détectée
+        if cut is None:
+            return out
+        shorter = _cancel_backtracks(out[: cut[0]] + out[cut[1] :])
+        if not shorter:
+            return out if out else path
+        out = shorter
+
+
 class _LoopSearch:
     def __init__(
         self,
@@ -446,7 +499,7 @@ class _LoopSearch:
         seq = [self.start, *wps, self.start]
         used = dict(p.used)
         params = replace(p, used=used)
-        stack: list[Step] = []
+        steps: list[Step] = []
         for a, b in zip(seq, seq[1:]):
             leg = _astar(
                 self.g, a, b, params, self.costs,  # type: ignore[arg-type]
@@ -456,12 +509,8 @@ class _LoopSearch:
                 return None
             for step in leg:
                 used[step[0]] = used.get(step[0], 0.0) + LOOP_REUSE_PENALTY
-                # Aller-retour vers un point de passage : les deux pas s'annulent.
-                if stack and stack[-1][0] == step[0] and stack[-1][1] != step[1]:
-                    stack.pop()
-                else:
-                    stack.append(step)
-        return stack or None
+            steps.extend(leg)
+        return cut_lollipops(self.g, steps, self.start) or None
 
     def _fit_radius(
         self, angles: list[float], r0: float, p: CostParams, goal_m: float

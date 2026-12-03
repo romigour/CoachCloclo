@@ -111,7 +111,8 @@
   const geometryM = $derived(selected ? lengthM(selected.geometry) : 0);
   const profileTotalKm = $derived(selected?.profile.at(-1)?.km ?? 0);
   function hoverAt(km: number | null) {
-    hover = km === null || !selectedId ? null : { id: selectedId, km };
+    // sans profil d'altitude, rien à situer : pas de point
+    hover = km === null || !selectedId || profileTotalKm <= 0 ? null : { id: selectedId, km };
   }
   const mode = $derived<"form" | "running" | "results">(
     running ? "running" : job?.status === "done" && !editing ? "results" : "form",

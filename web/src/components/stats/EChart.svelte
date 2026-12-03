@@ -28,6 +28,7 @@
   // Souris sur le graphique : seul ce survol est remonté par onaxis. Le curseur piloté par
   // `pointer` déclenche aussi updateAxisPointer, qu'il ne faut pas renvoyer à l'appelant.
   let inside = false;
+  let axisShown: number | null = null;
 
   // Init unique au montage ; le thème est porté par l'option (recalculée par le parent
   // via themeColors(), réactif), donc pas de ré-init.
@@ -38,9 +39,12 @@
     chart.on("click", (p: unknown) => onclick?.(p as ClickParams));
     chart.on("updateAxisPointer", (e: unknown) => {
       const value = (e as { axesInfo?: { value?: unknown }[] }).axesInfo?.[0]?.value;
-      if (inside && typeof value === "number") onaxis?.(value);
+      if (!inside) return;
+      if (typeof value === "number") onaxis?.((axisShown = value));
+      // hors de la zone tracée (étiquettes d'axes) : plus de valeur, le curseur disparaît
+      else if (axisShown !== null) onaxis?.((axisShown = null));
     });
-    chart.on("globalout", () => onaxis?.(null));
+    chart.on("globalout", () => onaxis?.((axisShown = null)));
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => chart?.resize()) : null;
     ro?.observe(el);
     return () => {
@@ -71,6 +75,7 @@
 
   function leave() {
     inside = false;
+    axisShown = null;
     onaxis?.(null);
   }
 </script>

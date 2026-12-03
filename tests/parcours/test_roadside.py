@@ -5,6 +5,7 @@ from coach.parcours.roadside import (
     ROADSIDE_RADIUS_M,
     RoadIndex,
     roadside_class,
+    near_own_ends,
     roadside_levels,
 )
 from tests.parcours.factories import pt, xy
@@ -103,3 +104,26 @@ def test_roadside_levels_matches_per_edge_rule():
     levels = np.array([lv for e in edges for lv in e])
     starts = np.cumsum([0] + [len(e) for e in edges[:-1]])
     assert roadside_levels(levels, starts, np.array(tagged)).tolist() == [1, 0, 1, 3, 1, 3]
+
+
+def test_roadside_levels_ignores_negative_levels():
+    # -1 : point ignoré (proche des extrémités de l'arête), ni proche ni compté.
+    levels = np.array([-1, 0, 1, -1, -1, -1, -1, 2, 2, -1])
+    starts = np.array([0, 4, 7])
+    tagged = np.array([False, False, False])
+    # 1/2 proche → 50 % ; aucun point compté → inchangée ; 2/2 → road.
+    assert roadside_levels(levels, starts, tagged).tolist() == [0, 0, 2]
+    assert roadside_levels(levels, starts, np.array([False, True, False])).tolist() == [0, 1, 2]
+
+
+def test_near_own_ends():
+    lats, lons = zip(*[pt(0, 0), pt(10, 0), pt(20, 0), pt(40, 0), pt(55, 0), pt(0, 100), pt(20, 100)])
+    got = near_own_ends(np.array(lats), np.array(lons), np.array([0, 5])).tolist()
+    assert got == [True, True, False, True, True, True, True]
+
+
+def test_long_diagonal_segment_index_is_linear():
+    # Une diagonale de 5 km ne doit pas inscrire toute sa boîte englobante (~14 000 cellules).
+    idx = RoadIndex([([pt(0, 0), pt(3536, 3536)], "road")])
+    assert len(idx._keys) < 3000
+    assert _levels(idx, [pt(1768 - 7, 1768 + 7), pt(1768 - 14, 1768 + 14)]) == [2, 0]

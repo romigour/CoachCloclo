@@ -62,17 +62,21 @@
   }
 
   async function run(kind: NonNullable<typeof busy>, call: () => Promise<RaceView | null>) {
+    const id = goal.id;
     busy = kind;
     try {
-      apply(await call());
+      const v = await call();
+      if (goal.id !== id) return; // objectif changé pendant l'appel : sa réponse n'est plus la bonne
+      apply(v);
       error = null;
     } catch (e) {
+      if (goal.id !== id) return;
       error = e;
       // vue d'un autre objectif : son guide induirait en erreur et ses conseils viseraient l'objectif choisi
       if (view && view.goal_id !== goal.id) [view, draft] = [null, null];
       report?.(e);
     } finally {
-      busy = null;
+      if (goal.id === id) busy = null;
     }
   }
 

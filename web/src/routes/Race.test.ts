@@ -523,3 +523,27 @@ test("a failed refresh keeps the current goal's view", async () => {
   expect(await screen.findByText(/FC repos inconnue/)).toBeVisible();
   expect(screen.getByRole("region", { name: "Conseils du coach" })).toBeVisible();
 });
+
+test("a late answer for a goal left in the meantime is ignored", async () => {
+  const other: Goal = { ...goal, id: 9, race_date: "2027-05-22" };
+  let release!: () => void;
+  const late = new Promise<void>((r) => (release = r));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("/goals/9/")) {
+      await late;
+      const morning = [{ clock: "05:55", label: "Réveil du 57 km" }];
+      return new Response(JSON.stringify(view({ goal_id: 9, race_date: "2027-05-22", guide: guide({ morning }) })), { status: 200 });
+    }
+    return new Response(JSON.stringify(view()), { status: 200 });
+  }));
+  render(Race, { goals: [goal, other], goalId: 7 });
+  await screen.findByRole("region", { name: "Conseils du coach" });
+  const select = screen.getByLabelText("Objectif");
+  await fireEvent.change(select, { target: { value: "9" } });
+  await fireEvent.change(select, { target: { value: "7" } });
+  await screen.findByRole("region", { name: "Conseils du coach" });
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.queryByText(/Réveil du 57 km/)).toBeNull();
+  expect(screen.getAllByText(/Petit-déjeuner/)[0]).toBeVisible();
+});

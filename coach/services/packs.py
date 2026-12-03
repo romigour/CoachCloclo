@@ -110,6 +110,7 @@ def _view(
     refuse: bool,
     centre: tuple[float, float] | None = None,
     cote_km: float | None = None,
+    installe: bool = True,
 ) -> dict:
     s, w, n, e = info.bbox
     return {
@@ -122,6 +123,7 @@ def _view(
         "cree_le": info.cree_le,
         "status": status,
         "refuse": refuse,
+        "installe": installe,
     }
 
 
@@ -137,6 +139,7 @@ def _unknown_view(pack_id: str) -> dict:
         "cree_le": "",
         "status": "installed",
         "refuse": False,
+        "installe": True,
     }
 
 
@@ -208,6 +211,15 @@ class PacksService:
             else:
                 status = "installed"
             out.append(_view(info, status, info.nom in refused))
+        # Construit ici mais plus installé (cache vidé) : réinstallable depuis son zip.
+        for pack_id, local in sorted(locaux.items()):
+            if pack_id not in installed:
+                info = local.info
+                status = "published" if info.nom in au_catalogue else "local"
+                out.append(_view(
+                    info, status, info.nom in refused, local.centre, 2 * local.rayon_km,
+                    installe=False,
+                ))
         for nom, info in au_catalogue.items():
             if nom not in noms_installes:
                 out.append(_view(info, "available", nom in refused))
@@ -288,12 +300,21 @@ class PacksService:
 
     def start_install(self, pack_id: str) -> str:
         """Installe `pack_id` du catalogue ; pour un pack installé dont le catalogue a
-        une version plus récente (`update`), installe cette version. Les autres
-        versions installées du même nom sont ensuite supprimées."""
+        une version plus récente (`update`), installe cette version ; un pack construit
+        ici et plus installé est réinstallé depuis son zip. Les autres versions
+        installées du même nom sont ensuite supprimées."""
         stack, packs = self._open()
         with stack:
-            catalogue = packs.catalogue()
-            info = next((p for p in catalogue if p.id == pack_id), None)
+            local = _read_locaux(self._locaux_path(packs)).get(pack_id)
+            zip_local = None
+            if local is not None and pack_id not in packs.installed():
+                zip_local = self._locaux_path(packs).parent / "locaux" / local.info.fichier
+                if not zip_local.is_file():
+                    zip_local = None
+            catalogue = [] if zip_local is not None else packs.catalogue()
+            info = local.info if zip_local is not None else next(
+                (p for p in catalogue if p.id == pack_id), None
+            )
             if info is None:
                 ancien = packs.fiches().get(pack_id)
                 recents = [
@@ -307,7 +328,10 @@ class PacksService:
         def work(job: PackJob, cancel: threading.Event) -> None:
             stack, packs = self._open()
             with stack:
-                if info.id not in packs.installed():
+                if zip_local is not None:
+                    self._set_detail(job, f"Installation du pack {info.nom}")
+                    packs.install_zip(info, zip_local, cancel.is_set)
+                elif info.id not in packs.installed():
                     packs.install(info, lambda text: self._set_detail(job, text), cancel.is_set)
                 # Toujours sous `hold` : l'ancienne version cède la place (sans refus).
                 for old_id in packs.drop_older(info):
@@ -374,6 +398,9 @@ class PacksService:
             raise ParcoursError(MSG_EN_COURS)
         stack, packs = self._open()
         with stack, self._runner.hold():
+            if pack_id not in packs.installed() and pack_id in _read_locaux(self._locaux_path(packs)):
+                self._drop_local(packs, pack_id)  # construit ici, plus installé : son zip seul
+                return
             packs.remove(pack_id, refuser=refuser)
             self._drop_local(packs, pack_id)
 

@@ -628,6 +628,7 @@ export type PackView = {
   cree_le: string;
   status: PackStatus;
   refuse: boolean;
+  installe: boolean; // faux pour un pack construit ici après « Vider le cache »
 };
 
 export type PackJob = {

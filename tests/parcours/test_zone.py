@@ -272,6 +272,24 @@ def test_clear_empties_cache(tmp_path):
     assert fake.overpass_calls == 2
 
 
+def test_clear_keeps_user_pack_state(tmp_path):
+    # Refus et packs construits ici : choix de l'utilisateur, gardés ; le reste part.
+    root = tmp_path / "parcours"
+    store = ZoneStore(root, FakeDownloader(), now=Clock(T0))
+    store.load(BBOX)
+    d = root / "packs"
+    (d / "locaux").mkdir(parents=True)
+    (d / "fiches").mkdir()
+    for f in ("refuses.json", "locaux.json", "installes.json", "catalogue.json",
+              "locaux/epinal-2026-12.zip", "fiches/epinal-2026-12.json"):
+        (d / f).write_text("[]", encoding="utf-8")
+    store.clear()
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == [
+        "packs", "packs/locaux", "packs/locaux.json", "packs/locaux/epinal-2026-12.zip",
+        "packs/refuses.json",
+    ]
+
+
 def test_default_store(monkeypatch, tmp_path):
     from coach.parcours.zone import default_store
 

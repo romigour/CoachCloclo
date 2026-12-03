@@ -3,7 +3,7 @@ import type { PackView } from "./api";
 import { byTab, fmtCentre, fmtTaille, slugNom, STATUS_LABEL, tailleEstimee } from "./packs";
 
 const pack = (id: string, status: PackView["status"]): PackView => ({
-  id, nom: id, bbox: [0, 0, 1, 1], centre: [0.5, 0.5], cote_km: 30, taille: 1, cree_le: "2026-01-01", status, refuse: false,
+  id, nom: id, bbox: [0, 0, 1, 1], centre: [0.5, 0.5], cote_km: 30, taille: 1, cree_le: "2026-01-01", status, refuse: false, installe: true,
 });
 
 describe("slugNom", () => {

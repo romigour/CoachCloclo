@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function pack(id: string, nom: string, status: PackView["status"], over: Partial<PackView> = {}): PackView {
   return {
     id, nom, status, bbox: [48.55, 5.98, 48.82, 6.38], centre: [48.69, 6.18], cote_km: 30,
-    taille: 23_800_000, cree_le: "2026-06-01", refuse: false, ...over,
+    taille: 23_800_000, cree_le: "2026-06-01", refuse: false, installe: true, ...over,
   };
 }
 
@@ -245,6 +245,25 @@ test("Mes packs : Proposer sur GitHub ouvre la page ; un pack publié n'a pas de
   expect(row("Mulhouse")).toHaveTextContent("Publié");
   expect(screen.queryByRole("button", { name: "Proposer sur GitHub" })).toBeNull();
   expect(screen.queryByText("GitHub s'ouvre avec le fichier déjà rempli")).toBeNull();
+});
+
+test("Mes packs : un pack local non installé (cache vidé) propose « Installer »", async () => {
+  page = { ...page, packs: [pack("epinal-2026-12", "Épinal", "local", { installe: false, cote_km: 20 })] };
+  render(Packs);
+  await flush();
+  expect(tab(/Installés/)).toHaveTextContent("0");
+  await fireEvent.click(tab(/Mes packs/));
+  expect(row("Épinal")).toHaveTextContent("Local · non publié");
+  await fireEvent.click(screen.getByRole("button", { name: "Installer" }));
+  await flush();
+  expect(calls.some((c) => c.url === "/api/parcours/packs/epinal-2026-12/install" && c.method === "POST")).toBe(true);
+});
+
+test("Mes packs : un pack local installé n'a pas de bouton Installer", async () => {
+  render(Packs);
+  await flush();
+  await fireEvent.click(tab(/Mes packs/));
+  expect(screen.queryByRole("button", { name: "Installer" })).toBeNull();
 });
 
 test("pack ancien sans emprise connue : ni zone ni centre", async () => {

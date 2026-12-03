@@ -264,18 +264,27 @@ def merge_catalogue(existing: dict | None, info: PackInfo) -> dict:
     }
 
 
-def fetch_catalogue(repo: str | None = None) -> dict | None:
-    """Catalogue publié, ou None s'il n'existe pas encore ou si GitHub ne répond pas."""
+def fetch_catalogue(repo: str | None = None, strict: bool = False) -> dict | None:
+    """Catalogue publié, ou None s'il n'existe pas encore ou si GitHub ne répond pas.
+
+    `strict` (publication) : seul un 404 donne None ; tout autre échec (HTTP, délai,
+    JSON) lève RuntimeError, pour ne jamais republier un catalogue amputé."""
     import httpx
 
     try:
         r = httpx.get(pack_url(CATALOGUE_FILE, repo), follow_redirects=True, timeout=30)
-        if r.status_code != 200:
+        if r.status_code == 404:
             return None
+        if r.status_code != 200:
+            raise ValueError(f"HTTP {r.status_code}")
         doc = r.json()
-    except (httpx.HTTPError, ValueError):
+        if not isinstance(doc, dict):
+            raise ValueError("document JSON inattendu")
+    except (httpx.HTTPError, ValueError) as e:
+        if strict:
+            raise RuntimeError(f"Catalogue publié illisible : {e}") from e
         return None
-    return doc if isinstance(doc, dict) else None
+    return doc
 
 
 # --- Côté application : catalogue, téléchargement et installation ---------------

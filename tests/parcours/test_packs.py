@@ -122,7 +122,7 @@ def test_catalogue_with_infinite_bbox_falls_back(tmp_path):
 
 def test_cli_parcours_pack(tmp_path, monkeypatch):
     monkeypatch.setattr(zone, "HttpDownloader", lambda **kw: FakeDownloader())
-    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None: None)
+    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None, strict=False: None)
     sortie = tmp_path / "out"
     r = CliRunner().invoke(
         cli.app,
@@ -133,6 +133,53 @@ def test_cli_parcours_pack(tmp_path, monkeypatch):
     info = parse_catalogue(json.loads((sortie / "catalogue.json").read_text(encoding="utf-8")))[0]
     assert (sortie / info.fichier).is_file()
     assert info.sha256 in r.output and "Mo" in r.output
+
+
+def _cli_pack(tmp_path, monkeypatch, reponse):
+    """parcours-pack avec un catalogue publié simulé : `reponse` est un code HTTP ou
+    une exception levée par httpx.get."""
+    monkeypatch.setattr(zone, "HttpDownloader", lambda **kw: FakeDownloader())
+
+    def get(url, **kw):
+        if isinstance(reponse, Exception):
+            raise reponse
+        return httpx.Response(reponse, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    sortie = tmp_path / "out"
+    r = CliRunner().invoke(
+        cli.app,
+        ["parcours-pack", "nancy", "--centre", "48.6921,6.1844", "--rayon-km", "3",
+         "--sortie", str(sortie)],
+    )
+    return r, sortie
+
+
+def test_cli_parcours_pack_catalogue_absent(tmp_path, monkeypatch):
+    # 404 : pas encore de catalogue publié, on en crée un avec ce seul pack.
+    r, sortie = _cli_pack(tmp_path, monkeypatch, 404)
+    assert r.exit_code == 0, r.output
+    cat = parse_catalogue(json.loads((sortie / "catalogue.json").read_text(encoding="utf-8")))
+    assert [p.nom for p in cat] == ["Nancy"]
+
+
+@pytest.mark.parametrize("reponse", [500, httpx.ReadTimeout("délai dépassé")])
+def test_cli_parcours_pack_catalogue_illisible(tmp_path, monkeypatch, reponse):
+    # Tout autre échec : on n'écrit pas un catalogue qui écraserait celui publié.
+    r, sortie = _cli_pack(tmp_path, monkeypatch, reponse)
+    assert r.exit_code == 1, r.output
+    assert not (sortie / "catalogue.json").exists()
+    assert "Catalogue publié illisible" in r.output
+
+
+def test_fetch_catalogue_strict(monkeypatch):
+    def get(url, **kw):
+        return httpx.Response(200, content=b"pas du json", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    assert packs.fetch_catalogue() is None
+    with pytest.raises(RuntimeError):
+        packs.fetch_catalogue(strict=True)
 
 
 def test_cli_parcours_pack_bad_centre(tmp_path):

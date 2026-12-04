@@ -2,6 +2,7 @@ import pytest
 from typer.testing import CliRunner
 
 import coach.cli as cli
+from coach.api.deps import verify_pin
 from coach.config import load_settings
 from coach.doctor import Check
 
@@ -46,7 +47,9 @@ def test_start_lan_prompts_pin(coach_home, monkeypatch):
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: got.update(run=kw))
     r = runner.invoke(cli.app, ["start", "--lan", "--no-browser"], input="1234\n1234\n")
     assert r.exit_code == 0, r.output
-    assert load_settings().pin_hash and "1234" not in load_settings().pin_hash
+    # Le sel est aléatoire : « 1234 » peut apparaître dans le hash par hasard.
+    stored = load_settings().pin_hash
+    assert stored and stored != "1234" and verify_pin("1234", stored)
     assert got["kw"]["lan"] is True
     assert got["run"]["host"] == "0.0.0.0" and got["run"]["port"] == 8765
 

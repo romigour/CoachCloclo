@@ -13,6 +13,7 @@ import pytest
 from coach.analysis.gpx import analyze_gpx
 from coach.parcours.models import (
     ElevationGoal,
+    ZoneUnavailable,
     LatLon,
     ParcoursError,
     RouteRequest,
@@ -489,6 +490,58 @@ def test_gpx_kept_only_for_last_job(fixture_store):
     assert runner.state(first).status == "done"
     assert runner.gpx(first, pid) is None
     assert runner.gpx(second, "p1") is not None
+
+
+def test_job_keeps_ways(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    jid = runner.start(loop_req(km=5, start=pt(0, 0)))
+    s = _wait(runner, jid)
+    assert s.status == "done" and s.ways is True
+    assert len(runner.ways(jid).sections) == 760
+    assert runner.ways("inconnu") is None
+
+
+def test_job_error_keeps_ways():
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    jid = runner.start(loop_req(km=5, start=FAR_POINT))
+    s = _wait(runner, jid)
+    assert s.status == "error" and s.ways is True
+    assert runner.ways(jid) is not None
+
+
+def test_job_error_before_graph_has_no_ways():
+    runner = ParcoursRunner(lambda: FailingStore(ZoneUnavailable("Zone indisponible")))
+    jid = runner.start(loop_req(km=5, start=pt(0, 0)))
+    s = _wait(runner, jid)
+    assert s.status == "error" and s.ways is False
+    assert runner.ways(jid) is None
+
+
+def test_ways_kept_only_for_last_job(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    first = runner.start(loop_req(km=5, start=pt(0, 0)))
+    _wait(runner, first)
+    assert runner.ways(first) is not None
+    second = runner.start(loop_req(km=5, start=pt(0, 0)))
+    _wait(runner, second)
+    assert runner.ways(first) is None and runner.state(first).ways is False
+    assert runner.ways(second) is not None
+
+
+def test_cancelled_job_has_no_ways(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    slow = SlowStore()
+    runner = ParcoursRunner(lambda: slow)
+    req = loop_req(km=5, start=pt(0, 0))
+    a = runner.start(req)
+    b = runner.start(req)
+    slow.release.set()
+    _wait(runner, b)
+    s = _wait(runner, a)
+    assert s.status == "cancelled" and s.ways is False
+    assert runner.ways(a) is None
 
 
 def test_clear_cache_refused_while_running():

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { JobState, RouteProposal } from "../lib/api";
+import type { JobState, RouteProposal, WaysLayer } from "../lib/api";
 import { distanceM } from "../lib/parcours";
 
 vi.mock("../components/parcours/RouteMap.svelte", () => import("../test/RouteMapStub.svelte"));
@@ -27,6 +27,14 @@ const done = (proposals: RouteProposal[], message: string | null = null): JobSta
   id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message }, ways: false,
 });
 
+const WAYS: WaysLayer = {
+  sections: [
+    { geometry: [[48.84, 2.43], [48.85, 2.43]], cls: "car_free", forest_share: 0.8, linked: true, name: null, oneway: false, no_waypoint: false },
+    { geometry: [[48.85, 2.43], [48.85, 2.44]], cls: "road", forest_share: 0, linked: false, name: "Rue", oneway: false, no_waypoint: false },
+  ],
+};
+const withWays = (s: JobState): JobState => ({ ...s, ways: true });
+
 /** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée) ; un nombre = statut d'erreur HTTP. */
 let states: (JobState | number)[] = [];
 /** Retient les réponses de GET /api/parcours/jobs/j1 tant qu'elle n'est pas résolue. */
@@ -36,6 +44,8 @@ let startReply: () => Response = () => json({ id: "j1" }, 202);
 /** Réponse de POST …/garmin ; `garminGate` la retient tant qu'elle n'est pas résolue. */
 let garminReply: () => Response = () => json({ course_id: 8000 });
 let garminGate: Promise<unknown> | null = null;
+/** Réponse de GET /api/parcours/jobs/j1/ways. */
+let waysReply: () => Response = () => json(WAYS);
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 beforeEach(() => {
@@ -49,6 +59,7 @@ beforeEach(() => {
   stateGate = null;
   garminReply = () => json({ course_id: 8000 });
   garminGate = null;
+  waysReply = () => json(WAYS);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -67,6 +78,7 @@ beforeEach(() => {
       await garminGate;
       return garminReply();
     }
+    if (url === "/api/parcours/jobs/j1/ways") return waysReply();
     if (url === "/api/parcours/cache" && method === "DELETE") return json({ status: "cleared" });
     return json({}, 404);
   }));
@@ -682,4 +694,81 @@ test("proposition sans profil d'altitude : survoler le tracé n'affiche aucun po
   await generate();
   await fireEvent(map(), new CustomEvent("maphover", { detail: halfway() }));
   expect(map().dataset.cursor).toBe("");
+});
+
+const pathsButton = () => screen.queryByRole("button", { name: "Chemins" });
+const waysCalls = () => calls.filter((c) => c.url === "/api/parcours/jobs/j1/ways").length;
+
+test("Chemins : bouton absent sans couche, présent quand le job en a une", async () => {
+  const { unmount } = render(Parcours);
+  await generate();
+  expect(pathsButton()).toBeNull();
+  unmount();
+  sessionStorage.clear(); // sinon la page reprend la génération mémorisée
+  states = [withWays(done([prop("p1")]))];
+  render(Parcours);
+  await generate();
+  expect(pathsButton()).toHaveAttribute("aria-pressed", "false");
+});
+
+test("Chemins : activer charge la couche une fois et l'envoie à la carte, avec la légende", async () => {
+  states = [withWays(done([prop("p1")]))];
+  render(Parcours);
+  await generate();
+  await fireEvent.click(pathsButton()!);
+  await flush();
+  expect(waysCalls()).toBe(1);
+  expect(pathsButton()).toHaveAttribute("aria-pressed", "true");
+  expect(map().dataset.ways).toBe("2");
+  const legend = screen.getByRole("list", { name: "Légende des chemins" });
+  expect(within(legend).getByText("Sans voiture")).toBeInTheDocument();
+  expect(within(legend).getByText("Forêt")).toBeInTheDocument();
+  expect(within(legend).getByText("Non relié au départ")).toBeInTheDocument();
+  await fireEvent.click(pathsButton()!);
+  expect(map().dataset.ways).toBe("");
+  expect(screen.queryByRole("list", { name: "Légende des chemins" })).toBeNull();
+  await fireEvent.click(pathsButton()!);
+  await flush();
+  expect(map().dataset.ways).toBe("2");
+  expect(waysCalls()).toBe(1);
+});
+
+test("Chemins : disponible sur l'écran d'erreur", async () => {
+  states = [{ id: "j1", status: "error", stage: null, detail: null, error: "Aucun chemin praticable près du départ", result: null, ways: true }];
+  render(Parcours);
+  await generate();
+  expect(screen.getByText("Aucun chemin praticable près du départ")).toBeInTheDocument();
+  await fireEvent.click(pathsButton()!);
+  await flush();
+  expect(map().dataset.ways).toBe("2");
+});
+
+test("Chemins : masqué pendant une nouvelle génération", async () => {
+  states = [withWays(done([prop("p1")]))];
+  render(Parcours);
+  await generate();
+  await fireEvent.click(pathsButton()!);
+  await flush();
+  expect(map().dataset.ways).toBe("2");
+  states = [running("zone"), withWays(done([prop("p1")]))];
+  await fireEvent.click(screen.getByRole("button", { name: /Modifier/ }));
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(pathsButton()).toBeNull();
+  expect(map().dataset.ways).toBe("");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(pathsButton()).toHaveAttribute("aria-pressed", "false");
+  expect(map().dataset.ways).toBe("");
+});
+
+test("Chemins : couche introuvable (404) → bouton masqué sans message", async () => {
+  states = [withWays(done([prop("p1")]))];
+  waysReply = () => json({ code: "not_found", detail: "Chemins introuvables" }, 404);
+  render(Parcours);
+  await generate();
+  await fireEvent.click(pathsButton()!);
+  await flush();
+  expect(pathsButton()).toBeNull();
+  expect(map().dataset.ways).toBe("");
+  expect(screen.queryByText("Chemins introuvables")).toBeNull();
 });

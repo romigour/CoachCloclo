@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { api, ApiError, type JobState, type LatLon, type RouteRequest } from "../lib/api";
+  import { api, ApiError, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
   import { fmtKm, fmtShare, lengthM, loopZone, mToProfileKm, profileKmToM, requestSummary, STAGES, STEPS } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
+  import PathsLegend from "../components/parcours/PathsLegend.svelte";
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
   import SendToWatch from "../components/parcours/SendToWatch.svelte";
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
@@ -100,8 +101,38 @@
   let editing = $state(false);
 
   const shownEnd = $derived(kind === "a_to_b" ? end : null);
+  /** Couche des chemins du générateur : chargée à la première activation, pour le job qui l'a produite
+   * (`layer` null : introuvable, le bouton disparaît). */
+  let pathsOn = $state(false);
+  let paths = $state.raw<{ jobId: string; layer: WaysLayer | null } | null>(null);
   const running = $derived(starting || job?.status === "running");
   const proposals = $derived(job?.status === "done" ? (job.result?.proposals ?? []) : []);
+  const pathsAvailable = $derived(
+    !running && !!job && job.ways === true && (job.status === "done" || job.status === "error")
+      && !(paths?.jobId === job.id && paths.layer === null),
+  );
+  const shownWays = $derived(pathsOn && pathsAvailable && job && paths?.jobId === job.id ? paths.layer : null);
+
+  async function togglePaths() {
+    if (pathsOn) {
+      pathsOn = false;
+      return;
+    }
+    const id = job?.id;
+    if (!id) return;
+    pathsOn = true;
+    if (paths?.jobId === id) return;
+    try {
+      const layer = await api.parcoursWays(id);
+      if (job?.id === id) paths = { jobId: id, layer };
+    } catch {
+      // job remplacé ou serveur relancé : la couche n'existe plus, sans message
+      if (job?.id === id) {
+        paths = { jobId: id, layer: null };
+        pathsOn = false;
+      }
+    }
+  }
   const selectedIndex = $derived(proposals.findIndex((p) => p.id === selectedId));
   const selected = $derived(proposals[selectedIndex] ?? null);
   const profile = $derived(selected ? selected.profile.map((p): [number, number] => [p.km, p.ele_m]) : null);
@@ -215,6 +246,8 @@
     selectedId = null;
     cacheNote = "";
     editing = false;
+    pathsOn = false;
+    paths = null;
     lastRequest = req;
     starting = true;
     try {
@@ -384,7 +417,13 @@
     <div class="map">
       <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} onpick={pick} onselect={(id) => (selectedId = id)}
         cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
-        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} />
+        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={shownWays} />
+      {#if pathsAvailable}
+        <div class="paths-ctl">
+          <button type="button" class="paths-toggle" class:on={pathsOn} aria-pressed={pathsOn} onclick={togglePaths}>Chemins</button>
+          {#if shownWays}<PathsLegend />{/if}
+        </div>
+      {/if}
       {#if mode === "form"}
         <p class="map-hint"><Icon name="pointer" size={16} />{hint}</p>
       {:else if mode === "running"}
@@ -489,6 +528,15 @@
   .mapcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .map { position: relative; flex: 1 1 auto; min-height: 320px; }
   .map > :global(.route-map) { position: absolute; inset: 0; }
+  .paths-ctl {
+    position: absolute; top: 12px; right: 12px; z-index: 900;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  }
+  .paths-toggle {
+    padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border); cursor: pointer;
+    background: var(--surface); color: var(--text-2); font-size: 13px; font-weight: 600; box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+  }
+  .paths-toggle.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .map-hint {
     position: absolute; top: 12px; left: 60px; max-width: calc(100% - 76px); box-sizing: border-box; z-index: 900; pointer-events: none;
     display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;

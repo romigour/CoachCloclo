@@ -1385,7 +1385,15 @@ def create_app(
             "detail": job.detail,
             "error": job.error,
             "result": job.result.model_dump(mode="json") if job.result else None,
+            "ways": job.ways,
         }
+
+    @api.get("/parcours/jobs/{job_id}/ways")
+    def parcours_ways(job_id: str):
+        layer = parcours().ways(job_id)
+        if layer is None:
+            return _error(404, "not_found", "Chemins introuvables")
+        return layer.model_dump(mode="json")
 
     @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
     def parcours_gpx(job_id: str, proposal_id: str):

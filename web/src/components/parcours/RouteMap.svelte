@@ -4,7 +4,7 @@
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
   import type { LatLon, RouteProposal, WaysLayer } from "../../lib/api";
-  import { alongM, FOREST_COLOR, kmMarks, nearestOnLine, pathStyle, pathWeight, pointAt, ROUTE_COLOR } from "../../lib/parcours";
+  import { alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, ROUTE_COLOR } from "../../lib/parcours";
 
   let {
     start,
@@ -223,6 +223,7 @@
   }
 
   // Chemins du générateur, colorés par classe ; liseré vert dessous pour la forêt.
+  // Une ligne multiple par style : quelques objets Leaflet au lieu de dizaines de milliers.
   $effect(() => {
     const lib = L;
     const m = map;
@@ -233,18 +234,12 @@
     pathLines = [];
     if (!layer) return;
     const w = pathWeight(m.getZoom());
-    const add = (geometry: [number, number][], color: string, extra: number, dash?: string) => {
+    for (const g of groupPaths(layer.sections)) {
+      const extra = g.forest ? 3 : 0;
       const line = lib
-        .polyline(geometry, { renderer: pathsRenderer!, pane: "paths", color, weight: w + extra, opacity: 0.95, dashArray: dash, interactive: false })
+        .polyline(g.lines, { renderer: pathsRenderer, pane: "paths", color: g.color, weight: w + extra, opacity: 0.95, dashArray: g.dash, interactive: false })
         .addTo(group);
       pathLines.push({ line, extra });
-    };
-    for (const s of layer.sections) {
-      if (pathStyle(s).forest) add(s.geometry, FOREST_COLOR, 3);
-    }
-    for (const s of layer.sections) {
-      const st = pathStyle(s);
-      add(s.geometry, st.color, 0, st.dash);
     }
   });
 

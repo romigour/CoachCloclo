@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { PathSection } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
-  PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
+  decodeWays, groupPaths, PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
 test("formats français", () => {
@@ -64,7 +64,7 @@ test("conversion km du profil ↔ mètres du tracé, en proportion et bornée", 
 });
 
 const section = (over: Partial<PathSection> = {}): PathSection => ({
-  geometry: [[48, 2], [48.001, 2]], cls: "car_free", forest_share: 0, linked: true, name: null, oneway: false, no_waypoint: false,
+  geometry: [[48, 2], [48.001, 2]], cls: "car_free", forest_share: 0, linked: true, oneway: false, no_waypoint: false,
   ...over,
 });
 
@@ -89,4 +89,32 @@ test("pathWeight borné et croissant", () => {
 test("aucune couleur de classe ne reprend celle du tracé choisi", () => {
   expect(PATH_CLASSES.map((c) => c.cls)).toEqual(["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"]);
   expect(PATH_CLASSES.every((c) => c.color !== ROUTE_COLOR)).toBe(true);
+});
+
+test("decodeWays : classes, drapeaux, forêt en %, coordonnées en différences", () => {
+  const layer = decodeWays({
+    classes: ["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"],
+    sections: [
+      [3, 1 | 2, 40, [4884000, 243000, 100, -50, 20, 0]],
+      [5, 4, 0, [4884120, 242950]],
+    ],
+  });
+  expect(layer.sections).toEqual([
+    { cls: "road", linked: true, oneway: true, no_waypoint: false, forest_share: 0.4, geometry: [[48.84, 2.43], [48.841, 2.4295], [48.8412, 2.4295]] },
+    { cls: "steps", linked: false, oneway: false, no_waypoint: true, forest_share: 0, geometry: [[48.8412, 2.4295]] },
+  ]);
+});
+
+test("groupPaths : une ligne par style, forêt à part, sous les traits", () => {
+  const a = section({ geometry: [[1, 1], [1, 2]], forest_share: 0.6 });
+  const b = section({ geometry: [[2, 1], [2, 2]] });
+  const c = section({ geometry: [[3, 1], [3, 2]], linked: false });
+  const d = section({ geometry: [[4, 1], [4, 2]], cls: "steps" });
+  const groups = groupPaths([a, b, c, d]);
+  expect(groups.map((g) => [g.color, g.dash, g.forest, g.lines.length])).toEqual([
+    ["#2f6b3a", undefined, true, 1],
+    ["#1b7a3a", undefined, false, 2],
+    [UNLINKED_COLOR, undefined, false, 1],
+    ["#7a4bb5", "2 4", false, 1],
+  ]);
 });

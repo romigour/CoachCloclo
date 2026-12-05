@@ -78,10 +78,18 @@ def test_get_job_state(make_client, runner):
 def test_get_ways(make_client, runner):
     r = make_client(parcours_runner=runner).get("/api/parcours/jobs/j1/ways")
     assert r.status_code == 200
-    assert r.json() == {"sections": [{
-        "geometry": [[48.0, 6.0], [48.001, 6.0]], "cls": "car_free", "forest_share": 0.5,
-        "linked": True, "name": None, "oneway": False, "no_waypoint": False,
-    }]}
+    assert r.json() == {
+        "classes": ["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"],
+        "sections": [[0, 1, 50, [4800000, 600000, 100, 0]]],
+    }
+
+
+def test_get_ways_is_compressed(make_client, runner):
+    big = [PathSection(geometry=[(48.0 + i * 1e-4, 6.0), (48.0 + i * 1e-4, 6.001)], cls="road", forest_share=0, linked=True) for i in range(300)]
+    runner.ways = lambda job_id: WaysLayer(sections=big)
+    r = make_client(parcours_runner=runner).get("/api/parcours/jobs/j1/ways", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers["content-encoding"] == "gzip"
+    assert len(r.json()["sections"]) == 300
 
 
 def test_get_ways_unknown_404(make_client, runner):

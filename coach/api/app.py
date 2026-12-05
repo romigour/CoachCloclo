@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from fastapi.exceptions import RequestValidationError
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.engine import Engine
@@ -433,6 +434,8 @@ def create_app(
         raise ValueError("Le mode LAN exige un PIN : lance `coach start --lan` pour en définir un")
 
     app = FastAPI(title="CoachCloclo")
+    # gzip au-delà de 1 Ko : la couche des chemins d'une ville pèse plusieurs Mo en JSON
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     holder = machine_id()
     # chaque écriture Garmin passe par le verrou entre PC, sur la base courante (bascule à chaud)
     app.state.garmin_factory = lambda: LockedGarmin(garmin_factory(), lambda: app.state.repo, holder)
@@ -1393,7 +1396,7 @@ def create_app(
         layer = parcours().ways(job_id)
         if layer is None:
             return _error(404, "not_found", "Chemins introuvables")
-        return layer.model_dump(mode="json")
+        return layer.compact()
 
     @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
     def parcours_gpx(job_id: str, proposal_id: str):

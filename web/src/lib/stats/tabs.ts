@@ -1,5 +1,5 @@
 /** Sous-pages de Statistiques et leurs adresses. */
-export type StatsTab = "overview" | "progress" | "load" | "intensity" | "races";
+export type StatsTab = "overview" | "progress" | "load" | "intensity" | "races" | "sports" | "calories";
 
 export const TABS: { key: StatsTab; label: string; hash: string }[] = [
   { key: "overview", label: "Aperçu", hash: "#/stats" },
@@ -7,6 +7,8 @@ export const TABS: { key: StatsTab; label: string; hash: string }[] = [
   { key: "load", label: "Charge", hash: "#/stats/load" },
   { key: "intensity", label: "Intensité", hash: "#/stats/intensity" },
   { key: "races", label: "Records & courses", hash: "#/stats/races" },
+  { key: "sports", label: "Autres sports", hash: "#/stats/sports" },
+  { key: "calories", label: "Calories", hash: "#/stats/calories" },
 ];
 
 /** Sous-page d'une adresse ; inconnue : l'Aperçu. */

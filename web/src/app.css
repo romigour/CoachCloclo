@@ -36,6 +36,7 @@
   --fam-strength: #a8467a;
   --fam-walk: #6f9128;
   --fam-other: #8a8f8b;
+  --sport-crossfit: #7a4fc9;
 
   --font-display: "Manrope Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-text: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -78,6 +79,7 @@
   --fam-strength: #c75b80;
   --fam-walk: #7ea12f;
   --fam-other: #7d8480;
+  --sport-crossfit: #a184ee;
 }
 
 * { box-sizing: border-box; }

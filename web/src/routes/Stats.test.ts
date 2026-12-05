@@ -14,6 +14,7 @@ function act(id: number, date: string, family: StatActivity["family"], duration_
     id, garmin_id: 1000 + id, date, start: `${date}T08:00:00`, name: `Séance ${id}`, family,
     type_key: family === "bike" ? "cycling" : "running",
     duration_s, distance_m, d_plus_m: 50, avg_hr: 140, max_hr: 170, vo2max: null, hr_zones_s: null, race: null,
+    calories: null, active_calories: null,
   };
 }
 
@@ -527,4 +528,44 @@ test("Progression : records en cours de lecture, pas d'absence annoncée", async
   render(Stats, { tab: "progress", history: null, onimport: () => {} });
   expect(await screen.findByText("Chargement des records…")).toBeInTheDocument();
   expect(screen.queryByText("Aucune course ou record de moins d'un an")).toBeNull();
+});
+
+// ---- Autres sports et calories ----
+
+const crossfitAct = (id: number, date: string, kcal: number): StatActivity => ({
+  ...act(id, date, "strength", 3600, 0), distance_m: null, type_key: "indoor_cardio", name: "Crossfit",
+  avg_hr: 150, calories: kcal + 80, active_calories: kcal,
+});
+
+test("other sports tab: crossfit counted apart, running left out", async () => {
+  activities = [
+    { ...ACTS[2], calories: 700, active_calories: 600 },
+    crossfitAct(10, "2026-10-06", 450),
+    crossfitAct(11, "2026-10-08", 380),
+  ];
+  render(Stats, { tab: "sports", history: null, onimport: () => {} });
+  expect((await kpi("Séances de crossfit")).getByText("2")).toBeInTheDocument();
+  expect((await kpi("Heures hors course")).getByText("2")).toBeInTheDocument();
+  expect(screen.getByText("Le crossfit fait 100 % de tes heures hors course.")).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: /^Heures par semaine|^Heures par mois/ })).toBeInTheDocument();
+  expect(screen.getByText(/^Du .* · 2 séances$/)).toBeInTheDocument();
+  // Choix du sport masqué : la page ne montre que les autres sports.
+  expect(screen.queryByRole("combobox", { name: /Sport/ })).toBeNull();
+  const table = within(screen.getByRole("table", { name: "Dernières séances" }));
+  expect(table.getAllByText("Crossfit").length).toBeGreaterThan(0);
+  expect(table.queryByText("Séance 3")).toBeNull();
+});
+
+test("calories tab: active calories totals and most demanding sessions", async () => {
+  activities = [
+    { ...ACTS[2], calories: 700, active_calories: 600 },
+    crossfitAct(10, "2026-10-06", 450),
+    { ...crossfitAct(11, "2026-10-08", 0), calories: null, active_calories: null },
+  ];
+  render(Stats, { tab: "calories", history: null, onimport: () => {} });
+  expect((await kpi("Calories actives")).getByText(/1\s050/)).toBeInTheDocument();
+  expect((await kpi("Moyenne par séance")).getByText("525")).toBeInTheDocument();
+  const top = within(screen.getByRole("list", { name: "Séances les plus énergivores" }));
+  expect(top.getAllByRole("listitem")[0]).toHaveTextContent("Séance 3");
+  expect(screen.getByText(/1 séance sans calories/)).toBeInTheDocument();
 });

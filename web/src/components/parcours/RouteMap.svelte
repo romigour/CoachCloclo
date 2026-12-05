@@ -3,8 +3,8 @@
   // il reste hors du paquet principal (et du build mobile, qui n'a pas cette page).
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
-  import type { LatLon, RouteProposal } from "../../lib/api";
-  import { alongM, kmMarks, nearestOnLine, pointAt, ROUTE_COLOR } from "../../lib/parcours";
+  import type { LatLon, RouteProposal, WaysLayer } from "../../lib/api";
+  import { alongM, FOREST_COLOR, kmMarks, nearestOnLine, pathStyle, pathWeight, pointAt, ROUTE_COLOR } from "../../lib/parcours";
 
   let {
     start,
@@ -16,6 +16,7 @@
     onselect,
     cursorM = null,
     onhover,
+    ways = null,
   }: {
     start: LatLon | null;
     end: LatLon | null;
@@ -30,6 +31,8 @@
     cursorM?: number | null;
     /** Survol du tracé choisi (à 15 px au plus) : distance (m) le long du tracé, null en dehors. */
     onhover?: (m: number | null) => void;
+    /** Couche des chemins du générateur, ou null pour ne pas l'afficher. */
+    ways?: WaysLayer | null;
   } = $props();
 
   const HOVER_PX = 15;
@@ -53,6 +56,10 @@
   let fitted: string | null = null; // tracé sur lequel la vue a été cadrée
   let chosenBounds: Leaflet.LatLngBounds | null = null;
   let resizes: ResizeObserver | null = null;
+  // Chemins du générateur : pane dédié sous les tracés, rendu canvas (des milliers de tronçons).
+  let pathsLayer = $state.raw<Leaflet.LayerGroup | null>(null);
+  let pathsRenderer: Leaflet.Canvas | null = null;
+  let pathLines: { line: Leaflet.Polyline; extra: number }[] = [];
 
   onMount(async () => {
     try {
@@ -65,6 +72,16 @@
       if (start) m.setView([start.lat, start.lon], 14);
       else m.setView([46.6, 2.4], 6); // France entière
       m.on("click", (e: Leaflet.LeafletMouseEvent) => onpick({ lat: round(e.latlng.lat), lon: round(e.latlng.lng) }));
+      // Pane des chemins entre le fond (200) et les tracés (400), transparent aux clics.
+      const pane = m.createPane("paths");
+      pane.style.zIndex = "300";
+      pane.style.pointerEvents = "none";
+      pathsRenderer = lib.canvas({ pane: "paths" });
+      pathsLayer = lib.layerGroup().addTo(m);
+      m.on("zoomend", () => {
+        const w = pathWeight(m.getZoom());
+        for (const { line, extra } of pathLines) line.setStyle({ weight: w + extra });
+      });
       layers = lib.layerGroup().addTo(m);
       cursorLayer = lib.layerGroup().addTo(m);
       m.on("mousemove", (e: Leaflet.LeafletMouseEvent) => {
@@ -205,6 +222,32 @@
       .addTo(layers!);
   }
 
+  // Chemins du générateur, colorés par classe ; liseré vert dessous pour la forêt.
+  $effect(() => {
+    const lib = L;
+    const m = map;
+    const group = pathsLayer;
+    const layer = ways;
+    if (!lib || !m || !group || !pathsRenderer) return;
+    group.clearLayers();
+    pathLines = [];
+    if (!layer) return;
+    const w = pathWeight(m.getZoom());
+    const add = (geometry: [number, number][], color: string, extra: number, dash?: string) => {
+      const line = lib
+        .polyline(geometry, { renderer: pathsRenderer!, pane: "paths", color, weight: w + extra, opacity: 0.95, dashArray: dash, interactive: false })
+        .addTo(group);
+      pathLines.push({ line, extra });
+    };
+    for (const s of layer.sections) {
+      if (pathStyle(s).forest) add(s.geometry, FOREST_COLOR, 3);
+    }
+    for (const s of layer.sections) {
+      const st = pathStyle(s);
+      add(s.geometry, st.color, 0, st.dash);
+    }
+  });
+
   // Point survolé sur le profil, sur le tracé choisi (au-delà de la fin : dernier point).
   $effect(() => {
     const lib = L;
@@ -232,13 +275,16 @@
   });
 </script>
 
-<div class="route-map" bind:this={el} role="application" aria-label="Carte du parcours : clique pour placer le départ ou l'arrivée">
+<div class="route-map" class:veiled={!!ways} bind:this={el} role="application" aria-label="Carte du parcours : clique pour placer le départ ou l'arrivée">
   {#if loadError}<p class="meta failed">Carte indisponible : recharge la page.</p>{/if}
 </div>
 
 <style>
   .route-map { width: 100%; height: 100%; min-height: 300px; background: var(--sunken); }
   .failed { padding: 16px; }
+  /* Masque : fond OSM pâli (comme un voile blanc à 50 %) pour que les chemins ressortent. */
+  .route-map.veiled { background: #ffffff; }
+  .route-map.veiled :global(.leaflet-tile-pane) { opacity: 0.5; }
   .route-map :global(.km-mark span) {
     display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; box-sizing: border-box;
     background: #ffffff; color: #3e4542; border: 1.5px solid #e2571e; font: 700 9px/1 var(--font-text);

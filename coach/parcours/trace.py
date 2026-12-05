@@ -250,7 +250,7 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
 # -- proposition -----------------------------------------------------------------------
 
 
-def _simplify(
+def simplify_line(
     points: list[tuple[float, float]], tolerance_m: float = SIMPLIFY_M
 ) -> list[tuple[float, float]]:
     """Douglas–Peucker (itératif) en mètres locaux ; garde les extrémités."""
@@ -302,7 +302,7 @@ def to_proposal(
         forest_share=round(check.forest_share, 3),
         conforming=check.conforming,
         issues=list(check.issues),
-        geometry=_simplify([(lat, lon) for lat, lon, _ in points]),
+        geometry=simplify_line([(lat, lon) for lat, lon, _ in points]),
         profile=prof,
     )
     return proposal, gpx_text

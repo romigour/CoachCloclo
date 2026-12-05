@@ -3,7 +3,7 @@
   // Un événement DOM « mapclick » (detail = {lat, lon}) simule un clic sur la carte ;
   // « maphover » (detail = mètres le long du tracé ou null) simule le survol du tracé ;
   // les props sont recopiées en attributs data-* pour les vérifications.
-  import type { LatLon, RouteProposal } from "../lib/api";
+  import type { LatLon, RouteProposal, WaysLayer } from "../lib/api";
 
   let {
     start,
@@ -14,6 +14,7 @@
     onpick,
     cursorM = null,
     onhover,
+    ways = null,
   }: {
     start: LatLon | null;
     end: LatLon | null;
@@ -24,6 +25,7 @@
     onselect?: (id: string) => void;
     cursorM?: number | null;
     onhover?: (m: number | null) => void;
+    ways?: WaysLayer | null;
   } = $props();
 
   let el = $state<HTMLDivElement>();
@@ -51,4 +53,5 @@
   data-zone={zone ? JSON.stringify(zone) : ""}
   data-cursor={cursorM == null ? "" : String(cursorM)}
   data-proposals={proposals.map((p) => p.id).join(",")}
+  data-ways={ways ? String(ways.sections.length) : ""}
 ></div>

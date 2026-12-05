@@ -14,10 +14,10 @@ CREATE TABLE activity (
 	match_source VARCHAR, 
 	PRIMARY KEY (id)
 );
-INSERT INTO "activity" VALUES(1,9001,'2026-03-03','running',2700.0,9000.0,50.0,140.0,300.0,'{"activityName": "Footing", "maxHR": 165, "startTimeLocal": "2026-03-03 07:00:00"}',1,'auto');
-INSERT INTO "activity" VALUES(2,9002,'2026-03-04','cycling',3600.0,25000.0,NULL,120.0,NULL,'{"activityName": "V\u00e9lo libre"}',NULL,NULL);
+INSERT INTO "activity" VALUES(1,9001,'2026-03-03','running',2700.0,9000.0,50.0,140.0,300.0,'{"activityName": "Footing", "maxHR": 165, "startTimeLocal": "2026-03-03 07:00:00", "calories": 520, "bmrCalories": 80}',1,'auto');
+INSERT INTO "activity" VALUES(2,9002,'2026-03-04','cycling',3600.0,25000.0,NULL,120.0,NULL,'{"activityName": "V\u00e9lo libre", "calories": 300}',NULL,NULL);
 INSERT INTO "activity" VALUES(3,9003,'2026-03-09','running',2700.0,9000.0,NULL,NULL,NULL,'pas du json',NULL,NULL);
-INSERT INTO "activity" VALUES(4,9004,'2026-03-10','running',2700.0,9000.0,NULL,NULL,NULL,'{"maxHR": true, "vO2MaxValue": "52"}',NULL,NULL);
+INSERT INTO "activity" VALUES(4,9004,'2026-03-10','running',2700.0,9000.0,NULL,NULL,NULL,'{"maxHR": true, "vO2MaxValue": "52", "calories": "450"}',NULL,NULL);
 INSERT INTO "activity" VALUES(5,9005,'2026-03-12','running',2700.0,9000.0,NULL,NULL,NULL,'{"eventType": {"typeKey": "race"}}',NULL,NULL);
 INSERT INTO "activity" VALUES(6,9006,'2026-03-15','running',6500.0,21100.0,300.0,170.0,NULL,'{"activityName": "Semi", "eventType": {"typeKey": "race"}}',NULL,NULL);
 INSERT INTO "activity" VALUES(7,9007,'2026-03-16','running',2700.0,9000.0,NULL,NULL,NULL,'{"eventType": {"typeKey": "race"}}',NULL,NULL);

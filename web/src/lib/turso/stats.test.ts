@@ -29,6 +29,12 @@ describe("statsActivities, JSON brut hostile", () => {
     expect(a.max_hr).toBeNull();
     expect(a.vo2max).toBeNull();
   });
+  it("calories : totales et actives (sans le métabolisme de base)", async () => {
+    const { activities } = await statsActivities(await loadFixtureDb("active"));
+    expect(activities.find((x) => x.garmin_id === 9001)).toMatchObject({ calories: 520, active_calories: 440 });
+    expect(activities.find((x) => x.garmin_id === 9002)).toMatchObject({ calories: 300, active_calories: null });
+    expect(activities.find((x) => x.garmin_id === 9004)).toMatchObject({ calories: null, active_calories: null });
+  });
   it("ne lit jamais raw_json entier", async () => {
     const db = await loadFixtureDb("active");
     const spy = vi.spyOn(db, "execute");

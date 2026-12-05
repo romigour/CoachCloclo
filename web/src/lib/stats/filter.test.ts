@@ -6,7 +6,7 @@ function act(date: string, family: Family, id = 1): StatActivity {
   return {
     id, garmin_id: id, date, start: null, name: null, family, type_key: family,
     duration_s: 3600, distance_m: 10000, d_plus_m: null, avg_hr: null, max_hr: null, vo2max: null,
-    hr_zones_s: null, race: null,
+    hr_zones_s: null, race: null, calories: null, active_calories: null,
   };
 }
 

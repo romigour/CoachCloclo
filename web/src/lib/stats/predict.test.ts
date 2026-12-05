@@ -12,7 +12,7 @@ function act(over: Partial<StatActivity> = {}): StatActivity {
   return {
     id: 1, garmin_id: 1, date: "2026-10-01", start: null, name: null, family: "run", type_key: "running",
     duration_s: 3000, distance_m: 10000, d_plus_m: null, avg_hr: 150, max_hr: null,
-    vo2max: null, hr_zones_s: null, race: RACE, ...over,
+    vo2max: null, hr_zones_s: null, race: RACE, calories: null, active_calories: null, ...over,
   };
 }
 const rec = (kind: PersonalRecord["kind"], value: number, date: string | null = "2026-10-01"): PersonalRecord =>

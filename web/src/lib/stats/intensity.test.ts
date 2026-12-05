@@ -4,7 +4,7 @@ import { monthlySplit, split } from "./intensity";
 
 const run = (date: string, zones: number[] | null): StatActivity => ({
   id: 1, garmin_id: 1, date, start: null, name: null, family: "run", type_key: "running", duration_s: 3600,
-  distance_m: 10000, d_plus_m: null, avg_hr: 150, max_hr: null, vo2max: null, hr_zones_s: zones, race: null,
+  distance_m: 10000, d_plus_m: null, avg_hr: 150, max_hr: null, vo2max: null, hr_zones_s: zones, race: null, calories: null, active_calories: null,
 });
 
 describe("split", () => {

@@ -60,6 +60,13 @@ def _positive(value):
     return value if value is not None and value > 0 else None
 
 
+def _active_calories(calories, bmr):
+    """Calories de la séance moins le métabolisme de base ; `None` sans les deux valeurs."""
+    if calories is None or bmr is None:
+        return None
+    return max(calories - bmr, 0)
+
+
 def stat_row(activity: Activity, race: Race | None) -> dict:
     """Ligne normalisée d'une activité (consommée par le front)."""
     raw = _raw(activity)
@@ -72,6 +79,7 @@ def stat_row(activity: Activity, race: Race | None) -> dict:
         race_out = race_view(Race(activity_id=activity.id))
     else:
         race_out = None
+    calories = _positive(raw.get("calories"))
     return {
         "id": activity.id,
         "garmin_id": activity.garmin_activity_id,
@@ -88,4 +96,6 @@ def stat_row(activity: Activity, race: Race | None) -> dict:
         "vo2max": _finite(raw.get("vO2MaxValue")),
         "hr_zones_s": zones if all(z is not None for z in zones) else None,
         "race": race_out,
+        "calories": calories,
+        "active_calories": _active_calories(calories, _finite(raw.get("bmrCalories"))),
     }

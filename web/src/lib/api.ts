@@ -200,6 +200,10 @@ export type StatActivity = {
   vo2max: number | null;
   hr_zones_s: number[] | null;
   race: RaceInfo | null;
+  /** Calories Garmin de la séance (kcal), métabolisme de base compris. */
+  calories: number | null;
+  /** Calories moins le métabolisme de base pendant la séance. */
+  active_calories: number | null;
 };
 
 export type PersonalRecord = {

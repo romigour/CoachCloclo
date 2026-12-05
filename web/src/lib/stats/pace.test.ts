@@ -6,7 +6,7 @@ import { hrAtPace, rollingMean } from "./running";
 const run = (i: number, hr: number, pace = 330): StatActivity => ({
   id: i, garmin_id: i, date: `2026-01-${String(i + 1).padStart(2, "0")}`, start: null, name: null, family: "run",
   type_key: "running", duration_s: pace * 10, distance_m: 10000, d_plus_m: null, avg_hr: hr, max_hr: null,
-  vo2max: null, hr_zones_s: null, race: null,
+  vo2max: null, hr_zones_s: null, race: null, calories: null, active_calories: null,
 });
 
 describe("hrAtPace", () => {

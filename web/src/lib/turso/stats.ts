@@ -27,6 +27,7 @@ const STATS_SQL = `SELECT a.id AS id, a.garmin_activity_id AS garmin_id, a.date 
   a.duration_s AS duration_s, a.distance_m AS distance_m, a.d_plus_m AS d_plus_m, a.avg_hr AS avg_hr,
   ${field("start", "$.startTimeLocal")}, ${field("name", "$.activityName")},
   ${field("max_hr", "$.maxHR")}, ${field("vo2max", "$.vO2MaxValue")},
+  ${field("calories", "$.calories")}, ${field("bmr", "$.bmrCalories")},
   ${ZONES.map((i) => field(`z${i}`, `$.hrTimeInZone_${i}`)).join(", ")},
   CASE WHEN ${OBJ} THEN json_extract(raw_json, '$.eventType.typeKey') END AS event_type,
   r.id AS race_id, r.name AS race_name, r.official_time_s AS race_official_time_s,
@@ -71,8 +72,15 @@ function raceOf(r: Row, isRace: boolean): RaceInfo | null {
   return null;
 }
 
+/** Port de `_active_calories` : calories moins métabolisme de base, jamais négatif. */
+function activeCalories(calories: number | null, bmr: number | null): number | null {
+  return calories === null || bmr === null ? null : Math.max(calories - bmr, 0);
+}
+
 function statRow(r: Row): StatActivity {
   const zones = ZONES.map((i) => finiteRaw(r[`z${i}`], r[`z${i}_t`]));
+  const cal = finiteRaw(r.calories, r.calories_t);
+  const calories = cal !== null && cal > 0 ? cal : null;
   return {
     id: Number(r.id),
     garmin_id: Number(r.garmin_id),
@@ -89,6 +97,8 @@ function statRow(r: Row): StatActivity {
     vo2max: finiteRaw(r.vo2max, r.vo2max_t),
     hr_zones_s: zones.every((z) => z !== null) ? (zones as number[]) : null,
     race: raceOf(r, r.event_type === "race"),
+    calories,
+    active_calories: activeCalories(calories, finiteRaw(r.bmr, r.bmr_t)),
   };
 }
 

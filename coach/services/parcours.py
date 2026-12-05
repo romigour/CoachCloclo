@@ -29,7 +29,7 @@ from coach.parcours.models import JobCancelled, LatLon, ParcoursError, RouteRequ
 from coach.parcours.osm import ForestIndex
 from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b, search_loops
 from coach.parcours.trace import gpx_filename, to_proposal
-from coach.parcours.ways import WaysLayer, ways_layer
+from coach.parcours.ways import LazyWays, WaysLayer
 from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
 from coach.services import CoachError
 
@@ -109,7 +109,7 @@ def generate_routes(
     detail: Callable[[str | None], None] = lambda text: None,
     cancelled: Callable[[], bool] = lambda: False,
     seed: int | None = None,
-    ways: Callable[[WaysLayer], None] = lambda layer: None,
+    ways: Callable[[LazyWays], None] = lambda layer: None,
 ) -> tuple[RouteResult, dict[str, str]]:
     """Propositions de parcours et leur GPX (par id de proposition).
 
@@ -159,7 +159,7 @@ def generate_routes(
         if end is not None and end not in graph.nodes:
             raise ParcoursError(MSG_NON_RELIEE)
     finally:
-        ways(ways_layer(full, linked, ways_bbox(req)))
+        ways(LazyWays(full, linked, ways_bbox(req)))
 
     _check_cancelled(cancelled)
     stage("recherche")
@@ -196,7 +196,7 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     gpx: dict[str, str] = field(default_factory=dict)
     filenames: dict[str, str] = field(default_factory=dict)
-    ways: WaysLayer | None = None
+    ways: LazyWays | None = None
 
 
 class ParcoursRunner:
@@ -239,7 +239,7 @@ class ParcoursRunner:
         with self._lock:
             job.state.detail = text
 
-    def _set_ways(self, job: _Job, layer: WaysLayer) -> None:
+    def _set_ways(self, job: _Job, layer: LazyWays) -> None:
         with self._lock:
             if not job.cancel.is_set():
                 job.ways = layer
@@ -307,7 +307,25 @@ class ParcoursRunner:
             return None if job is None else replace(job.state, ways=job.ways is not None)
 
     def ways(self, job_id: str) -> WaysLayer | None:
-        """Couche des chemins du dernier job, si son graphe a été construit ; sinon None."""
+        """Couche des chemins du dernier job, si son graphe a été construit ; sinon None.
+        Construite au premier appel (hors du verrou du runner), puis gardée."""
+        lazy = self._lazy_ways(job_id)
+        if lazy is None:
+            return None
+        try:
+            return lazy.layer()
+        except Exception:
+            log.exception("Couche des chemins impossible à construire")
+            return None
+
+    def ways_compact(self, job_id: str) -> dict | None:
+        """Format compact de la couche (voir `WaysLayer.compact`), gardé après le premier appel."""
+        if self.ways(job_id) is None:
+            return None
+        lazy = self._lazy_ways(job_id)
+        return None if lazy is None else lazy.compact()
+
+    def _lazy_ways(self, job_id: str) -> LazyWays | None:
         with self._lock:
             job = self._jobs.get(job_id)
             return None if job is None else job.ways

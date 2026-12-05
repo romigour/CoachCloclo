@@ -22,6 +22,7 @@ from coach.parcours.models import (
 from coach.parcours.osm import OsmData, classify
 from coach.parcours.zone import JobCancelled, ZoneStore
 from coach.services import CoachError
+from coach.parcours import ways as ways_mod
 from coach.services import parcours as svc
 from coach.services.parcours import JobState, ParcoursRunner, generate_routes
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
@@ -346,8 +347,8 @@ def test_ways_reported_on_success(monkeypatch):
     got = []
     generate_routes(loop_req(km=5, start=pt(1800, 1800)), store=SyntheticStore(), ways=got.append)
     assert len(got) == 1
-    assert len(got[0].sections) == 760  # grille 20 × 20 : 2 × 20 × 19 arêtes, toutes dans la zone
-    assert all(s.linked for s in got[0].sections)
+    assert len(got[0].layer().sections) == 760  # grille 20 × 20 : 2 × 20 × 19 arêtes, toutes dans la zone
+    assert all(s.linked for s in got[0].layer().sections)
 
 
 def test_ways_cropped_to_request_zone(monkeypatch):
@@ -357,7 +358,45 @@ def test_ways_cropped_to_request_zone(monkeypatch):
     osm = OsmData(grid_osm().ways + [way(900, [9001, 9002], [(7000, 1900), (7200, 1900)])], [])
     got = []
     generate_routes(loop_req(km=5, start=pt(1900, 1900)), store=SyntheticStore(osm), ways=got.append)
-    assert len(got[0].sections) == 761  # la grille, dont une arête scindée par l'accroche du départ
+    assert len(got[0].layer().sections) == 761  # la grille, dont une arête scindée par l'accroche du départ
+
+
+def test_layer_not_built_during_generation(monkeypatch):
+    """La couche n'est construite qu'à la demande : son échec ne touche pas la génération."""
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+
+    def boom(*a, **k):
+        raise RuntimeError("simplification impossible")
+
+    monkeypatch.setattr(ways_mod, "simplify_line", boom)
+    got = []
+    res, _ = generate_routes(loop_req(km=5, start=pt(1800, 1800)), store=SyntheticStore(), ways=got.append)
+    assert res.message is not None and len(got) == 1
+    with pytest.raises(RuntimeError):
+        got[0].layer()
+
+
+def test_runner_ways_none_when_build_fails(monkeypatch, caplog):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(ways_mod, "simplify_line", lambda *a, **k: 1 / 0)
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    jid = runner.start(loop_req(km=5, start=pt(1800, 1800)))
+    assert _wait(runner, jid).status == "done"
+    assert runner.ways(jid) is None
+    assert "Couche des chemins" in caplog.text
+
+
+def test_layer_built_once(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    calls = []
+    real = ways_mod.simplify_line
+    monkeypatch.setattr(ways_mod, "simplify_line", lambda pts: calls.append(1) or real(pts))
+    got = []
+    generate_routes(loop_req(km=5, start=pt(1800, 1800)), store=SyntheticStore(), ways=got.append)
+    assert calls == []
+    first = got[0].layer()
+    assert got[0].layer() is first and len(calls) == 760
+    assert got[0].compact() is got[0].compact()
 
 
 def test_ways_reported_when_start_too_far():
@@ -365,8 +404,8 @@ def test_ways_reported_when_start_too_far():
     with pytest.raises(ParcoursError):
         generate_routes(loop_req(km=5, start=FAR_POINT), store=SyntheticStore(), ways=got.append)
     # zone centrée sur le départ (à 2 km du coin de la grille) : seule une partie de la grille y entre
-    assert len(got) == 1 and 0 < len(got[0].sections) < 760
-    assert all(s.linked for s in got[0].sections)
+    assert len(got) == 1 and 0 < len(got[0].layer().sections) < 760
+    assert all(s.linked for s in got[0].layer().sections)
 
 
 def test_ways_reported_when_end_not_connected():
@@ -380,7 +419,7 @@ def test_ways_reported_when_end_not_connected():
     got = []
     with pytest.raises(ParcoursError):
         generate_routes(a_to_b_req(pt(0, 0), pt(400, 2000)), store=SyntheticStore(osm), ways=got.append)
-    (layer,) = got
+    layer = got[0].layer()
     north = pt(0, 1000)[0]
     assert {s.linked for s in layer.sections if s.geometry[0][0] > north} == {False}
     assert {s.linked for s in layer.sections if s.geometry[0][0] < north} == {True}
@@ -392,7 +431,7 @@ def test_ways_after_leaving_islet(monkeypatch):
     generate_routes(
         loop_req(km=5, start=pt(-20, 1000)), store=SyntheticStore(_islet_osm(200)), ways=got.append
     )
-    (layer,) = got
+    layer = got[0].layer()
     west = pt(-100, 0)[1]
     assert {s.linked for s in layer.sections if s.geometry[0][1] < west} == {False}
     assert {s.linked for s in layer.sections if s.geometry[0][1] >= west} == {True}

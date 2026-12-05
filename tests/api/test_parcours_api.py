@@ -40,6 +40,10 @@ class FakeRunner:
             return None
         return WaysLayer(sections=[PathSection(geometry=[(48.0, 6.0), (48.001, 6.0)], cls="car_free", forest_share=0.5, linked=True)])
 
+    def ways_compact(self, job_id):
+        layer = self.ways(job_id)
+        return None if layer is None else layer.compact()
+
     def clear_cache(self):
         if self.clear_error:
             raise self.clear_error

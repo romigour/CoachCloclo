@@ -27,6 +27,9 @@
   import Overview from "../components/stats/views/Overview.svelte";
   import Progress from "../components/stats/views/Progress.svelte";
   import RacesView from "../components/stats/views/RacesView.svelte";
+  import SportsView from "../components/stats/views/SportsView.svelte";
+  import CaloriesView from "../components/stats/views/CaloriesView.svelte";
+  import { otherSports } from "../lib/stats/sports";
   import { READONLY } from "../lib/mode";
   import { importBanner } from "../lib/history";
 
@@ -135,8 +138,13 @@
   const options = $derived(sportOptions(all));
   // Sous-pages de course : route et trail, quel que soit le sport mémorisé.
   const runs = $derived(filterActivities(all, period, "running"));
-  const showSport = $derived(tab === "overview" || tab === "load");
-  const count = $derived((showSport ? current : runs).length);
+  // Autres sports : tout sauf course et trail, quel que soit le sport mémorisé.
+  const others = $derived(tab === "sports" ? otherSports(filterActivities(all, period, "all")) : []);
+  const othersBefore = $derived(
+    tab === "sports" && choice.kind !== "all" ? otherSports(filterActivities(all, previousPeriod(period), "all")) : null,
+  );
+  const showSport = $derived(tab === "overview" || tab === "load" || tab === "calories");
+  const count = $derived((tab === "sports" ? others : showSport ? current : runs).length);
 
   /** Constats de l'Aperçu : un par sous-page, omis sans données suffisantes. */
   const notes = $derived.by(() => {
@@ -225,6 +233,10 @@
       <Intensity acts={runs} {period} />
     {:else if tab === "races"}
       <RacesView {all} acts={runs} {period} {records} onchanged={replaceActivity} />
+    {:else if tab === "sports"}
+      <SportsView acts={others} previous={othersBefore} {period} onpick={pick} />
+    {:else if tab === "calories"}
+      <CaloriesView {current} {previous} {period} onpick={pick} />
     {:else if tab === "load"}
       <LoadView
         {all} {sport} {current} {previous} {period} {today} {metric}

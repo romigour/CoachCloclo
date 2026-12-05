@@ -2,14 +2,18 @@
   import type { Kpi } from "../../lib/stats/kpis";
   import { fmtNumber } from "../../lib/stats/format";
 
-  let { kpis }: { kpis: Kpi[] } = $props();
+  type Meta = { label: string; unit: string; decimals: number };
+  type Item = { key: string; value: number | null; delta: number | null };
 
-  const META: Record<Kpi["key"], { label: string; unit: string; decimals: number }> = {
+  const KPI_META: Record<Kpi["key"], Meta> = {
     hours: { label: "Heures", unit: "h", decimals: 1 },
     run_km: { label: "Km de course", unit: "km", decimals: 1 },
     sessions: { label: "Séances", unit: "", decimals: 0 },
     d_plus: { label: "D+", unit: "m", decimals: 0 },
   };
+
+  // Sans `meta` : les chiffres clés de l'Aperçu.
+  let { kpis, meta = KPI_META }: { kpis: Item[]; meta?: Record<string, Meta> } = $props();
 
   // Arrondi d'abord : une variation qui s'arrondit à 0 s'affiche « = 0 % », sans flèche.
   function delta(d: number | null): { text: string; dir: "up" | "down" | "flat" | "none" } {
@@ -22,11 +26,11 @@
 
 <div class="kpis">
   {#each kpis as k (k.key)}
-    {@const m = META[k.key]}
+    {@const m = meta[k.key]}
     {@const d = delta(k.delta)}
     <div class="kpi" role="group" aria-label={m.label}>
       <span class="label">{m.label}</span>
-      <span class="figure"><strong>{fmtNumber(k.value, m.decimals)}</strong>{#if m.unit}<span class="unit">{m.unit}</span>{/if}</span>
+      <span class="figure"><strong>{k.value === null ? "—" : fmtNumber(k.value, m.decimals)}</strong>{#if m.unit}<span class="unit">{m.unit}</span>{/if}</span>
       <span class="delta {d.dir}" title={d.dir === "none" ? "Pas de comparaison possible" : "Par rapport à la période précédente de même durée"}>{d.text}</span>
     </div>
   {/each}

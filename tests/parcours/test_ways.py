@@ -45,16 +45,49 @@ def test_all_linked_without_component():
     assert all(s.linked for s in ways_layer(full, None).sections)
 
 
-def test_carries_name_oneway_no_waypoint():
+def test_carries_oneway_no_waypoint():
     tags = {"highway": "service", "service": "parking_aisle", "oneway:foot": "yes", "name": "Allée"}
     full = _graph(OsmData([way(1, [1, 2], [(0, 0), (300, 0)], tags)], []))
     (s,) = ways_layer(full, None).sections
-    assert s.no_waypoint is True and s.oneway is True and s.name == "Allée"
+    assert s.no_waypoint is True and s.oneway is True
 
 
 def test_plain_path_defaults():
     (s,) = ways_layer(_graph(straight_osm(300)), None).sections
-    assert s.cls == "car_free" and s.name is None and s.oneway is False and s.no_waypoint is False
+    assert s.cls == "car_free" and s.oneway is False and s.no_waypoint is False
+
+
+def test_crop_keeps_sections_with_a_point_inside():
+    full = _graph(two_islands_osm())
+    south, west = pt(-10, -10)
+    north, east = pt(150, 10)  # touche seulement le bas du carré de la grande île
+    layer = ways_layer(full, None, (south, west, north, east))
+    # tronçons partant de (0, 0) : bas (10), gauche (13), diagonale (14) ; la petite île est exclue
+    assert len(layer.sections) == 3
+
+
+def test_compact_format():
+    tags = {"highway": "service", "service": "parking_aisle", "oneway:foot": "yes"}
+    full = _graph(OsmData([way(1, [1, 2], [(0, 0), (300, 0)], tags)], []))
+    layer = ways_layer(full, None)
+    (s,) = layer.sections
+    out = layer.compact()
+    assert out["classes"] == ["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"]
+    (cls, flags, forest, coords) = out["sections"][0]
+    assert out["classes"][cls] == s.cls
+    assert flags == 1 | 2 | 4 and forest == 0
+    (lat0, lon0), (lat1, lon1) = s.geometry
+    assert coords == [
+        round(lat0 * 1e5), round(lon0 * 1e5),
+        round(lat1 * 1e5) - round(lat0 * 1e5), round(lon1 * 1e5) - round(lon0 * 1e5),
+    ]
+
+
+def test_compact_forest_percent_and_unlinked():
+    full = _graph(two_islands_osm(small_has_start=False))
+    layer = ways_layer(full, component_with(full, 10))
+    flags = sorted(sec[1] for sec in layer.compact()["sections"])
+    assert flags == [0, 1, 1, 1, 1, 1]
 
 
 def test_edge_ids_after_split_and_in_component():

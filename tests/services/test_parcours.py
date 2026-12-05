@@ -344,17 +344,28 @@ def test_no_a_to_b_message(monkeypatch):
 def test_ways_reported_on_success(monkeypatch):
     monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
     got = []
-    generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore(), ways=got.append)
+    generate_routes(loop_req(km=5, start=pt(1800, 1800)), store=SyntheticStore(), ways=got.append)
     assert len(got) == 1
-    assert len(got[0].sections) == 760  # grille 20 × 20 : 2 × 20 × 19 arêtes
+    assert len(got[0].sections) == 760  # grille 20 × 20 : 2 × 20 × 19 arêtes, toutes dans la zone
     assert all(s.linked for s in got[0].sections)
+
+
+def test_ways_cropped_to_request_zone(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    # Boucle de 5 km au centre de la grille : carré de 6 km, élargi de 500 m (jusqu'à x = 5,4 km) ;
+    # la voie à x = 7 km en sort.
+    osm = OsmData(grid_osm().ways + [way(900, [9001, 9002], [(7000, 1900), (7200, 1900)])], [])
+    got = []
+    generate_routes(loop_req(km=5, start=pt(1900, 1900)), store=SyntheticStore(osm), ways=got.append)
+    assert len(got[0].sections) == 761  # la grille, dont une arête scindée par l'accroche du départ
 
 
 def test_ways_reported_when_start_too_far():
     got = []
     with pytest.raises(ParcoursError):
         generate_routes(loop_req(km=5, start=FAR_POINT), store=SyntheticStore(), ways=got.append)
-    assert len(got) == 1 and len(got[0].sections) == 760
+    # zone centrée sur le départ (à 2 km du coin de la grille) : seule une partie de la grille y entre
+    assert len(got) == 1 and 0 < len(got[0].sections) < 760
     assert all(s.linked for s in got[0].sections)
 
 
@@ -495,7 +506,7 @@ def test_gpx_kept_only_for_last_job(fixture_store):
 def test_job_keeps_ways(monkeypatch):
     monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
     runner = ParcoursRunner(lambda: SyntheticStore())
-    jid = runner.start(loop_req(km=5, start=pt(0, 0)))
+    jid = runner.start(loop_req(km=5, start=pt(1800, 1800)))
     s = _wait(runner, jid)
     assert s.status == "done" and s.ways is True
     assert len(runner.ways(jid).sections) == 760

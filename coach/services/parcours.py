@@ -30,7 +30,7 @@ from coach.parcours.osm import ForestIndex
 from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b, search_loops
 from coach.parcours.trace import gpx_filename, to_proposal
 from coach.parcours.ways import WaysLayer, ways_layer
-from coach.parcours.zone import ZoneStore, default_store, request_bbox
+from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
 from coach.services import CoachError
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,16 @@ MSG_ILOT = (
     "déplace-le de quelques centaines de mètres"
 )
 JOBS_KEPT = 2
+# Marge autour de l'emprise de la demande pour la couche des chemins.
+WAYS_MARGIN_KM = 0.5
+
+
+def ways_bbox(req: RouteRequest) -> Bbox:
+    """Emprise de la couche des chemins : celle de la demande, élargie de WAYS_MARGIN_KM."""
+    south, west, north, east = request_bbox(req)
+    dlat = dlat_km(WAYS_MARGIN_KM)
+    dlon = dlon_km(WAYS_MARGIN_KM, max(abs(south), abs(north)))
+    return south - dlat, west - dlon, north + dlat, east + dlon
 
 
 def _km(x: float) -> str:
@@ -149,7 +159,7 @@ def generate_routes(
         if end is not None and end not in graph.nodes:
             raise ParcoursError(MSG_NON_RELIEE)
     finally:
-        ways(ways_layer(full, linked))
+        ways(ways_layer(full, linked, ways_bbox(req)))
 
     _check_cancelled(cancelled)
     stage("recherche")

@@ -29,6 +29,7 @@ from coach.parcours.models import JobCancelled, LatLon, ParcoursError, RouteRequ
 from coach.parcours.osm import ForestIndex
 from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b, search_loops
 from coach.parcours.trace import gpx_filename, to_proposal
+from coach.parcours.ways import WaysLayer, ways_layer
 from coach.parcours.zone import ZoneStore, default_store, request_bbox
 from coach.services import CoachError
 
@@ -98,19 +99,23 @@ def generate_routes(
     detail: Callable[[str | None], None] = lambda text: None,
     cancelled: Callable[[], bool] = lambda: False,
     seed: int | None = None,
+    ways: Callable[[WaysLayer], None] = lambda layer: None,
 ) -> tuple[RouteResult, dict[str, str]]:
     """Propositions de parcours et leur GPX (par id de proposition).
 
     `store` vaut par défaut le cache des zones de l'application (`default_store()`,
     fermé en fin d'appel). `progress` reçoit chaque étape ; `detail` la progression
     du téléchargement (« Téléchargement des chemins (2/6) »), puis None à chaque
-    nouvelle étape. Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
+    nouvelle étape. `ways` reçoit une fois la couche des chemins, dès que le graphe est
+    construit, même si l'accroche ou l'isolement de la composante échoue ensuite.
+    Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
     if store is None:
         own = default_store()
         try:
             return generate_routes(
-                req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed
+                req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed,
+                ways=ways,
             )
         finally:
             own.close()
@@ -126,21 +131,25 @@ def generate_routes(
     _check_cancelled(cancelled)
     stage("graphe")
     full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
-    # Accroches sur le graphe complet, avant d'isoler la composante du départ.
-    start = _snap(full, req.start, MSG_DEPART_LOIN)
-    end = None
-    if req.kind == "a_to_b":
-        assert req.end is not None
-        end = _snap(full, req.end, MSG_ARRIVEE_LOIN)
-    graph = component_with(full, start)
-    if req.kind == "loop":
-        assert req.distance_km is not None
-        goal_m = req.distance_km * 1000
-        if graph.total_length_m() < goal_m:
-            start = _leave_islet(full, req.start, goal_m)
-            graph = component_with(full, start)
-    if end is not None and end not in graph.nodes:
-        raise ParcoursError(MSG_NON_RELIEE)
+    linked: Graph | None = None
+    try:
+        # Accroches sur le graphe complet, avant d'isoler la composante du départ.
+        start = _snap(full, req.start, MSG_DEPART_LOIN)
+        end = None
+        if req.kind == "a_to_b":
+            assert req.end is not None
+            end = _snap(full, req.end, MSG_ARRIVEE_LOIN)
+        graph = linked = component_with(full, start)
+        if req.kind == "loop":
+            assert req.distance_km is not None
+            goal_m = req.distance_km * 1000
+            if graph.total_length_m() < goal_m:
+                start = _leave_islet(full, req.start, goal_m)
+                graph = linked = component_with(full, start)
+        if end is not None and end not in graph.nodes:
+            raise ParcoursError(MSG_NON_RELIEE)
+    finally:
+        ways(ways_layer(full, linked))
 
     _check_cancelled(cancelled)
     stage("recherche")

@@ -1393,10 +1393,10 @@ def create_app(
 
     @api.get("/parcours/jobs/{job_id}/ways")
     def parcours_ways(job_id: str):
-        layer = parcours().ways(job_id)
-        if layer is None:
+        compact = parcours().ways_compact(job_id)
+        if compact is None:
             return _error(404, "not_found", "Chemins introuvables")
-        return layer.compact()
+        return JSONResponse(compact)  # déjà sérialisable : pas de jsonable_encoder (coûteux ici)
 
     @api.get("/parcours/jobs/{job_id}/proposals/{proposal_id}.gpx")
     def parcours_gpx(job_id: str, proposal_id: str):

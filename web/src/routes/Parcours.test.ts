@@ -21,10 +21,10 @@ function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
 }
 
 const running = (stage: JobState["stage"], detail: string | null = null): JobState => ({
-  id: "j1", status: "running", stage, detail, error: null, result: null,
+  id: "j1", status: "running", stage, detail, error: null, result: null, ways: false,
 });
 const done = (proposals: RouteProposal[], message: string | null = null): JobState => ({
-  id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message },
+  id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message }, ways: false,
 });
 
 /** Réponses successives de GET /api/parcours/jobs/j1 (la dernière est répétée) ; un nombre = statut d'erreur HTTP. */

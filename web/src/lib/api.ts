@@ -619,7 +619,25 @@ export type JobState = {
   detail: string | null;
   error: string | null;
   result: RouteResult | null;
+  /** Couche des chemins disponible pour ce job (graphe construit, dernier job). */
+  ways: boolean;
 };
+/** Classes de coût du générateur : miroir de `CostClass` (coach/parcours/osm.py). */
+export type CostClass = "car_free" | "quasi_car_free" | "small_road" | "road" | "major_road" | "steps";
+/** Tronçon du graphe du générateur (coach/parcours/ways.py). */
+export type PathSection = {
+  /** Points (lat, lon) simplifiés. */
+  geometry: [number, number][];
+  cls: CostClass;
+  /** Part de 0 à 1. */
+  forest_share: number;
+  /** Dans la partie du graphe reliée au départ. */
+  linked: boolean;
+  name: string | null;
+  oneway: boolean;
+  no_waypoint: boolean;
+};
+export type WaysLayer = { sections: PathSection[] };
 export type Place = { name: string; lat: number; lon: number };
 
 export type PackStatus = "installed" | "update" | "available" | "local" | "published";
@@ -848,6 +866,7 @@ const rawApi = {
   importHistory: () => post<{ status: string }>("/history/import"),
   parcoursStart: (req: RouteRequest) => post<{ id: string }>("/parcours/jobs", req),
   parcoursState: (id: string) => get<JobState>(`/parcours/jobs/${encodeURIComponent(id)}`),
+  parcoursWays: (id: string) => get<WaysLayer>(`/parcours/jobs/${encodeURIComponent(id)}/ways`),
   /** Adresse de téléchargement (lien simple, GET). */
   parcoursGpxUrl: (jobId: string, pid: string) =>
     `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,

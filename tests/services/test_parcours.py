@@ -337,6 +337,62 @@ def test_no_a_to_b_message(monkeypatch):
     assert res.message == "Aucun itinéraire praticable entre ces deux points"
 
 
+# -- generate_routes : couche des chemins ----------------------------------------------
+
+
+def test_ways_reported_on_success(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    got = []
+    generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore(), ways=got.append)
+    assert len(got) == 1
+    assert len(got[0].sections) == 760  # grille 20 × 20 : 2 × 20 × 19 arêtes
+    assert all(s.linked for s in got[0].sections)
+
+
+def test_ways_reported_when_start_too_far():
+    got = []
+    with pytest.raises(ParcoursError):
+        generate_routes(loop_req(km=5, start=FAR_POINT), store=SyntheticStore(), ways=got.append)
+    assert len(got) == 1 and len(got[0].sections) == 760
+    assert all(s.linked for s in got[0].sections)
+
+
+def test_ways_reported_when_end_not_connected():
+    osm = OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (400, 0)]),
+            way(2, [3, 4], [(0, 2000), (400, 2000)]),
+        ],
+        [],
+    )
+    got = []
+    with pytest.raises(ParcoursError):
+        generate_routes(a_to_b_req(pt(0, 0), pt(400, 2000)), store=SyntheticStore(osm), ways=got.append)
+    (layer,) = got
+    north = pt(0, 1000)[0]
+    assert {s.linked for s in layer.sections if s.geometry[0][0] > north} == {False}
+    assert {s.linked for s in layer.sections if s.geometry[0][0] < north} == {True}
+
+
+def test_ways_after_leaving_islet(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    got = []
+    generate_routes(
+        loop_req(km=5, start=pt(-20, 1000)), store=SyntheticStore(_islet_osm(200)), ways=got.append
+    )
+    (layer,) = got
+    west = pt(-100, 0)[1]
+    assert {s.linked for s in layer.sections if s.geometry[0][1] < west} == {False}
+    assert {s.linked for s in layer.sections if s.geometry[0][1] >= west} == {True}
+
+
+def test_no_ways_when_cancelled_before_graph():
+    got = []
+    with pytest.raises(JobCancelled):
+        generate_routes(loop_req(km=5), store=SyntheticStore(), cancelled=lambda: True, ways=got.append)
+    assert got == []
+
+
 # -- ParcoursRunner ------------------------------------------------------------------
 
 

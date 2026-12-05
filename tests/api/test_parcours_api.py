@@ -6,6 +6,7 @@ from coach.config import load_settings, save_settings
 from coach.parcours import geocode
 from coach.parcours.models import BuildRequest, ParcoursError, RouteRequest, RouteResult
 from coach.parcours.trace import to_gpx
+from coach.parcours.ways import PathSection, WaysLayer
 from coach.services.packs import PackJob
 from coach.services.parcours import JobState
 from tests.api.test_app import make_client  # noqa: F401  (fixture)
@@ -33,6 +34,11 @@ class FakeRunner:
         if (job_id, proposal_id) == ("j1", "p1"):
             return "boucle-12-3km-dplus-240m.gpx", GPX
         return None
+
+    def ways(self, job_id):
+        if job_id != "j1":
+            return None
+        return WaysLayer(sections=[PathSection(geometry=[(48.0, 6.0), (48.001, 6.0)], cls="car_free", forest_share=0.5, linked=True)])
 
     def clear_cache(self):
         if self.clear_error:
@@ -65,8 +71,23 @@ def test_get_job_state(make_client, runner):
     assert r.status_code == 200
     assert r.json() == {
         "id": "j1", "status": "done", "stage": None, "detail": None, "error": None,
-        "result": {"proposals": [], "message": "rien"},
+        "result": {"proposals": [], "message": "rien"}, "ways": False,
     }
+
+
+def test_get_ways(make_client, runner):
+    r = make_client(parcours_runner=runner).get("/api/parcours/jobs/j1/ways")
+    assert r.status_code == 200
+    assert r.json() == {"sections": [{
+        "geometry": [[48.0, 6.0], [48.001, 6.0]], "cls": "car_free", "forest_share": 0.5,
+        "linked": True, "name": None, "oneway": False, "no_waypoint": False,
+    }]}
+
+
+def test_get_ways_unknown_404(make_client, runner):
+    r = make_client(parcours_runner=runner).get("/api/parcours/jobs/zzz/ways")
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert r.json()["detail"] == "Chemins introuvables"
 
 
 def test_unknown_job_404(make_client, runner):

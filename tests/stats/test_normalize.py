@@ -12,6 +12,7 @@ FIXTURE = Path(__file__).parent.parent / "fixtures" / "garmin" / "activity_full.
 KEYS = {
     "id", "garmin_id", "date", "start", "name", "family", "type_key", "duration_s",
     "distance_m", "d_plus_m", "avg_hr", "max_hr", "vo2max", "hr_zones_s", "race",
+    "calories", "active_calories",
 }
 
 
@@ -48,7 +49,7 @@ def test_stat_row_full():
 def test_stat_row_minimal_raw():
     row = stat_row(_activity("{}"), None)
     assert row["start"] is None
-    for k in ("name", "max_hr", "vo2max", "hr_zones_s", "race"):
+    for k in ("name", "max_hr", "vo2max", "hr_zones_s", "race", "calories", "active_calories"):
         assert row[k] is None
     assert row["date"] == "2026-10-18"
 
@@ -90,3 +91,25 @@ def test_stat_row_non_finite_and_non_numeric_values_become_none():
 def test_stat_row_string_values_become_none():
     row = stat_row(_activity({"maxHR": "n/a", "vO2MaxValue": "52", "hrTimeInZone_1": True}), None)
     assert row["max_hr"] is None and row["vo2max"] is None and row["hr_zones_s"] is None
+
+
+def test_stat_row_calories():
+    row = stat_row(_activity({"calories": 450.0, "bmrCalories": 76.0}), None)
+    assert row["calories"] == 450.0
+    assert row["active_calories"] == 374.0
+
+
+def test_stat_row_active_calories_needs_both_values():
+    assert stat_row(_activity({"calories": 450.0}), None)["active_calories"] is None
+    assert stat_row(_activity({"bmrCalories": 76.0}), None)["active_calories"] is None
+
+
+def test_stat_row_active_calories_never_negative():
+    row = stat_row(_activity({"calories": 50.0, "bmrCalories": 80.0}), None)
+    assert row["active_calories"] == 0
+
+
+def test_stat_row_invalid_calories_become_none():
+    row = stat_row(_activity({"calories": "450", "bmrCalories": True}), None)
+    assert row["calories"] is None and row["active_calories"] is None
+    assert stat_row(_activity({"calories": 0}), None)["calories"] is None

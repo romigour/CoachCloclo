@@ -6,7 +6,7 @@ function act(date: string, over: Partial<StatActivity> = {}): StatActivity {
   return {
     id: 1, garmin_id: 1, date, start: null, name: null, family: "run", type_key: "running",
     duration_s: 3600, distance_m: 10000, d_plus_m: null, avg_hr: null, max_hr: null,
-    vo2max: null, hr_zones_s: null, race: null, ...over,
+    vo2max: null, hr_zones_s: null, race: null, calories: null, active_calories: null, ...over,
   };
 }
 

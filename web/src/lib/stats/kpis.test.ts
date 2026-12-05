@@ -6,7 +6,7 @@ function act(family: Family, o: Partial<StatActivity> = {}): StatActivity {
   return {
     id: 1, garmin_id: 1, date: "2026-01-01", start: null, name: null, family, type_key: family,
     duration_s: 3600, distance_m: 10000, d_plus_m: 100, avg_hr: null, max_hr: null, vo2max: null,
-    hr_zones_s: null, race: null, ...o,
+    hr_zones_s: null, race: null, calories: null, active_calories: null, ...o,
   };
 }
 const by = (ks: ReturnType<typeof computeKpis>, key: string) => ks.find((k) => k.key === key)!;

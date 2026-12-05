@@ -1615,7 +1615,9 @@
     "stats_activities": {
       "activities": [
         {
+          "active_calories": 440,
           "avg_hr": 140.0,
+          "calories": 520,
           "d_plus_m": 50.0,
           "date": "2026-03-03",
           "distance_m": 9000.0,
@@ -1632,7 +1634,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": 120.0,
+          "calories": 300,
           "d_plus_m": null,
           "date": "2026-03-04",
           "distance_m": 25000.0,
@@ -1649,7 +1653,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-08",
           "distance_m": 9000.0,
@@ -1666,7 +1672,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-09",
           "distance_m": 9000.0,
@@ -1683,7 +1691,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-10",
           "distance_m": 9000.0,
@@ -1700,7 +1710,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-12",
           "distance_m": 9000.0,
@@ -1725,7 +1737,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": 170.0,
+          "calories": null,
           "d_plus_m": 300.0,
           "date": "2026-03-15",
           "distance_m": 21100.0,
@@ -1750,7 +1764,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-16",
           "distance_m": 9000.0,
@@ -1767,7 +1783,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-17",
           "distance_m": null,
@@ -1784,7 +1802,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-18",
           "distance_m": 9000.0,
@@ -1807,7 +1827,9 @@
           "vo2max": null
         },
         {
+          "active_calories": null,
           "avg_hr": null,
+          "calories": null,
           "d_plus_m": null,
           "date": "2026-03-19",
           "distance_m": 9000.0,

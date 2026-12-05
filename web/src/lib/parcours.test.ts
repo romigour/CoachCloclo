@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM } from "./parcours";
+import type { PathSection } from "./api";
+import {
+  alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
+  PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
+} from "./parcours";
 
 test("formats français", () => {
   expect(fmtKm(12.2)).toBe("12,2 km");
@@ -57,4 +61,32 @@ test("conversion km du profil ↔ mètres du tracé, en proportion et bornée", 
   expect(mToProfileKm(1000, 2000, 12.2)).toBeCloseTo(6.1, 6);
   expect(mToProfileKm(5000, 2000, 12.2)).toBe(12.2);
   expect(mToProfileKm(10, 0, 12.2)).toBe(0);
+});
+
+const section = (over: Partial<PathSection> = {}): PathSection => ({
+  geometry: [[48, 2], [48.001, 2]], cls: "car_free", forest_share: 0, linked: true, name: null, oneway: false, no_waypoint: false,
+  ...over,
+});
+
+test("pathStyle : couleur de la classe, gris si non relié, forêt à partir de 50 %", () => {
+  expect(pathStyle(section()).color).toBe("#1b7a3a");
+  expect(pathStyle(section({ linked: false })).color).toBe(UNLINKED_COLOR);
+  expect(pathStyle(section({ forest_share: 0.5 })).forest).toBe(true);
+  expect(pathStyle(section({ forest_share: 0.49 })).forest).toBe(false);
+  expect(pathStyle(section({ cls: "steps" })).dash).toBe("2 4");
+  expect(pathStyle(section({ cls: "road" })).dash).toBeUndefined();
+});
+
+test("pathWeight borné et croissant", () => {
+  expect(pathWeight(10)).toBe(1.5);
+  expect(pathWeight(12)).toBe(1.5);
+  expect(pathWeight(17)).toBe(4);
+  expect(pathWeight(19)).toBe(4);
+  expect(pathWeight(14.5)).toBeGreaterThan(1.5);
+  expect(pathWeight(14.5)).toBeLessThan(4);
+});
+
+test("aucune couleur de classe ne reprend celle du tracé choisi", () => {
+  expect(PATH_CLASSES.map((c) => c.cls)).toEqual(["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"]);
+  expect(PATH_CLASSES.every((c) => c.color !== ROUTE_COLOR)).toBe(true);
 });

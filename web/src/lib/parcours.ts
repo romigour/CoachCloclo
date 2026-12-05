@@ -1,7 +1,36 @@
-import type { JobState, LatLon, RouteRequest } from "./api";
+import type { CostClass, JobState, LatLon, PathSection, RouteRequest } from "./api";
 
 /** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
 export const ROUTE_COLOR = "#e2571e";
+
+/** Couche des chemins : une couleur par classe de coût, dans l'ordre de la légende. */
+export const PATH_CLASSES: { cls: CostClass; label: string; color: string; dash?: string }[] = [
+  { cls: "car_free", label: "Sans voiture", color: "#1b7a3a" },
+  { cls: "quasi_car_free", label: "Quasi sans voiture", color: "#7cc46a" },
+  { cls: "small_road", label: "Petite route", color: "#e0b020" },
+  { cls: "road", label: "Route", color: "#d0452f" },
+  { cls: "major_road", label: "Grande route", color: "#7a1420" },
+  { cls: "steps", label: "Escaliers", color: "#7a4bb5", dash: "2 4" },
+];
+/** Tronçons hors de la partie du graphe reliée au départ. */
+export const UNLINKED_COLOR = "#a9adab";
+/** Liseré des tronçons en forêt. */
+export const FOREST_COLOR = "#2f6b3a";
+export const FOREST_MIN_SHARE = 0.5;
+
+const BY_CLASS = new Map(PATH_CLASSES.map((c) => [c.cls, c]));
+
+/** Style d'un tronçon : couleur de sa classe (gris s'il n'est pas relié au départ), tirets, liseré forêt. */
+export function pathStyle(s: PathSection): { color: string; dash?: string; forest: boolean } {
+  const c = BY_CLASS.get(s.cls) ?? PATH_CLASSES[0];
+  return { color: s.linked ? c.color : UNLINKED_COLOR, dash: c.dash, forest: s.forest_share >= FOREST_MIN_SHARE };
+}
+
+/** Épaisseur des tronçons selon le zoom : 1,5 px jusqu'à 12, 4 px à partir de 17, linéaire entre. */
+export function pathWeight(zoom: number): number {
+  const t = Math.min(Math.max((zoom - 12) / 5, 0), 1);
+  return 1.5 + t * 2.5;
+}
 
 /** Étapes d'une génération, dans l'ordre : libellé une fois faite, et avant. */
 export const STEPS: { key: NonNullable<JobState["stage"]>; done: string; todo: string }[] = [

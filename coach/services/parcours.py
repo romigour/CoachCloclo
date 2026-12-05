@@ -177,6 +177,7 @@ class JobState:
     detail: str | None = None  # progression du téléchargement dans l'étape « zone »
     error: str | None = None
     result: RouteResult | None = None
+    ways: bool = False  # couche des chemins disponible (dernier job, graphe construit)
 
 
 @dataclass
@@ -185,6 +186,7 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     gpx: dict[str, str] = field(default_factory=dict)
     filenames: dict[str, str] = field(default_factory=dict)
+    ways: WaysLayer | None = None
 
 
 class ParcoursRunner:
@@ -203,8 +205,9 @@ class ParcoursRunner:
         with self._lock:
             for old in self._jobs.values():
                 old.cancel.set()
-                old.gpx = {}  # le GPX n'est gardé que pour le dernier job
+                old.gpx = {}  # le GPX et les chemins ne sont gardés que pour le dernier job
                 old.filenames = {}
+                old.ways = None
             self._jobs[job.state.id] = job
             while len(self._jobs) > JOBS_KEPT:
                 del self._jobs[next(iter(self._jobs))]
@@ -226,6 +229,11 @@ class ParcoursRunner:
         with self._lock:
             job.state.detail = text
 
+    def _set_ways(self, job: _Job, layer: WaysLayer) -> None:
+        with self._lock:
+            if not job.cancel.is_set():
+                job.ways = layer
+
     def _finish(
         self,
         job: _Job,
@@ -239,6 +247,7 @@ class ParcoursRunner:
             self._active -= 1
             if job.cancel.is_set():  # remplacé entre-temps : son résultat est abandonné
                 job.state.status = "cancelled"
+                job.ways = None
                 return
             job.state.status = status
             job.state.detail = None
@@ -256,6 +265,7 @@ class ParcoursRunner:
                 progress=lambda stage: self._set_stage(job, stage),
                 detail=lambda text: self._set_detail(job, text),
                 cancelled=job.cancel.is_set,
+                ways=lambda layer: self._set_ways(job, layer),
             )
         finally:
             store.close()
@@ -284,7 +294,13 @@ class ParcoursRunner:
     def state(self, job_id: str) -> JobState | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return None if job is None else replace(job.state)
+            return None if job is None else replace(job.state, ways=job.ways is not None)
+
+    def ways(self, job_id: str) -> WaysLayer | None:
+        """Couche des chemins du dernier job, si son graphe a été construit ; sinon None."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return None if job is None else job.ways
 
     def gpx(self, job_id: str, proposal_id: str) -> str | None:
         found = self.gpx_file(job_id, proposal_id)

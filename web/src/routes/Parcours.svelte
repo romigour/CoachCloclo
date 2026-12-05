@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, ApiError, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
-  import { fmtKm, fmtShare, lengthM, loopZone, mToProfileKm, profileKmToM, requestSummary, STAGES, STEPS } from "../lib/parcours";
+  import { decodeWays, fmtKm, fmtShare, lengthM, loopZone, mToProfileKm, profileKmToM, requestSummary, STAGES, STEPS } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
@@ -123,7 +123,7 @@
     pathsOn = true;
     if (paths?.jobId === id) return;
     try {
-      const layer = await api.parcoursWays(id);
+      const layer = decodeWays(await api.parcoursWays(id));
       if (job?.id === id) paths = { jobId: id, layer };
     } catch {
       // job remplacé ou serveur relancé : la couche n'existe plus, sans message

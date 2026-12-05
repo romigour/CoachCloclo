@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { JobState, RouteProposal, WaysLayer } from "../lib/api";
+import type { JobState, RouteProposal, WaysPayload } from "../lib/api";
 import { distanceM } from "../lib/parcours";
 
 vi.mock("../components/parcours/RouteMap.svelte", () => import("../test/RouteMapStub.svelte"));
@@ -27,10 +27,11 @@ const done = (proposals: RouteProposal[], message: string | null = null): JobSta
   id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message }, ways: false,
 });
 
-const WAYS: WaysLayer = {
+const WAYS: WaysPayload = {
+  classes: ["car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"],
   sections: [
-    { geometry: [[48.84, 2.43], [48.85, 2.43]], cls: "car_free", forest_share: 0.8, linked: true, name: null, oneway: false, no_waypoint: false },
-    { geometry: [[48.85, 2.43], [48.85, 2.44]], cls: "road", forest_share: 0, linked: false, name: "Rue", oneway: false, no_waypoint: false },
+    [0, 1, 80, [4884000, 243000, 1000, 0]],
+    [3, 0, 0, [4885000, 243000, 0, 1000]],
   ],
 };
 const withWays = (s: JobState): JobState => ({ ...s, ways: true });

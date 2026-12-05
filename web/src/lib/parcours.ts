@@ -1,4 +1,4 @@
-import type { CostClass, JobState, LatLon, PathSection, RouteRequest } from "./api";
+import type { CostClass, JobState, LatLon, PathSection, RouteRequest, WaysLayer, WaysPayload } from "./api";
 
 /** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
 export const ROUTE_COLOR = "#e2571e";
@@ -24,6 +24,42 @@ const BY_CLASS = new Map(PATH_CLASSES.map((c) => [c.cls, c]));
 export function pathStyle(s: PathSection): { color: string; dash?: string; forest: boolean } {
   const c = BY_CLASS.get(s.cls) ?? PATH_CLASSES[0];
   return { color: s.linked ? c.color : UNLINKED_COLOR, dash: c.dash, forest: s.forest_share >= FOREST_MIN_SHARE };
+}
+
+/** Couche des chemins reçue au format compact (voir `WaysPayload`). */
+export function decodeWays(p: WaysPayload): WaysLayer {
+  return {
+    sections: p.sections.map(([cls, flags, forest, coords]) => {
+      const geometry: [number, number][] = [];
+      let lat = 0;
+      let lon = 0;
+      for (let i = 0; i + 1 < coords.length; i += 2) {
+        lat += coords[i];
+        lon += coords[i + 1];
+        geometry.push([lat / 1e5, lon / 1e5]);
+      }
+      return {
+        cls: p.classes[cls], linked: (flags & 1) !== 0, oneway: (flags & 2) !== 0, no_waypoint: (flags & 4) !== 0,
+        forest_share: forest / 100, geometry,
+      };
+    }),
+  };
+}
+
+/** Tronçons regroupés par style (une ligne multiple chacun, pour un rendu rapide) :
+ * les liserés forêt d'abord, puis les traits, dans l'ordre d'apparition. */
+export function groupPaths(sections: PathSection[]): { color: string; dash?: string; forest: boolean; lines: [number, number][][] }[] {
+  const forest: [number, number][][] = [];
+  const byStyle = new Map<string, { color: string; dash?: string; forest: boolean; lines: [number, number][][] }>();
+  for (const s of sections) {
+    const st = pathStyle(s);
+    if (st.forest) forest.push(s.geometry);
+    const key = `${st.color}|${st.dash ?? ""}`;
+    let g = byStyle.get(key);
+    if (!g) byStyle.set(key, (g = { color: st.color, dash: st.dash, forest: false, lines: [] }));
+    g.lines.push(s.geometry);
+  }
+  return [...(forest.length ? [{ color: FOREST_COLOR, forest: true, lines: forest }] : []), ...byStyle.values()];
 }
 
 /** Épaisseur des tronçons selon le zoom : 1,5 px jusqu'à 12, 4 px à partir de 17, linéaire entre. */

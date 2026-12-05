@@ -633,11 +633,13 @@ export type PathSection = {
   forest_share: number;
   /** Dans la partie du graphe reliée au départ. */
   linked: boolean;
-  name: string | null;
   oneway: boolean;
   no_waypoint: boolean;
 };
 export type WaysLayer = { sections: PathSection[] };
+/** Réponse de GET …/ways : par tronçon [indice de classe, drapeaux (1 relié, 2 sens unique,
+ * 4 sans point de passage), forêt en %, [lat0, lon0, Δlat1, Δlon1, …] en 1e-5 degré]. */
+export type WaysPayload = { classes: CostClass[]; sections: [number, number, number, number[]][] };
 export type Place = { name: string; lat: number; lon: number };
 
 export type PackStatus = "installed" | "update" | "available" | "local" | "published";
@@ -866,7 +868,7 @@ const rawApi = {
   importHistory: () => post<{ status: string }>("/history/import"),
   parcoursStart: (req: RouteRequest) => post<{ id: string }>("/parcours/jobs", req),
   parcoursState: (id: string) => get<JobState>(`/parcours/jobs/${encodeURIComponent(id)}`),
-  parcoursWays: (id: string) => get<WaysLayer>(`/parcours/jobs/${encodeURIComponent(id)}/ways`),
+  parcoursWays: (id: string) => get<WaysPayload>(`/parcours/jobs/${encodeURIComponent(id)}/ways`),
   /** Adresse de téléchargement (lien simple, GET). */
   parcoursGpxUrl: (jobId: string, pid: string) =>
     `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,

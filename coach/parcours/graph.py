@@ -169,6 +169,10 @@ class Graph:
     def edge(self, edge_id: int) -> Edge:
         return self.edges[edge_id]
 
+    def edge_ids(self) -> frozenset[int]:
+        """Ids des arêtes de ce graphe (sans celles scindées ni, pour un sous-graphe, hors composante)."""
+        return frozenset(self._members)
+
     def degree(self, node: int) -> int:
         """Arêtes incidentes, sens interdits compris ; une boucle (u == v) compte 2."""
         return sum(

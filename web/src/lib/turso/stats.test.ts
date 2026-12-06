@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { toApiError, type Db } from "./db";
 import { loadFixtureDb } from "./testing";
 import { statsActivities, statsRecords, statsShoes } from "./stats";
 
@@ -21,9 +22,19 @@ describe.each(["active", "between"] as const)("statistiques (%s)", (s) => {
 });
 
 it("chaussures : base sans tables (schéma 6), liste vide sans erreur", async () => {
-  const db = await loadFixtureDb("active");
-  await db.execute("DROP TABLE shoeactivity");
-  await db.execute("DROP TABLE shoe");
+  const raw = await loadFixtureDb("active");
+  await raw.execute("DROP TABLE shoeactivity");
+  await raw.execute("DROP TABLE shoe");
+  // erreurs converties comme dans `openDb` (« no such table » → schema_outdated)
+  const db: Db = {
+    async execute(stmt) {
+      try {
+        return await raw.execute(stmt);
+      } catch (e) {
+        throw toApiError(e);
+      }
+    },
+  };
   expect(await statsShoes(db)).toEqual({ shoes: [] });
 });
 

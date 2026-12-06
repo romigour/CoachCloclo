@@ -1,6 +1,6 @@
 // Ports de `get_stats_activities`, `get_stats_records`, `get_stats_shoes` (coach/api/app.py), de `stat_row`
 // (coach/stats/normalize.py) et de `shoes_view` (coach/services/shoes.py).
-import type { Family, PersonalRecord, RaceInfo, Shoe, ShoeActivity, StatActivity } from "../api";
+import { ApiError, type Family, type PersonalRecord, type RaceInfo, type Shoe, type ShoeActivity, type StatActivity } from "../api";
 import type { Db } from "./db";
 
 type Row = Record<string, unknown>;
@@ -132,7 +132,9 @@ export async function statsShoes(db: Db): Promise<{ shoes: Shoe[] }> {
     shoes = (await db.execute(SHOES_SQL)).rows;
     links = (await db.execute(SHOE_LINKS_SQL)).rows;
   } catch (e) {
-    if (e instanceof Error && /no such table/i.test(e.message)) return { shoes: [] };
+    // `openDb` convertit « no such table » en schema_outdated ; un client brut garde le message libsql
+    const missing = e instanceof ApiError ? e.code === "schema_outdated" : e instanceof Error && /no such table/i.test(e.message);
+    if (missing) return { shoes: [] };
     throw e;
   }
   const byShoe = new Map<string, ShoeActivity[]>();

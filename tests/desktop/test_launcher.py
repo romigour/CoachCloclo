@@ -19,6 +19,13 @@ def _nettoyage(monkeypatch):
     teardown_logging()
 
 
+@pytest.fixture(autouse=True)
+def _mutex_de_test(monkeypatch):
+    # mutex propre aux tests : CoachCloclo installé peut tourner pendant la suite et détenir le vrai
+    vrai = instance.acquire_mutex
+    monkeypatch.setattr(instance, "acquire_mutex", lambda name="CoachCloclo.Test.Launcher": vrai(name))
+
+
 @pytest.fixture
 def fatals(monkeypatch):
     messages: list[str] = []

@@ -40,9 +40,12 @@ from coach.garmin.port import (  # noqa: E402
     Metrics,
     NightRest,
     PersonalRecordSummary,
+    ShoeActivitySummary,
+    ShoeSummary,
 )
 
 RETRY_DELAY_S = 5
+GEAR_PAGE = 100  # paires lues par appel à la liste d'équipements
 # Au-delà, une liste envoyée à Garmin est résumée dans le journal (ex. les points d'un parcours).
 TRACE_MAX_ITEMS = 50
 PACE_MIN_S_KM, PACE_MAX_S_KM = 150, 600
@@ -156,6 +159,46 @@ def _summary(a: Any) -> ActivitySummary | None:
         avg_hr=_int(a.get("averageHR")),
         raw=a,
     )
+
+
+def _iso_date(v: Any) -> date | None:
+    """Date des dix premiers caractères (`2026-12-04…`), sinon None."""
+    try:
+        return date.fromisoformat(str(v)[:10]) if v else None
+    except ValueError:
+        return None
+
+
+def _shoe(raw: Any) -> ShoeSummary | None:
+    """Paire de chaussures de la liste v2 ; None pour un autre équipement ou un objet illisible."""
+    if not isinstance(raw, dict) or str(raw.get("gearType", "")).upper() != "SHOES":
+        return None
+    uuid = raw.get("uuid")
+    if not isinstance(uuid, str) or not uuid:
+        return None
+    custom = next((raw[k] for k in ("name", "displayName") if isinstance(raw.get(k), str) and raw[k].strip()), None)
+    brand_model = " ".join(str(raw.get(k) or "") for k in ("brand", "model")).strip()
+    max_m = _num(raw.get("maxUsageDistanceMeters"))
+    by_distance = str(raw.get("usageType", "")).upper() == "DISTANCE"
+    return ShoeSummary(
+        uuid=uuid,
+        name=(custom or brand_model or "Chaussures").strip(),
+        status="retired" if str(raw.get("status", "")).upper() == "RETIRED" else "active",
+        first_use=_iso_date(raw.get("firstUseDate")),
+        distance_m=_num(raw.get("distanceUsedMeters")) or 0.0,
+        max_distance_m=max_m if by_distance and max_m is not None and max_m > 0 else None,
+    )
+
+
+def _shoe_activity(raw: Any) -> ShoeActivitySummary | None:
+    """Activité d'une paire ; None sans identifiant ou sans date lisible."""
+    if not isinstance(raw, dict):
+        return None
+    gid = _int(raw.get("activityId"))
+    d = _iso_date(raw.get("startTimeLocal"))
+    if gid is None or d is None:
+        return None
+    return ShoeActivitySummary(garmin_activity_id=gid, date=d, distance_m=_num(raw.get("distance")) or 0.0)
 
 
 def _shorten(value: Any) -> Any:
@@ -382,6 +425,26 @@ class GarminClient:
                 )
             )
         return out
+
+    def shoes(self) -> list[ShoeSummary]:
+        """Chaussures actives puis retirées (un appel par statut, page par page), sans doublon."""
+        found: dict[str, ShoeSummary] = {}
+        for status in ("ACTIVE", "RETIRED"):
+            start = 0
+            while True:
+                page = self._call(self._api.get_gear_list, start, GEAR_PAGE, gear_statuses=[status])
+                page = page if isinstance(page, list) else []
+                for shoe in filter(None, map(_shoe, page)):
+                    found.setdefault(shoe.uuid, shoe)
+                if len(page) < GEAR_PAGE:
+                    break
+                start += GEAR_PAGE
+        return list(found.values())
+
+    def shoe_activities(self, uuid: str) -> list[ShoeActivitySummary]:
+        """Activités rattachées à une paire ; les éléments illisibles sont ignorés."""
+        raw = self._call(self._api.get_gear_activities, uuid, 1000)
+        return [a for a in map(_shoe_activity, raw if isinstance(raw, list) else []) if a is not None]
 
     # --- écriture ---------------------------------------------------------
 

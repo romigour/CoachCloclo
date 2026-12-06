@@ -1,0 +1,39 @@
+{
+  "_comment": "capture réelle du 2026-12-06, réduite",
+  "data": [
+    {
+      "uuid": "9baa738d-927d-4e35-a0a4-fe0fe663974e",
+      "gearType": "SHOES",
+      "status": "ACTIVE",
+      "brand": "ASICS",
+      "model": "Novablast 6",
+      "usageType": "DISTANCE",
+      "maxUsageDistanceMeters": 650000.0,
+      "maxUsageDurationSeconds": 0,
+      "firstUseDate": "2026-12-04",
+      "numActivitiesLinked": 1,
+      "durationUsedSeconds": 6039,
+      "distanceUsedMeters": 17088.5703125,
+      "daysUsed": 1,
+      "processing": false,
+      "createdDate": "2026-12-05T09:43:48.0"
+    },
+    {
+      "uuid": "075250bb-9427-4b16-8edd-f7c9b8ccd573",
+      "gearType": "SHOES",
+      "status": "ACTIVE",
+      "brand": "Hoka",
+      "model": "Speedgoat",
+      "usageType": "DISTANCE",
+      "maxUsageDistanceMeters": 344600.0,
+      "maxUsageDurationSeconds": 0,
+      "firstUseDate": "2026-08-25",
+      "numActivitiesLinked": 21,
+      "durationUsedSeconds": 138524,
+      "distanceUsedMeters": 318696.728515625,
+      "daysUsed": 21,
+      "processing": false,
+      "createdDate": "2026-11-29T15:32:17.0"
+    }
+  ]
+}

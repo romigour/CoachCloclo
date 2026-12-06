@@ -31,6 +31,20 @@ def test_read_only():
 
 
 @pytest.mark.live
+def test_shoes_read_only():
+    c = _client()
+    shoes = c.shoes()
+    for s in shoes:
+        print(s)
+    assert all(s.distance_m >= 0 for s in shoes)
+    active = next((s for s in shoes if s.status == "active"), None)
+    if active is not None:
+        acts = c.shoe_activities(active.uuid)
+        print(len(acts), "activités pour", active.name)
+        assert all(a.date <= c.today() for a in acts)
+
+
+@pytest.mark.live
 @pytest.mark.skipif(os.environ.get("COACH_LIVE_WRITE") != "1", reason="COACH_LIVE_WRITE=1 requis")
 def test_workout_roundtrip():
     c = _client()

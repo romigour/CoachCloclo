@@ -59,6 +59,25 @@ class PersonalRecordSummary(BaseModel):
     date: dt.date | None = None
 
 
+class ShoeSummary(BaseModel):
+    """Paire de chaussures Garmin (gear-service v2)."""
+
+    uuid: str
+    name: str
+    status: Literal["active", "retired"]
+    first_use: dt.date | None = None
+    distance_m: float
+    max_distance_m: float | None = None  # None : absent, nul ou seuil en durée
+
+
+class ShoeActivitySummary(BaseModel):
+    """Activité faite avec une paire, telle que Garmin la rattache."""
+
+    garmin_activity_id: int
+    date: dt.date
+    distance_m: float
+
+
 class LapSummary(BaseModel):
     index: int
     duration_s: float
@@ -78,6 +97,8 @@ class GarminPort(Protocol):
     def activities_page(self, offset: int, limit: int) -> list[ActivitySummary]: ...
     def personal_records(self) -> list[PersonalRecordSummary]: ...
     def activity_laps(self, garmin_id: int) -> list[LapSummary]: ...
+    def shoes(self) -> list[ShoeSummary]: ...
+    def shoe_activities(self, uuid: str) -> list[ShoeActivitySummary]: ...
     def upload_workout(self, workout: dict) -> int: ...
     def schedule(self, workout_id: int, d: date) -> int: ...
     def reschedule(self, schedule_id: int, d: date) -> None: ...
@@ -98,6 +119,8 @@ class FakeGarminClient:
         fail_on: set[str] | None = None,
         laps: dict[int, list[LapSummary]] | None = None,
         nights: dict[date, NightRest] | None = None,
+        shoes: list[ShoeSummary] | None = None,
+        shoe_activities: dict[str, list[ShoeActivitySummary]] | None = None,
     ):
         self._metrics = metrics or Metrics()
         self._activities = list(activities or [])
@@ -106,6 +129,9 @@ class FakeGarminClient:
         self._laps = dict(laps or {})
         self._nights = dict(nights or {})
         self.night_calls: list[date] = []  # jours lus via `night_rest`
+        self._shoes = list(shoes or [])
+        self._shoe_activities = dict(shoe_activities or {})
+        self.shoe_activity_calls: list[str] = []  # paires dont les activités ont été lues
         self.fail_on: set[str] = set(fail_on or ())
         self.workouts: dict[int, dict] = {}
         self.calendar: dict[date, list[int]] = {}  # jour -> ids planifiés
@@ -150,6 +176,15 @@ class FakeGarminClient:
     def activity_laps(self, garmin_id: int) -> list[LapSummary]:
         self._check("activity_laps")
         return list(self._laps.get(garmin_id, []))
+
+    def shoes(self) -> list[ShoeSummary]:
+        self._check("shoes")
+        return list(self._shoes)
+
+    def shoe_activities(self, uuid: str) -> list[ShoeActivitySummary]:
+        self.shoe_activity_calls.append(uuid)
+        self._check("shoe_activities")
+        return list(self._shoe_activities.get(uuid, []))
 
     def upload_workout(self, workout: dict) -> int:
         self._check("upload_workout", write=True)

@@ -19,6 +19,7 @@ from coach.garmin.port import (
     GarminUnavailable,
     Metrics,
     NightRest,
+    ShoeActivitySummary,
 )
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "garmin"
@@ -596,3 +597,45 @@ def test_fake_create_course():
     g.fail_on.add("create_course")
     with pytest.raises(GarminUnavailable):
         g.create_course({})
+
+
+def test_shoes_parses_real_capture():
+    lib = FakeLib({"get_gear_list": load("gear_list")})
+    shoes = GarminClient(lib).shoes()
+    assert [(s.name, s.status, s.distance_m, s.max_distance_m, s.first_use) for s in shoes] == [
+        ("ASICS Novablast 6", "active", 17088.5703125, 650000.0, date(2026, 12, 4)),
+        ("Hoka Speedgoat", "active", 318696.728515625, 344600.0, date(2026, 8, 25)),
+    ]
+    # un appel par statut (même réponse renvoyée deux fois par FakeLib : dédoublonnée par uuid)
+    assert [k.get("gear_statuses") for n, _, k in lib.seen if n == "get_gear_list"] == [["ACTIVE"], ["RETIRED"]]
+
+
+def test_shoes_filters_and_normalizes():
+    base = {"uuid": "u", "gearType": "SHOES", "status": "ACTIVE", "brand": "B", "model": "M",
+            "usageType": "DISTANCE", "maxUsageDistanceMeters": 500000.0, "distanceUsedMeters": 1000.0}
+    lib = FakeLib({"get_gear_list": [
+        {**base, "uuid": "bike", "gearType": "BIKE"},
+        {**base, "uuid": "ret", "status": "RETIRED"},
+        {**base, "uuid": "dur", "usageType": "DURATION"},
+        {**base, "uuid": "zero", "maxUsageDistanceMeters": 0},
+        {**base, "uuid": "named", "name": "Mes rouges"},
+        {k: v for k, v in base.items() if k != "uuid"},
+    ]})
+    by = {s.uuid: s for s in GarminClient(lib).shoes()}
+    assert set(by) == {"ret", "dur", "zero", "named"}
+    assert by["ret"].status == "retired"
+    assert by["dur"].max_distance_m is None and by["zero"].max_distance_m is None
+    assert by["named"].name == "Mes rouges" and by["ret"].name == "B M"
+
+
+def test_shoe_activities_parses_capture():
+    lib = FakeLib({"get_gear_activities": load("gear_activities")})
+    acts = GarminClient(lib).shoe_activities("9baa738d-927d-4e35-a0a4-fe0fe663974e")
+    assert acts == [ShoeActivitySummary(garmin_activity_id=25312620105, date=date(2026, 12, 6),
+                                        distance_m=17088.5703125)]
+    assert lib.seen[-1][1][0] == "9baa738d-927d-4e35-a0a4-fe0fe663974e"
+
+
+def test_shoes_maps_connection_errors():
+    with pytest.raises(GarminUnavailable):
+        GarminClient(FakeLib(error=GarminConnectConnectionError("boom"))).shoes()

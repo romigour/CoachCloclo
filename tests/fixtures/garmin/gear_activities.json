@@ -1,0 +1,13 @@
+{
+  "_comment": "capture réelle du 2026-12-06, réduite aux champs lus",
+  "data": [
+    {
+      "activityId": 25312620105,
+      "startTimeLocal": "2026-12-06 15:50:04",
+      "distance": 17088.5703125,
+      "activityType": {
+        "typeKey": "running"
+      }
+    }
+  ]
+}

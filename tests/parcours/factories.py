@@ -7,6 +7,7 @@ import numpy as np
 
 from coach.parcours.geo import LocalProjection
 from coach.parcours.osm import OsmData, OsmWay
+from coach.parcours.poi import Poi, PoiCategory
 
 ORIGIN = (45.0, 5.0)
 _PROJ = LocalProjection(ORIGIN)
@@ -257,3 +258,17 @@ def way_el(
     else:
         el["geometry"] = [{"lat": a, "lon": o} for a, o in (pt(x, y) for x, y in xys)]
     return el
+
+
+def make_poi(
+    osm_id: str,
+    category: PoiCategory,
+    x: float,
+    y: float,
+    name: str | None = "X",
+    notable: bool = False,
+    area: bool = False,
+) -> Poi:
+    """Point d'intérêt à (x, y) m de ORIGIN."""
+    lat, lon = pt(x, y)
+    return Poi(osm_id, category, name, lat, lon, notable, area)

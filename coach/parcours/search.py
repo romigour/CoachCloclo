@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from coach.parcours.appeal import appeal_factor, is_car_free_class, node_scores
+from coach.parcours.interest import interest_score
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
 from coach.parcours.osm import PROFILES, CostClass
@@ -55,6 +56,8 @@ KEPT_PENALTY = 1.0  # tronçon d'une proposition déjà retenue
 LOOP_DIRECTIONS = 12
 LOOP_ROUNDS = 3  # tours de directions (décalés) tant que < 3 boucles conformes
 LOOP_MIN_PROPOSALS = 3
+# Candidats conformes distincts visés : LOOP_POOL_FACTOR × req.count, puis on classe.
+LOOP_POOL_FACTOR = 2
 WAYPOINTS_SHORT = 2  # boucle ≤ 15 km
 WAYPOINTS_LONG = 3
 WAYPOINTS_LONG_FROM_KM = 15.0
@@ -76,6 +79,11 @@ LOOP_OVERLAP_MAX = 0.5
 # Raquette (le chemin revient sur un nœud déjà passé) coupée si courte et hors forêt.
 LOLLIPOP_MAX_M = 800.0
 LOLLIPOP_FOREST_MAX = 0.5
+
+# -- classement --
+# Palier de D+ (plat / max) : max(D_PLUS_BAND_M, D_PLUS_BAND_SHARE × |meilleur D+|) ;
+# à palier égal, l'intérêt départage.
+D_PLUS_BAND_M, D_PLUS_BAND_SHARE = 10.0, 0.10
 
 # -- A→B --
 A_TO_B_VARIANTS = 3
@@ -276,29 +284,51 @@ def _d_plus_tol(target: int) -> float:
 # -- classement --------------------------------------------------------------------
 
 
-def _rank_key(c: Check, req: RouteRequest) -> tuple:
+def _rank_key(
+    c: Check, req: RouteRequest, best: float | None = None, ahead: bool = False
+) -> tuple:
+    """Clé de classement (spec 6.5), plus petite = meilleure.
+
+    `best` : meilleur D+ (min en plat, max en « max ») des candidats conformes, pour les
+    paliers ; None sans référence (un seul candidat à comparer : palier 0).
+    `ahead` : le candidat est déjà en avance sur l'objectif (voir `rank`).
+    """
     asked = req.distance_km
     dist_gap = abs(c.distance_km - asked) / asked if asked else 0.0
     goal = req.elevation
+    interest = -interest_score(c)
     if goal.mode == "target" and req.kind == "a_to_b":
-        # Cible de D+ ignorée en A→B (neutre) : la distance seule départage.
-        return (not c.conforming, -c.car_free_share)
+        # Cible de D+ ignorée en A→B (neutre) : conformité puis intérêt.
+        return (not c.conforming, interest)
     if goal.mode == "target":
         target = goal.d_plus_m or 0
-        metric = dist_gap + abs(c.d_plus_m - target) / max(target, 1)
+        if c.conforming:
+            return (False, 0, not ahead, interest)
         # Hors tolérance : l'écart total départage déjà ; inutile d'ajouter dist_gap.
-        return (not c.conforming, metric, -c.car_free_share)
-    metric = c.d_plus_m if goal.mode == "flat" else -c.d_plus_m
-    # Un candidat non conforme ne l'est (en plat / max) que par sa distance :
-    # le plus proche de la demande passe d'abord.
-    return (not c.conforming, 0.0 if c.conforming else dist_gap, metric, -c.car_free_share)
+        metric = dist_gap + abs(c.d_plus_m - target) / max(target, 1)
+        return (True, metric, not ahead, interest)
+    # Plat / max : paliers de D+ autour du meilleur, puis l'intérêt. Un candidat non
+    # conforme ne l'est que par sa distance : le plus proche de la demande d'abord.
+    band = 0
+    if best is not None:
+        width = max(D_PLUS_BAND_M, D_PLUS_BAND_SHARE * abs(best))
+        band = int(abs(c.d_plus_m - best) // width)
+    return (not c.conforming, 0.0 if c.conforming else dist_gap, band, not ahead, interest)
 
 
 def rank(cands: list[Candidate], req: RouteRequest) -> list[Candidate]:
     """Conformes d'abord, puis par écart à la demande ; les rejetés ne sont jamais rendus."""
-    return sorted(
-        (x for x in cands if not x[1].rejected), key=lambda x: _rank_key(x[1], req)
-    )
+    kept = [x for x in cands if not x[1].rejected]
+    best = None
+    if req.elevation.mode in ("flat", "max") and kept:
+        # Référence des paliers : les conformes, à défaut tous les candidats non rejetés.
+        pool = [x[1].d_plus_m for x in kept if x[1].conforming] or [
+            x[1].d_plus_m for x in kept
+        ]
+        best = min(pool) if req.elevation.mode == "flat" else max(pool)
+    # Le drapeau « en avance sur l'objectif » est calculé à la Task 7 : faux d'ici là.
+    ahead = False
+    return sorted(kept, key=lambda x: _rank_key(x[1], req, best, ahead))
 
 
 # -- A→B ---------------------------------------------------------------------------
@@ -665,13 +695,14 @@ class _LoopSearch:
         retained: list[Candidate] = []
         others: list[Candidate] = []
         step = 360.0 / LOOP_DIRECTIONS
+        pool = math.ceil(LOOP_POOL_FACTOR * req.count)  # conformes distincts visés
         for rnd in range(LOOP_ROUNDS):
             # Tours suivants : caps décalés d'une demi, puis d'un quart de pas.
             offset = (0.0, step / 2, step / 4)[rnd]
             thetas = [offset + i * step for i in range(LOOP_DIRECTIONS)]
             self.rng.shuffle(thetas)
             for theta in thetas:
-                if len(retained) >= req.count or not self._poll():
+                if len(retained) >= pool or not self._poll():
                     break
                 cand = self.direction(theta)
                 if cand is None:
@@ -686,7 +717,7 @@ class _LoopSearch:
                         self.kept_used[e] = self.kept_used.get(e, 0.0) + KEPT_PENALTY
                 elif not c.conforming:
                     others.append(cand)
-            if len(retained) >= LOOP_MIN_PROPOSALS or not self._poll():
+            if len(retained) >= pool or not self._poll():
                 break
         out = rank(retained, req)[: req.count]
         if len(out) < LOOP_MIN_PROPOSALS and len(out) < req.count:
@@ -713,7 +744,8 @@ def search_loops(
     cancelled: Callable[[], bool],
     rng: random.Random,
 ) -> list[Candidate]:
-    """Boucles conformes et distinctes (au plus `req.count`), les meilleures d'abord.
+    """Boucles conformes et distinctes (au plus `req.count`), les meilleures d'abord,
+    choisies par le classement parmi un réservoir de LOOP_POOL_FACTOR × `req.count`.
 
     Moins de 3 conformes : s'y ajoute le meilleur candidat hors tolérance (non
     rejeté), marqué non conforme ; [] si tous les candidats sont rejetés.

@@ -228,6 +228,25 @@ def test_forest_share_is_length_weighted():
     assert c.forest_share == pytest.approx(1.5 / 4, rel=1e-3)
 
 
+def test_check_reports_appeal_water_park_shares():
+    g = square()
+    g.edge(0).water_share = 1.0
+    g.edge(1).park_share = 0.5
+    g.edge(2).hiking = True
+    g.edge(3).forest_share = 1.0
+    c = check(g, SQUARE, loop_req(km=4))
+    assert c.water_share == pytest.approx(0.25, rel=1e-3)
+    assert c.park_share == pytest.approx(0.125, rel=1e-3)
+    # attrait : eau 1, parc 0,5, randonnée 0,7, forêt 0,6 (moyenne pondérée par la longueur)
+    assert c.appeal_share == pytest.approx((1 + 0.5 + 0.7 + 0.6) / 4, rel=1e-3)
+
+
+def test_check_reports_zigzags_and_defaults_for_search_fields():
+    c = check(square(), SQUARE, loop_req(km=4))
+    assert c.zigzags_per_km == 0.0  # les coins du carré sont de degré 2
+    assert c.objective is None and c.pois == []
+
+
 def test_forbidden_edge_rejects():
     g = square()
     g.edge(2).cls = None

@@ -12,8 +12,11 @@ import gpxpy.gpx
 
 from coach.analysis.gpx import analyze_gpx, profile
 from coach.parcours.geo import LocalProjection
+from coach.parcours.appeal import edge_appeal
 from coach.parcours.graph import Graph, Point3
+from coach.parcours.interest import zigzags_per_km
 from coach.parcours.models import RouteKind, RouteProposal, RouteRequest
+from coach.parcours.poi import Poi, PoiSeen
 
 Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
 
@@ -96,6 +99,12 @@ class Check:
     conforming: bool
     rejected: bool
     issues: list[str] = field(default_factory=list)
+    appeal_share: float = 0.0  # part de longueur pondérée par l'attrait des tronçons
+    water_share: float = 0.0
+    park_share: float = 0.0
+    zigzags_per_km: float = 0.0
+    objective: Poi | None = None  # rempli par la recherche
+    pois: list[PoiSeen] = field(default_factory=list)  # idem
 
 
 def _round_half_up(x: float) -> int:
@@ -192,6 +201,9 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     reused_share = share(reused_m)
     car_free_share = share(sum(e.length_m for e in edges if e.cls in _CAR_FREE))
     forest_share = share(sum(e.length_m * e.forest_share for e in edges))
+    appeal_share = share(sum(e.length_m * edge_appeal(e) for e in edges))
+    water_share = share(sum(e.length_m * e.water_share for e in edges))
+    park_share = share(sum(e.length_m * e.park_share for e in edges))
     u_turns = _u_turns(graph, path)
     breaks = _breaks(graph, path, loop)
     # Un saut en ligne droite ne doit jamais passer pour un parcours : rejet.
@@ -244,6 +256,10 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
         conforming=not rejected and not out_of_tolerance,
         rejected=rejected,
         issues=issues,
+        appeal_share=appeal_share,
+        water_share=water_share,
+        park_share=park_share,
+        zigzags_per_km=zigzags_per_km(graph, path),
     )
 
 

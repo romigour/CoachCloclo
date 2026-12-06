@@ -252,10 +252,61 @@ def test_flat_ranks_lowest_d_plus_first():
     assert rank([a, b, c, d, e], loop_req(6, mode="max")) == [a, b, c, d]
 
 
-def test_target_ranks_by_relative_gap():
-    near = ([(0, True)], mk_check(distance_km=6.1, d_plus_m=150))
-    far = ([(1, True)], mk_check(distance_km=5.8, d_plus_m=170))
-    assert rank([far, near], loop_req(6, d_plus=150)) == [near, far]
+def test_target_conforming_ranked_by_interest():
+    # Les deux sont conformes : l'écart à la cible ne compte plus, l'intérêt décide.
+    near = ([(0, True)], mk_check(d_plus_m=150, appeal_share=0.1, car_free_share=0.0))
+    far = ([(1, True)], mk_check(d_plus_m=170, appeal_share=0.9, car_free_share=0.0))
+    assert rank([near, far], loop_req(6, d_plus=150)) == [far, near]
+
+
+def test_target_out_of_tolerance_ranked_by_relative_gap():
+    near = ([(0, True)], mk_check(distance_km=6.1, d_plus_m=150, conforming=False,
+                                  issues=["x"]))
+    far = ([(1, True)], mk_check(distance_km=5.8, d_plus_m=170, conforming=False,
+                                 issues=["x"], appeal_share=1.0))
+    ok = ([(2, True)], mk_check(d_plus_m=300))
+    assert rank([far, near, ok], loop_req(6, d_plus=150)) == [ok, near, far]
+
+
+def test_flat_band_then_interest():
+    # D+ 20 / 25 m dans le même palier (10 m) : l'intérêt départage ; 60 m passe après.
+    a = ([(0, True)], mk_check(d_plus_m=20, appeal_share=0.2, car_free_share=0.0))
+    b = ([(1, True)], mk_check(d_plus_m=25, appeal_share=0.9, car_free_share=0.0))
+    c = ([(2, True)], mk_check(d_plus_m=60, appeal_share=1.0, car_free_share=0.0))
+    assert rank([c, a, b], loop_req(6)) == [b, a, c]
+
+
+def test_max_band_then_interest():
+    a = ([(0, True)], mk_check(d_plus_m=300, appeal_share=0.2, car_free_share=0.0))
+    b = ([(1, True)], mk_check(d_plus_m=295, appeal_share=0.9, car_free_share=0.0))
+    c = ([(2, True)], mk_check(d_plus_m=100, appeal_share=1.0, car_free_share=0.0))
+    assert rank([c, a, b], loop_req(6, mode="max")) == [b, a, c]
+
+
+def test_band_reference_is_best_conforming():
+    # Le D+ très bas d'un non conforme ne sert pas de référence aux conformes.
+    low = ([(0, True)], mk_check(d_plus_m=0, conforming=False, issues=["x"]))
+    a = ([(1, True)], mk_check(d_plus_m=200, appeal_share=0.1, car_free_share=0.0))
+    b = ([(2, True)], mk_check(d_plus_m=205, appeal_share=0.9, car_free_share=0.0))
+    assert rank([low, a, b], loop_req(6)) == [b, a, low]
+
+
+def test_a_to_b_ranked_by_interest():
+    # Même D+ : la variante la plus attrayante d'abord.
+    plain = ([(0, True)], mk_check(d_plus_m=50, appeal_share=0.1, car_free_share=0.0))
+    nice = ([(1, True)], mk_check(d_plus_m=50, appeal_share=0.8, car_free_share=0.0))
+    assert rank([plain, nice], a_to_b_req()) == [nice, plain]
+
+
+def test_loop_search_returns_best_interest_among_pool():
+    # Rivière à 420 m à l'est du départ : count = 1, la boucle rendue la longe.
+    osm = grid_osm(20, 200)
+    osm.water_lines = [[pt(2420, -100), pt(2420, 4100)]]
+    g = build_graph(osm, FlatGrid(200))
+    res = search_loops(g, CENTER, loop_req(km=6, count=1), time.monotonic() + 5,
+                       never, Random(1))
+    assert len(res) == 1
+    assert res[0][1].water_share > 0
 
 
 def test_loop_no_conforming_returns_flagged_best():
@@ -345,7 +396,9 @@ def test_car_free_loops_prefer_trails_over_roads():
         if car_free:
             assert len(res) >= 3 and all(c.conforming for _, c in res)
         shares[car_free] = sum(c.car_free_share for _, c in res) / len(res)
-    assert shares[True] >= shares[False] + 0.3
+    # L'intérêt classe aussi sur la part sans voiture : même sans préférence, les boucles
+    # rendues en comptent davantage, d'où un écart moindre qu'avant le classement.
+    assert shares[True] >= shares[False] + 0.1
 
 
 # -- échéance et annulation pendant A* ---------------------------------------------

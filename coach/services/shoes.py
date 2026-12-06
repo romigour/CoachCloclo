@@ -10,11 +10,10 @@ from coach.garmin.port import (
     ShoeActivitySummary,
     ShoeSummary,
 )
-from coach.plan.models import Shoe, ShoeActivity
+from coach.plan.models import SHOE_GARMIN_FIELDS, Shoe, ShoeActivity
 from coach.plan.repo import Repo
 
 _GARMIN_ERRORS = (GarminUnavailable, GarminRateLimited, GarminAuthRequired)
-_GARMIN_FIELDS = ("name", "status", "first_use", "distance_m", "max_distance_m")
 
 
 def _link_key(link: ShoeActivity | ShoeActivitySummary) -> tuple:
@@ -56,7 +55,7 @@ def refresh_shoes(repo: Repo, garmin: GarminPort) -> Literal["failed", "unchange
             new_keys = {_link_key(a) for a in fetched}
             if fetched and new_keys != old_links.get(summary.uuid, set()):
                 links[summary.uuid] = fetched
-        fields = {f: getattr(summary, f) for f in _GARMIN_FIELDS}
+        fields = {f: getattr(summary, f) for f in SHOE_GARMIN_FIELDS}
         if current is None:
             shoes.append(Shoe(uuid=summary.uuid, **fields))
         elif any(getattr(current, f) != v for f, v in fields.items()):

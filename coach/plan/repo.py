@@ -16,6 +16,7 @@ from sqlmodel import SQLModel, create_engine, delete, select
 
 from coach.garmin.port import LapSummary
 from coach.plan.models import (
+    SHOE_GARMIN_FIELDS,
     ALL_DAYS_JSON,
     Activity,
     ActivityLaps,
@@ -626,10 +627,19 @@ class Repo:
             return list(db.exec(stmt))
 
     def save_shoes(self, shoes: list[Shoe], links: dict[str, list[ShoeActivity]], removed: list[str]) -> None:
-        """En une transaction : paires écrites, liens des paires de `links` remplacés, paires `removed` effacées."""
+        """En une transaction : paires écrites, liens des paires de `links` remplacés, paires `removed` effacées.
+
+        Une paire déjà en base ne reçoit que ses champs Garmin : un masquage d'alerte écrit pendant la
+        lecture Garmin (synchro en cours, autre poste) est conservé."""
         with self.transaction() as db:
             for shoe in shoes:
-                db.merge(shoe)
+                row = db.get(Shoe, shoe.uuid)
+                if row is None:
+                    db.merge(shoe)
+                    continue
+                for field in SHOE_GARMIN_FIELDS:
+                    setattr(row, field, getattr(shoe, field))
+                db.add(row)
             for uuid in [*links, *removed]:
                 db.exec(delete(ShoeActivity).where(ShoeActivity.shoe_uuid == uuid))
             for uuid, rows in links.items():

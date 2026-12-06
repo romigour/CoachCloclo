@@ -246,6 +246,10 @@ class PersonalRecord(SQLModel, table=True):
     date: dt.date | None = None
 
 
+# Champs d'une paire lus chez Garmin ; les autres (masquage de l'alerte) appartiennent à l'appli.
+SHOE_GARMIN_FIELDS = ("name", "status", "first_use", "distance_m", "max_distance_m")
+
+
 class Shoe(SQLModel, table=True):
     """Paire de chaussures Garmin, avec le masquage de son alerte d'usure."""
 

@@ -72,5 +72,20 @@ def test_refresh_keeps_hidden_alert(repo):
     assert (s.distance_m, s.alert_hidden_level, s.alert_hidden_max_m) == (320000.0, 1, 344600.0)
 
 
+def test_hide_during_refresh_is_kept(repo):
+    """« Masquer » cliqué pendant une synchro (lue avant les appels Garmin) : le masquage n'est pas écrasé."""
+    refresh_shoes(repo, FakeGarminClient(shoes=[ACTIVE]))
+
+    class HideMidway(FakeGarminClient):
+        def shoe_activities(self, uuid):
+            repo.hide_shoe_alert(uuid, 1)
+            return super().shoe_activities(uuid)
+
+    newer = ACTIVE.model_copy(update={"distance_m": 330000.0})
+    assert refresh_shoes(repo, HideMidway(shoes=[newer])) == "changed"
+    shoe = repo.shoes()[0]
+    assert (shoe.distance_m, shoe.alert_hidden_level, shoe.alert_hidden_max_m) == (330000.0, 1, 344600.0)
+
+
 def test_hide_unknown_pair(repo):
     assert repo.hide_shoe_alert("zz", 1) is None

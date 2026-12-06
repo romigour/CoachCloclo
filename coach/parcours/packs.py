@@ -189,7 +189,7 @@ def build_pack(
     bbox = pack_bbox(lat, lon, rayon_km)
     ZoneStore(travail, downloader).load(bbox, progress=progress)
 
-    pack_id = f"{nom}-{today:%Y-%m}"
+    pack_id = f"{nom}-{today:%Y-%m-%d}"
     fichier = f"{pack_id}.zip"
     membres = pack_members(travail, bbox)
     manifest = {
@@ -542,12 +542,14 @@ class Packs:
         tiles: list[tuple[int, int]],
         progress: Callable[[str], None] | None = None,
         cancelled: Callable[[], bool] = lambda: False,
+        force_catalogue: bool = False,
     ) -> bool:
         """Installe chaque pack non installé qui couvre au moins un des carreaux OSM
         `tiles`. Vrai si un pack a été installé. Ne lève que JobCancelled : un échec
-        (GitHub, pack corrompu) est journalisé et le pack sera retenté plus tard."""
+        (GitHub, pack corrompu) est journalisé et le pack sera retenté plus tard.
+        `force_catalogue` relit le catalogue sur GitHub sans attendre ses 24 h."""
         try:
-            catalogue = self.catalogue()
+            catalogue = self.catalogue(force=force_catalogue)
         except Exception as e:
             _log.warning("Catalogue des packs illisible : %s", e)
             return False

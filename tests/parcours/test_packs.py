@@ -44,7 +44,7 @@ def test_pack_bbox_nancy():
 def test_build_pack_contents(tmp_path):
     info, _ = _build(tmp_path)
     path = tmp_path / "sortie" / info.fichier
-    assert info.id == "nancy-2026-12" and info.fichier == "nancy-2026-12.zip"
+    assert info.id == "nancy-2026-12-01" and info.fichier == "nancy-2026-12-01.zip"
     assert info.nom == "Nancy" and info.cree_le == "2026-12-01"
     data = path.read_bytes()
     assert info.taille == len(data)
@@ -65,6 +65,19 @@ def test_build_pack_contents(tmp_path):
             assert "elements" in doc["payload"] and "fetched_at" in doc
         assert any(n.startswith("elevation/13/") for n in z.namelist())
     assert not list((tmp_path / "sortie").glob(".tmp-*"))
+
+
+def test_pack_id_has_build_day(tmp_path):
+    dl = FakeDownloader()
+    info = build_pack("nancy", *NANCY, 3.0, tmp_path / "travail", tmp_path / "sortie", dl,
+                      date(2026, 12, 6))
+    assert info.id == "nancy-2026-12-06" and info.fichier == "nancy-2026-12-06.zip"
+    with zipfile.ZipFile(tmp_path / "sortie" / info.fichier) as z:
+        osm = [n for n in z.namelist() if n.startswith("osm/")]
+        assert osm
+        for n in osm:
+            doc = json.loads(gzip.decompress(z.read(n)))
+            assert doc["format"] == 2 and doc["pack"] == "nancy-2026-12-06"
 
 
 def test_build_pack_resumes(tmp_path):

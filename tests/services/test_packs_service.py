@@ -121,15 +121,15 @@ def test_build_then_local_then_published(tmp_path):
     job_id = env.svc.start_build(EPINAL)
     job = env.wait()
     assert (job.id, job.kind, job.pack_nom, job.status, job.error) == (job_id, "build", "Epinal", "done", None)
-    assert env.packs().installed() == {"epinal-2026-12"}
-    assert (env.root / "packs" / "locaux" / "epinal-2026-12.zip").is_file()
-    p = _by_id(env.svc.view())["epinal-2026-12"]
+    assert env.packs().installed() == {"epinal-2026-12-02"}
+    assert (env.root / "packs" / "locaux" / "epinal-2026-12-02.zip").is_file()
+    p = _by_id(env.svc.view())["epinal-2026-12-02"]
     assert p["status"] == "local" and p["cote_km"] == 20 and p["nom"] == "Epinal"
     assert p["centre"] == [48.1724, 6.4496]
     assert p["bbox"] == pytest.approx(list(pack_bbox(48.1724, 6.4496, 10)))
     env.source.cat = merge_catalogue(None, _info("epinal-2027-01", "Epinal", "2027-01-01"))
     packs = _by_id(env.svc.view(refresh=True))
-    assert packs["epinal-2026-12"]["status"] == "published"
+    assert packs["epinal-2026-12-02"]["status"] == "published"
     assert "epinal-2027-01" not in packs
 
 
@@ -137,23 +137,23 @@ def test_local_pack_after_clear_cache_reinstalls_from_zip(tmp_path):
     env = Env(tmp_path)
     env.svc.start_build(EPINAL)
     assert env.wait().status == "done"
-    assert _by_id(env.svc.view())["epinal-2026-12"]["installe"] is True
+    assert _by_id(env.svc.view())["epinal-2026-12-02"]["installe"] is True
     env.runner.clear_cache()
     assert env.packs().installed() == set()
-    p = _by_id(env.svc.view())["epinal-2026-12"]
+    p = _by_id(env.svc.view())["epinal-2026-12-02"]
     assert (p["status"], p["installe"], p["cote_km"]) == ("local", False, 20)
-    env.svc.start_install("epinal-2026-12")
+    env.svc.start_install("epinal-2026-12-02")
     job = env.wait()
     assert (job.kind, job.pack_nom, job.status) == ("install", "Epinal", "done")
     assert env.source.downloads == 0
-    assert env.packs().installed() == {"epinal-2026-12"}
-    p = _by_id(env.svc.view())["epinal-2026-12"]
+    assert env.packs().installed() == {"epinal-2026-12-02"}
+    p = _by_id(env.svc.view())["epinal-2026-12-02"]
     assert (p["status"], p["installe"]) == ("local", True)
     # Un pack local non installé peut aussi être retiré de « Mes packs ».
     env.runner.clear_cache()
-    env.svc.remove("epinal-2026-12", refuser=False)
-    assert "epinal-2026-12" not in _by_id(env.svc.view())
-    assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()
+    env.svc.remove("epinal-2026-12-02", refuser=False)
+    assert "epinal-2026-12-02" not in _by_id(env.svc.view())
+    assert not (env.root / "packs" / "locaux" / "epinal-2026-12-02.zip").exists()
 
 
 def test_build_refused_when_name_in_catalogue(tmp_path):
@@ -189,10 +189,10 @@ def test_install_update_replaces_old_version(tmp_path):
     assert _by_id(env.svc.view())["metz-2026-06"]["status"] == "update"
     env.svc.start_install("metz-2026-06")
     assert env.wait().status == "done"
-    assert env.packs().installed() == {"metz-2026-12", "nancy-2026-12"}
+    assert env.packs().installed() == {"metz-2026-12-01", "nancy-2026-12"}
     assert env.packs().refused() == set()
     metz = [p for p in env.svc.view()["packs"] if p["nom"] == "Metz"]
-    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12", "installed")]
+    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12-01", "installed")]
 
 
 def _metz(tmp_path):
@@ -207,10 +207,10 @@ def test_ensure_for_update_drops_old_version(tmp_path):
     env = Env(tmp_path, merge_catalogue(None, new))
     env.install_by_hand(_info("metz-2026-06", "Metz", "2026-06-01", bbox=new.bbox))
     assert env.packs().ensure_for(carreaux(new.bbox)) is True
-    assert env.packs().installed() == {"metz-2026-12"}
+    assert env.packs().installed() == {"metz-2026-12-01"}
     assert env.packs().refused() == set()
     metz = [p for p in env.svc.view()["packs"] if p["nom"] == "Metz"]
-    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12", "installed")]
+    assert [(p["id"], p["status"]) for p in metz] == [("metz-2026-12-01", "installed")]
 
 
 def test_install_already_installed_version_not_downloaded(tmp_path):
@@ -222,7 +222,7 @@ def test_install_already_installed_version_not_downloaded(tmp_path):
     env.svc.start_install("metz-2026-06")
     assert env.wait().status == "done"
     assert env.source.downloads == downloads
-    assert env.packs().installed() == {"metz-2026-12"}
+    assert env.packs().installed() == {"metz-2026-12-01"}
 
 
 def test_second_job_refused(tmp_path):
@@ -277,7 +277,7 @@ def test_proposal(tmp_path, monkeypatch):
     env = Env(tmp_path)
     env.svc.start_build(EPINAL)
     assert env.wait().status == "done"
-    prop = env.svc.proposal("epinal-2026-12")
+    prop = env.svc.proposal("epinal-2026-12-02")
     assert prop["toml"] == 'nom = "epinal"\ncentre = [48.1724, 6.4496]\nrayon_km = 10\n'
     assert prop["url"].startswith(
         "https://github.com/romigour/CoachCloclo/new/master"
@@ -291,12 +291,12 @@ def test_proposal(tmp_path, monkeypatch):
     # Entrée écrite sans « nom » : déduit de l'id.
     del locaux[0]["nom"]
     (env.root / "packs" / "locaux.json").write_text(json.dumps(locaux), encoding="utf-8")
-    assert env.svc.proposal("epinal-2026-12")["toml"].startswith('nom = "epinal"\n')
+    assert env.svc.proposal("epinal-2026-12-02")["toml"].startswith('nom = "epinal"\n')
     # Supprimer un pack construit ici retire aussi son zip et sa proposition.
-    env.svc.remove("epinal-2026-12", refuser=False)
-    assert not (env.root / "packs" / "locaux" / "epinal-2026-12.zip").exists()
+    env.svc.remove("epinal-2026-12-02", refuser=False)
+    assert not (env.root / "packs" / "locaux" / "epinal-2026-12-02.zip").exists()
     with pytest.raises(ParcoursError):
-        env.svc.proposal("epinal-2026-12")
+        env.svc.proposal("epinal-2026-12-02")
 
 
 def test_spec_toml_formats():
@@ -312,3 +312,16 @@ def test_build_request_validation():
         with pytest.raises(ValidationError):
             BuildRequest(**{**EPINAL.model_dump(), **bad})
 
+
+
+@pytest.mark.parametrize("pack_id", ["brest-2026-12-06", "brest-2026-12"])
+def test_display_name_strips_day_and_month_suffix(tmp_path, pack_id):
+    env = Env(tmp_path)
+    env.svc.start_build(BuildRequest(nom="brest", lat=48.39, lon=-4.49, cote_km=20))
+    assert env.wait().status == "done"
+    path = env.root / "packs" / "locaux.json"
+    locaux = json.loads(path.read_text(encoding="utf-8"))
+    del locaux[0]["nom"]  # entrée écrite sans « nom » : déduit de l'id
+    locaux[0]["info"]["id"] = pack_id
+    path.write_text(json.dumps(locaux), encoding="utf-8")
+    assert env.svc.proposal(pack_id)["toml"].startswith('nom = "brest"\n')

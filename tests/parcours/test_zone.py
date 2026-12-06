@@ -11,6 +11,8 @@ from PIL import Image
 from coach.parcours.elevation import tiles_for_bbox
 from coach.parcours.geo import haversine_m
 from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.osm import OsmData
+from coach.parcours.poi import Poi
 from coach.parcours.zone import (
     OSM_MAX_AGE,
     OVERPASS_URLS,
@@ -19,6 +21,7 @@ from coach.parcours.zone import (
     JobCancelled,
     ZoneStore,
     carreaux,
+    _fusionner,
     request_bbox,
 )
 from coach.version import app_version
@@ -152,6 +155,7 @@ def test_osm_cache_file_format(tmp_path):
         doc = json.load(f)
     assert datetime.fromisoformat(doc["fetched_at"]) == T0
     assert "elements" in doc["payload"]
+    assert doc["format"] == 2
     assert list((tmp_path / "elevation" / "13").glob("*/*.png"))
 
 
@@ -698,3 +702,105 @@ def test_store_forwards_overpass_progress(tmp_path):
     store = ZoneStore(tmp_path, Talkative())
     store.load((45.01, 5.01, 45.02, 5.02), progress=seen.append)
     assert "Serveur de cartes saturé, nouvel essai dans 10 s" in seen
+
+
+# --- Cache au format 2 ---
+
+
+def _write_old_tile(root, fetched_at, pack=None, i=450, j=50):
+    """Carreau à l'ancien format (sans « format »), écrit à la main."""
+    doc = {"fetched_at": fetched_at.isoformat(),
+           "payload": {"elements": [_way(7, 45.02, 5.02)]}}
+    if pack:
+        doc["pack"] = pack
+    path = root / "osm" / f"{i}_{j}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(json.dumps(doc).encode("utf-8")))
+
+
+class FailingDownloader(FakeDownloader):
+    def overpass(self, query, cancelled=None, progress=None):
+        self.overpass_calls += 1
+        raise ZoneUnavailable(SATURE)
+
+
+class RecordingPacks:
+    """Faux Packs : enregistre les appels d'ensure_for, n'installe rien."""
+
+    def __init__(self):
+        self.calls = []
+
+    def ensure_for(self, tiles, progress=None, cancelled=lambda: False, force_catalogue=False):
+        self.calls.append({"force_catalogue": force_catalogue})
+        return False
+
+
+def test_tile_without_format_is_refreshed(tmp_path):
+    _write_old_tile(tmp_path, T0 - timedelta(days=1))
+    fake = FakeDownloader()
+    ZoneStore(tmp_path, fake, now=Clock(T0)).load(BBOX)
+    assert fake.overpass_calls == 1
+
+
+def test_old_format_tile_used_when_refresh_fails(tmp_path):
+    _write_old_tile(tmp_path, T0 - timedelta(days=1))
+    osm, _ = ZoneStore(tmp_path, FailingDownloader(), now=Clock(T0)).load(BBOX)
+    assert osm.ways and osm.complete is False
+
+
+def test_current_format_tile_stays_complete(tmp_path):
+    osm, _ = ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX)
+    assert osm.complete is True
+
+
+def test_old_format_pack_tile_forces_catalogue_refresh(tmp_path):
+    _write_old_tile(tmp_path, T0 - timedelta(days=1), pack="nancy-2026-12")
+    packs = RecordingPacks()
+    ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0), packs=packs).load(BBOX)
+    assert packs.calls == [{"force_catalogue": True}]
+
+
+def test_missing_tile_does_not_force_catalogue(tmp_path):
+    packs = RecordingPacks()
+    ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0), packs=packs).load(BBOX)
+    assert packs.calls == [{"force_catalogue": False}]
+
+
+def test_old_local_pack_tile_redownloaded(tmp_path):
+    # Pack construit sur le poste : absent du catalogue, le carreau est retéléchargé.
+    _write_old_tile(tmp_path, T0 - timedelta(days=1), pack="epinal-2026-12")
+    fake = FakeDownloader()
+    ZoneStore(tmp_path, fake, now=Clock(T0), packs=RecordingPacks()).load(BBOX)
+    assert fake.overpass_calls == 1
+
+
+def _poi(osm_id="n1"):
+    return Poi(osm_id, "viewpoint", "Belvédère", 45.0, 5.0, False, False)
+
+
+def test_fusion_dedupes_pois_by_osm_id():
+    p = _poi()
+    merged = _fusionner([OsmData([], [], pois=[p]), OsmData([], [], pois=[p])])
+    assert merged.pois == [p]
+
+
+RING_A = [(45.0, 5.0), (45.0, 5.1), (45.1, 5.1), (45.0, 5.0)]
+RING_B = [(46.0, 5.0), (46.0, 5.1), (46.1, 5.1), (46.0, 5.0)]
+LINE = [(45.0, 5.0), (45.1, 5.1)]
+
+
+def test_fusion_merges_water_parks_hiking():
+    a = OsmData([], [], parks=[RING_A], water_lines=[LINE], streams=[LINE],
+                water_rings=[RING_A], hiking_ways={1})
+    b = OsmData([], [], parks=[RING_A, RING_B], water_lines=[LINE], streams=[],
+                water_rings=[RING_B], hiking_ways={2})
+    merged = _fusionner([a, b])
+    assert merged.hiking_ways == {1, 2}
+    assert merged.parks == [RING_A, RING_B]  # anneau commun dédoublonné
+    assert merged.water_lines == [LINE] and merged.streams == [LINE]
+    assert merged.water_rings == [RING_A, RING_B]
+
+
+def test_fusion_complete_is_logical_and():
+    assert _fusionner([OsmData([], []), OsmData([], [])]).complete is True
+    assert _fusionner([OsmData([], []), OsmData([], [], complete=False)]).complete is False

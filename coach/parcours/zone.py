@@ -31,10 +31,14 @@ from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tile
 from coach.parcours.geo import R_TERRE_M
 from coach.parcours.models import JobCancelled, RouteRequest, ZoneUnavailable
 from coach.parcours.osm import SATURE, OsmData, OsmWay, overpass_query, parse_overpass
+from coach.parcours.poi import Poi
 from coach.version import app_version
 
 TILE_DEG = 0.1
 OSM_MAX_AGE = timedelta(days=90)
+# Format des carreaux OSM du cache : 2 = parcs, eau, itinéraires de randonnée et points
+# d'intérêt en plus des voies et forêts. Un carreau sans « format » est à rafraîchir.
+OSM_FORMAT = 2
 
 LOOP_SIDE_MIN_KM = 6.0
 LOOP_SIDE_MAX_KM = 30.0
@@ -313,19 +317,31 @@ class ZoneStore:
     def _osm_path(self, i: int, j: int) -> Path:
         return self.root / "osm" / f"{i}_{j}.json.gz"
 
-    def _read_osm(self, path: Path) -> tuple[dict | None, bool]:
-        """(payload en cache, frais) ; (None, False) s'il manque ou est illisible."""
+    def _read_doc(self, path: Path) -> dict | None:
+        """Document du carreau, ou None s'il manque ou est illisible."""
         try:
             with gzip.open(path, "rt", encoding="utf-8") as f:
                 doc = json.load(f)
-            fetched_at = datetime.fromisoformat(doc["fetched_at"])
-            payload = doc["payload"]
-            if not isinstance(payload, dict):
+            datetime.fromisoformat(doc["fetched_at"])
+            if not isinstance(doc["payload"], dict):
                 raise TypeError("payload")
         except (OSError, ValueError, KeyError, TypeError, EOFError):
-            return None, False
+            return None
+        return doc
+
+    def _read_osm(self, path: Path) -> tuple[dict | None, bool, bool]:
+        """(payload en cache, frais, ancien format) ; (None, False, False) s'il manque
+        ou est illisible. Un carreau à l'ancien format n'est jamais frais."""
+        doc = self._read_doc(path)
+        if doc is None:
+            return None, False, False
+        ancien = doc.get("format") != OSM_FORMAT
         # Un carreau venu d'un pack ne périme jamais (seul un pack plus récent le remplace).
-        return payload, bool(doc.get("pack")) or self._now() - fetched_at <= OSM_MAX_AGE
+        frais = not ancien and (
+            bool(doc.get("pack"))
+            or self._now() - datetime.fromisoformat(doc["fetched_at"]) <= OSM_MAX_AGE
+        )
+        return doc["payload"], frais, ancien
 
     def _fetch_osm(
         self,
@@ -341,12 +357,20 @@ class ZoneStore:
             progress=progress,
         )
         parse_overpass(payload)  # lève ZoneUnavailable sur réponse tronquée : jamais en cache
-        doc = {"fetched_at": self._now().isoformat(), "payload": payload}
+        doc = {
+            "format": OSM_FORMAT,
+            "fetched_at": self._now().isoformat(),
+            "payload": payload,
+        }
         _write_atomic(
             self._osm_path(i, j),
             gzip.compress(json.dumps(doc, separators=(",", ":")).encode("utf-8")),
         )
         return payload
+
+    def _carreau_de_pack(self, c: tuple[int, int]) -> bool:
+        doc = self._read_doc(self._osm_path(*c))
+        return doc is not None and bool(doc.get("pack"))
 
     # --- Altitude ---
 
@@ -431,38 +455,51 @@ class ZoneStore:
         # OSM : un appel Overpass par carreau manquant ou périmé, séquentiellement.
         cases = carreaux(bbox)
         payloads: dict[tuple[int, int], dict | None] = {}
+        anciens: dict[tuple[int, int], bool] = {}
         manquants = []
         for c in cases:
-            payload, frais = self._read_osm(self._osm_path(*c))
-            payloads[c] = payload
+            payloads[c], frais, anciens[c] = self._read_osm(self._osm_path(*c))
             if not frais:
                 manquants.append(c)
-        if manquants and self.packs is not None and self.packs.ensure_for(
-            manquants, progress, cancelled
-        ):
-            relus = {c: self._read_osm(self._osm_path(*c)) for c in manquants}
-            for c, (payload, _) in relus.items():
-                if payload is not None:
-                    payloads[c] = payload
-            manquants = [c for c in manquants if not relus[c][1]]
+        if manquants and self.packs is not None:
+            # Un carreau de pack à l'ancien format : le catalogue en cache peut ignorer
+            # le pack plus récent qui le remplace.
+            forcer = any(
+                payloads[c] is not None and anciens[c] and self._carreau_de_pack(c)
+                for c in manquants
+            )
+            if self.packs.ensure_for(manquants, progress, cancelled, force_catalogue=forcer):
+                relus = {c: self._read_osm(self._osm_path(*c)) for c in manquants}
+                for c, (payload, _, ancien) in relus.items():
+                    if payload is not None:
+                        payloads[c], anciens[c] = payload, ancien
+                manquants = [c for c in manquants if not relus[c][1]]
+        secours: set[tuple[int, int]] = set()  # carreaux à l'ancien format gardés faute de mieux
         for k, c in enumerate(manquants, 1):
             avant_telechargement(f"Téléchargement des chemins ({k}/{len(manquants)})")
             path = self._osm_path(*c)
             with _Tenu(_verrou(path), cancelled):
                 # Une autre génération a pu le rafraîchir pendant l'attente du verrou.
-                payload, frais = self._read_osm(path)
+                payload, frais, ancien = self._read_osm(path)
                 if frais:
-                    payloads[c] = payload
+                    payloads[c], anciens[c] = payload, False
                     continue
                 if payload is not None:
-                    payloads[c] = payload
+                    payloads[c], anciens[c] = payload, ancien
                 try:
                     payloads[c] = self._fetch_osm(*c, cancelled=cancelled, progress=progress)
                 except ZoneUnavailable:
                     if payloads[c] is None:
                         raise  # jamais téléchargé : rien pour se rabattre
                     # Périmé mais utilisable : mieux vaut d'anciennes données que rien.
-        osm = _fusionner([parse_overpass(payloads[c]) for c in cases])
+                    if anciens[c]:
+                        secours.add(c)
+        parts = []
+        for c in cases:
+            part = parse_overpass(payloads[c])
+            part.complete = c not in secours
+            parts.append(part)
+        osm = _fusionner(parts)
 
         grilles = self.elevation_tiles(bbox, progress, cancelled)
         return osm, ElevationGrid.from_tiles(grilles, z=ZOOM)
@@ -496,20 +533,42 @@ class ZoneStore:
 _PACKS_GARDES = ("refuses.json", "locaux.json", "locaux")
 
 
-def _fusionner(parts: list[OsmData]) -> OsmData:
-    """Fusionne les carreaux : voies dédoublonnées par id, forêts par anneau."""
-    ways: dict[int, OsmWay] = {}
-    forests: list[list[tuple[float, float]]] = []
+def _sans_doublon(listes: list[list[list[tuple[float, float]]]]) -> list[list[tuple[float, float]]]:
+    """Réunit des listes d'anneaux ou de lignes, un seul exemplaire par suite de points."""
     vus: set[tuple[tuple[float, float], ...]] = set()
+    out: list[list[tuple[float, float]]] = []
+    for liste in listes:
+        for ligne in liste:
+            key = tuple(ligne)
+            if key not in vus:
+                vus.add(key)
+                out.append(ligne)
+    return out
+
+
+def _fusionner(parts: list[OsmData]) -> OsmData:
+    """Fusionne les carreaux : voies dédoublonnées par id, points d'intérêt par id OSM,
+    forêts, parcs, eau et lignes par suite de points ; `complete` si tous le sont."""
+    ways: dict[int, OsmWay] = {}
+    pois: dict[str, Poi] = {}
+    hiking: set[int] = set()
     for part in parts:
         for w in part.ways:
             ways.setdefault(w.id, w)
-        for ring in part.forests:
-            key = tuple(ring)
-            if key not in vus:
-                vus.add(key)
-                forests.append(ring)
-    return OsmData(list(ways.values()), forests)
+        for poi in part.pois:
+            pois.setdefault(poi.osm_id, poi)
+        hiking |= part.hiking_ways
+    return OsmData(
+        list(ways.values()),
+        _sans_doublon([p.forests for p in parts]),
+        parks=_sans_doublon([p.parks for p in parts]),
+        water_lines=_sans_doublon([p.water_lines for p in parts]),
+        streams=_sans_doublon([p.streams for p in parts]),
+        water_rings=_sans_doublon([p.water_rings for p in parts]),
+        hiking_ways=hiking,
+        pois=list(pois.values()),
+        complete=all(p.complete for p in parts),
+    )
 
 
 def default_packs():

@@ -51,7 +51,7 @@ LOCAUX_FILE = "locaux.json"
 MSG_INSTALL_ECHEC = "Installation du pack impossible, réessaie plus tard"
 MSG_BUILD_ECHEC = "Construction du pack impossible"
 MSG_HORS_CARTE = "Ce pack déborde des limites de la carte : choisis un autre centre"
-_SUFFIXE_DATE = re.compile(r"-\d{4}-\d{2}$")
+_SUFFIXE_DATE = re.compile(r"-\d{4}-\d{2}(-\d{2})?$")
 
 
 @dataclass

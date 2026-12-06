@@ -1,6 +1,7 @@
 // Parcours généré depuis une séance : distance estimée de la séance, et « bon de commande »
 // passé à la page Parcours (lu une seule fois à son ouverture).
-import type { Step, StepGroup, Zones } from "./api";
+import type { Session, Zones } from "./api";
+import { sessionMeters } from "./weekVolume";
 
 export type RoutePrefill = { distance_km: number; d_plus_m: number | null };
 
@@ -9,27 +10,15 @@ const PREFILL_KEY = "parcours.prefill";
 const MIN_KM = 3;
 const MAX_KM = 60;
 
-/** Mètres d'une étape : sa distance, ou sa durée à l'allure du milieu de sa zone ; null si inconnue. */
-function stepMeters(step: Step, zones: Zones | null): number | null {
-  if (step.distance_m != null) return step.distance_m;
-  if (step.duration_s == null || !step.zone) return null;
-  const pace = zones?.pace?.[step.zone];
-  if (!pace) return null;
-  return (step.duration_s / ((pace[0] + pace[1]) / 2)) * 1000;
-}
-
-/** Distance de la séance en km (au 0,5 km, bornée à 3–60), ou null si une étape n'est pas chiffrable. */
-export function estimateDistanceKm(steps: (Step | StepGroup)[], zones: Zones | null): number | null {
-  if (!steps.length) return null;
-  let meters = 0;
-  for (const item of steps) {
-    const [inner, times] = "repeat" in item ? [item.steps, item.repeat] : [[item], 1];
-    for (const step of inner) {
-      const m = stepMeters(step, zones);
-      if (m == null) return null;
-      meters += m * times;
-    }
-  }
+/**
+ * Distance d'une séance de course en km, estimée comme le volume de la semaine
+ * (`trail` : allure trail récente, s/km) ; au 0,5 km, bornée à 3–60.
+ * Null pour le vélo, une séance sans rien à courir ou une étape incalculable.
+ */
+export function estimateDistanceKm(session: Session, zones: Zones | null, trail: number | null): number | null {
+  if (session.sport === "bike") return null;
+  const meters = sessionMeters(session, zones, trail);
+  if (!meters) return null;
   const km = Math.round((meters / 1000) * 2) / 2;
   return Math.min(MAX_KM, Math.max(MIN_KM, km));
 }

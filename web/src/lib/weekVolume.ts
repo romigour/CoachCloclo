@@ -38,21 +38,30 @@ function stepMeters(step: Step, zones: Zones | null, trail: number | null): numb
   return pace ? (step.duration_s / pace) * 1000 : null;
 }
 
+/** Mètres de course estimés d'une séance (vélo non filtré) ; null si une étape est incalculable. */
+export function sessionMeters(s: Session, zones: Zones | null, trail: number | null): number | null {
+  const pace = usesTrailPace(s) ? trail : null;
+  let total = 0;
+  for (const item of s.steps) {
+    const group = "repeat" in item ? item.steps : [item];
+    const times = "repeat" in item ? item.repeat : 1;
+    for (const step of group) {
+      const meters = stepMeters(step, zones, pace);
+      if (meters == null) return null;
+      total += meters * times;
+    }
+  }
+  return total;
+}
+
 /** Km de course estimés, arrondis ; null si une étape est incalculable ou s'il n'y a rien à courir. */
 export function weekKm(sessions: Session[], zones: Zones | null, trail: number | null): number | null {
   let total = 0;
   for (const s of sessions) {
     if (s.sport === "bike") continue;
-    const pace = usesTrailPace(s) ? trail : null;
-    for (const item of s.steps) {
-      const group = "repeat" in item ? item.steps : [item];
-      const times = "repeat" in item ? item.repeat : 1;
-      for (const step of group) {
-        const meters = stepMeters(step, zones, pace);
-        if (meters == null) return null;
-        total += meters * times;
-      }
-    }
+    const meters = sessionMeters(s, zones, trail);
+    if (meters == null) return null;
+    total += meters;
   }
   return Math.round(total / 1000) || null;
 }

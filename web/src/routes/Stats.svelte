@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { api, type HistoryState, type PersonalRecord, type StatActivity } from "../lib/api";
+  import { api, type HistoryState, type PersonalRecord, type Shoe, type StatActivity } from "../lib/api";
   import { load as cached } from "../lib/cache";
   import {
     filterActivities,
@@ -29,6 +29,7 @@
   import RacesView from "../components/stats/views/RacesView.svelte";
   import SportsView from "../components/stats/views/SportsView.svelte";
   import CaloriesView from "../components/stats/views/CaloriesView.svelte";
+  import ShoesView from "../components/stats/views/ShoesView.svelte";
   import { otherSports } from "../lib/stats/sports";
   import { READONLY } from "../lib/mode";
   import { importBanner } from "../lib/history";
@@ -89,6 +90,8 @@
   let activities = $state<StatActivity[] | null>(null);
   // Records absolus (non filtrés) : chargement indépendant, un échec affiche « Records indisponibles ».
   let records = $state<PersonalRecord[] | null>(null);
+  // Chaussures (non filtrées) : chargement indépendant, un échec affiche l'état vide.
+  let shoes = $state<Shoe[] | null>(null);
   let loadError = $state<string | null>(null);
   const today = localToday();
 
@@ -96,6 +99,7 @@
 
   async function loadAll() {
     cached("records", () => api.statsRecords(), (r) => (records = r.records)).catch(() => (records ??= []));
+    cached("shoes", () => api.statsShoes(), (r) => (shoes = r.shoes ?? [])).catch(() => (shoes ??= []));
     // Liste déjà affichée (compétition modifiée depuis, peut-être) : la valeur en cache ne la remplace pas.
     let initial = true;
     const shown = activities !== null;
@@ -224,10 +228,18 @@
       {/if}
     </section>
   {:else}
-    <Filters {choice} {sport} {options} {years} {period} {showSport} onchange={change} onreset={reset} />
-    <p class="meta">{periodText} · {count} séance{count > 1 ? "s" : ""}</p>
+    {#if tab !== "shoes"}
+      <Filters {choice} {sport} {options} {years} {period} {showSport} onchange={change} onreset={reset} />
+      <p class="meta">{periodText} · {count} séance{count > 1 ? "s" : ""}</p>
+    {/if}
 
-    {#if tab === "progress"}
+    {#if tab === "shoes"}
+      {#if shoes === null}
+        <p class="busy">Chargement des chaussures…</p>
+      {:else}
+        <ShoesView {shoes} {today} />
+      {/if}
+    {:else if tab === "progress"}
       <Progress {all} acts={runs} {records} {today} />
     {:else if tab === "intensity"}
       <Intensity acts={runs} {period} />

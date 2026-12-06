@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { PersonalRecord, RaceInfo, StatActivity, Zones } from "../lib/api";
+import type { PersonalRecord, RaceInfo, Shoe, StatActivity, Zones } from "../lib/api";
 
 vi.mock("../components/stats/EChart.svelte", () => import("../test/EChartStub.svelte"));
 
@@ -26,6 +26,7 @@ const ACTS = [
 
 let activities: StatActivity[] = ACTS;
 let records: PersonalRecord[] = [];
+let shoes: Shoe[] = [];
 /** Réponse des appels d'écriture (PUT / DELETE /api/races/…) ; par défaut 200 {}. */
 let write: (method: string, url: string, body: unknown) => Response = () => new Response("{}", { status: 200 });
 
@@ -33,6 +34,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 9, 30));
   activities = ACTS;
   records = [];
+  shoes = [];
   zones.value = null;
   write = () => new Response("{}", { status: 200 });
   localStorage.clear();
@@ -42,6 +44,7 @@ beforeEach(() => {
     let body: unknown = {};
     if (url === "/api/stats/activities") body = { activities };
     else if (url === "/api/stats/records") body = { records };
+    else if (url === "/api/stats/shoes") body = { shoes };
     return new Response(JSON.stringify(body), { status: 200 });
   }));
 });
@@ -568,4 +571,44 @@ test("calories tab: active calories totals and most demanding sessions", async (
   const top = within(screen.getByRole("list", { name: "Séances les plus énergivores" }));
   expect(top.getAllByRole("listitem")[0]).toHaveTextContent("Séance 3");
   expect(screen.getByText(/1 séance sans calories/)).toBeInTheDocument();
+});
+
+function shoe(over: Partial<Shoe>): Shoe {
+  return {
+    uuid: "a", name: "Hoka Speedgoat", status: "active", first_use: "2026-08-25", distance_m: 318_700,
+    max_distance_m: 344_600, alert_hidden_level: 0, alert_hidden_max_m: null, activities: [], ...over,
+  };
+}
+
+test("onglet Chaussures : une carte par paire active, sans filtres", async () => {
+  shoes = [
+    shoe({}),
+    shoe({ uuid: "r", name: "Asics Novablast 4", status: "retired", first_use: "2025-01-10", distance_m: 742_000,
+           max_distance_m: null, activities: [{ date: "2025-10-10", distance_m: 1 }] }),
+  ];
+  render(Stats, { history: null, onimport: () => {}, tab: "shoes" });
+  const card = within(await screen.findByRole("article", { name: "Hoka Speedgoat" }));
+  expect(card.getByText("319 / 345 km")).toBeInTheDocument();
+  expect(card.getByText("Pas utilisée récemment")).toBeInTheDocument();
+  expect(screen.queryByRole("article", { name: "Asics Novablast 4" })).toBeNull();
+  expect(within(screen.getByRole("table", { name: "Paires retirées" })).getByText("9 mois")).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Période" })).toBeNull();
+  expect(screen.getByText("Tes Hoka Speedgoat arrivent en fin de vie.")).toBeInTheDocument();
+});
+
+test("onglet Chaussures sans paire : explique comment les associer", async () => {
+  render(Stats, { history: null, onimport: () => {}, tab: "shoes" });
+  expect(await screen.findByText(
+    "Associe tes chaussures à tes activités dans Garmin Connect : elles apparaîtront ici après la prochaine synchro.",
+  )).toBeInTheDocument();
+});
+
+test("onglet Chaussures : seuil par défaut signalé, rythme et sorties", async () => {
+  const acts = Array.from({ length: 4 }, (_, i) => ({ date: `2026-10-${String(20 + i * 2)}`, distance_m: 10_000 }));
+  shoes = [shoe({ first_use: null, distance_m: 100_000, max_distance_m: null, activities: acts })];
+  render(Stats, { history: null, onimport: () => {}, tab: "shoes" });
+  const card = within(await screen.findByRole("article", { name: "Hoka Speedgoat" }));
+  expect(card.getByText(/seuil par défaut/)).toBeInTheDocument();
+  expect(card.getByText("100 / 700 km")).toBeInTheDocument();
+  expect(card.getByText("20 km/sem. · 4 sorties")).toBeInTheDocument();
 });

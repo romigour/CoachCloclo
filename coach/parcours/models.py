@@ -58,6 +58,7 @@ class RouteRequest(BaseModel):
     elevation: ElevationGoal = ElevationGoal(mode="flat")
     terrain: TerrainPrefs = TerrainPrefs()
     count: int = Field(default=5, ge=1, le=5)
+    pois: bool = False  # boucle construite autour d'un point d'intérêt (ignoré en A→B)
 
     @model_validator(mode="after")
     def _coherence(self):
@@ -91,6 +92,18 @@ class BuildRequest(BaseModel):
     cote_km: Literal[20, 30, 40, 60]
 
 
+class RoutePoi(BaseModel):
+    """Point d'intérêt vu sur une proposition."""
+
+    name: str  # nom, ou libellé de la catégorie s'il n'en a pas
+    category: str
+    label: str  # libellé de la catégorie
+    lat: float
+    lon: float
+    km: float  # position le long du parcours
+    objective: bool
+
+
 class RouteProposal(BaseModel):
     id: str
     name: str  # nom par défaut du parcours (celui de la trace GPX)
@@ -104,8 +117,13 @@ class RouteProposal(BaseModel):
     issues: list[str]
     geometry: list[tuple[float, float]]  # (lat, lon)
     profile: list[ProfilePoint]
+    objective: RoutePoi | None = None
+    pois: list[RoutePoi] = []  # objectif compris, dans l'ordre du parcours
+    water_share: float = 0.0
+    park_share: float = 0.0
 
 
 class RouteResult(BaseModel):
     proposals: list[RouteProposal]
     message: str | None = None
+    notice: str | None = None  # remarque affichée avec les propositions (points d'intérêt)

@@ -6,6 +6,7 @@ demi-tour, tronçon interdit) ou simplement hors tolérance (distance, D+).
 
 import math
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import gpxpy.gpx
@@ -15,14 +16,16 @@ from coach.parcours.geo import LocalProjection
 from coach.parcours.appeal import edge_appeal
 from coach.parcours.graph import Graph, Point3
 from coach.parcours.interest import zigzags_per_km
-from coach.parcours.models import RouteKind, RouteProposal, RouteRequest
-from coach.parcours.poi import Poi, PoiSeen
+from coach.parcours.models import RouteKind, RoutePoi, RouteProposal, RouteRequest
+from coach.parcours.poi import CATEGORIES, Poi, PoiSeen, label
 
 Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
 
 ATTRIBUTION = "© contributeurs OpenStreetMap"
 # Nom provisoire de la trace mesurée par check() (le GPX rendu porte route_name()).
 GPX_NAME = "Parcours CoachCloclo"
+# Longueur maximale du nom d'une trace avec objectif (le nom de l'objectif est raccourci).
+NAME_MAX = 60
 TRUNK_MAX_M = 500.0
 REUSE_MAX_LOOP = 0.10
 DISTANCE_TOL = 0.05
@@ -52,11 +55,18 @@ def points_of(graph: Graph, path: list[Step]) -> list[Point3]:
     return out
 
 
-def to_gpx(points: list[Point3], name: str) -> str:
-    """GPX 1.1 d'une trace unique ; altitudes au décimètre, sans horodatage."""
+def to_gpx(points: list[Point3], name: str, waypoints: Sequence[RoutePoi] = ()) -> str:
+    """GPX 1.1 d'une trace unique, précédée d'un `<wpt>` par point d'intérêt ;
+    altitudes au décimètre, sans horodatage."""
     gpx = gpxpy.gpx.GPX()
     gpx.creator = "CoachCloclo"
     gpx.description = ATTRIBUTION  # écrit dans <metadata><desc>
+    for w in waypoints:
+        gpx.waypoints.append(
+            gpxpy.gpx.GPXWaypoint(
+                latitude=round(w.lat, 7), longitude=round(w.lon, 7), name=w.name, type=w.label
+            )
+        )
     track = gpxpy.gpx.GPXTrack(name=name)
     segment = gpxpy.gpx.GPXTrackSegment()
     segment.points = [
@@ -70,10 +80,19 @@ def to_gpx(points: list[Point3], name: str) -> str:
     return gpx.to_xml(version="1.1")
 
 
-def route_name(kind: RouteKind, distance_km: float, d_plus_m: int) -> str:
-    """Nom de la trace : « Boucle 12,3 km · D+ 240 m » / « Trajet A→B 8,4 km · D+ 120 m »."""
+def route_name(
+    kind: RouteKind, distance_km: float, d_plus_m: int, objective: str | None = None
+) -> str:
+    """Nom de la trace : « Boucle 12,3 km · D+ 240 m » / « Trajet A→B 8,4 km · D+ 120 m » ;
+    avec un objectif : « Boucle · Château de Fléville · 12,3 km » (≤ NAME_MAX, nom raccourci)."""
     prefix = "Boucle" if kind == "loop" else "Trajet A→B"
-    return f"{prefix} {_fr(distance_km)} km · D+ {d_plus_m} m"
+    if objective is None:
+        return f"{prefix} {_fr(distance_km)} km · D+ {d_plus_m} m"
+    head, tail = f"{prefix} · ", f" · {_fr(distance_km)} km"
+    room = NAME_MAX - len(head) - len(tail)
+    if len(objective) > room:
+        objective = objective[: max(room - 1, 0)].rstrip() + "…"
+    return head + objective + tail
 
 
 def gpx_filename(kind: RouteKind, distance_km: float, d_plus_m: int) -> str:
@@ -307,13 +326,33 @@ def simplify_line(
     return [p for p, k in zip(points, keep) if k]
 
 
+def _route_poi(seen: PoiSeen) -> RoutePoi:
+    p = seen.poi
+    return RoutePoi(
+        name=label(p),
+        category=p.category,
+        label=CATEGORIES[p.category][0],
+        lat=p.lat,
+        lon=p.lon,
+        km=round(seen.km, 2),
+        objective=seen.objective,
+    )
+
+
 def to_proposal(
     graph: Graph, path: list[Step], check: Check, pid: str, kind: RouteKind
 ) -> tuple[RouteProposal, str]:
     """Proposition affichable et texte GPX du chemin (trace nommée d'après le contrôle)."""
     points = points_of(graph, path)
-    name = route_name(kind, check.distance_km, check.d_plus_m)
-    gpx_text = to_gpx(points, name)
+    pois = [_route_poi(seen) for seen in check.pois]
+    objective = next((p for p in pois if p.objective), None)
+    name = route_name(
+        kind,
+        check.distance_km,
+        check.d_plus_m,
+        label(check.objective) if check.objective is not None else None,
+    )
+    gpx_text = to_gpx(points, name, pois)
     prof = profile(gpx_text.encode()) or []
     proposal = RouteProposal(
         id=pid,
@@ -328,5 +367,9 @@ def to_proposal(
         issues=list(check.issues),
         geometry=simplify_line([(lat, lon) for lat, lon, _ in points]),
         profile=prof,
+        objective=objective,
+        pois=pois,
+        water_share=round(check.water_share, 3),
+        park_share=round(check.park_share, 3),
     )
     return proposal, gpx_text

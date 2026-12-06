@@ -51,3 +51,8 @@ def test_count_and_coordinates_bounds():
 
 def test_parcours_error_is_coach_error():
     assert issubclass(ZoneUnavailable, CoachError)
+
+
+def test_pois_defaults_to_false():
+    assert RouteRequest(kind="loop", start=P, distance_km=10).pois is False
+    assert RouteRequest(kind="loop", start=P, distance_km=10, pois=True).pois is True

@@ -48,6 +48,8 @@ MSG_ILOT = (
     "Le départ est sur un îlot de chemins isolé : "
     "déplace-le de quelques centaines de mètres"
 )
+NOTICE_NO_OBJECTIVE = "Aucun point d'intérêt à portée de cette distance"
+NOTICE_OLD_MAPS = "Cartes anciennes utilisées : points d'intérêt indisponibles"
 JOBS_KEPT = 2
 # Marge autour de l'emprise de la demande pour la couche des chemins.
 WAYS_MARGIN_KM = 0.5
@@ -165,7 +167,9 @@ def generate_routes(
     stage("recherche")
     deadline = time.monotonic() + SEARCH_BUDGET_S
     if end is None:
-        cands = search_loops(graph, start, req, deadline, cancelled, random.Random(seed))
+        # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
+        pois = osm.pois if req.pois else None
+        cands = search_loops(graph, start, req, deadline, cancelled, random.Random(seed), pois)
     else:
         cands = search_a_to_b(graph, start, end, req, deadline, cancelled)
 
@@ -176,7 +180,13 @@ def generate_routes(
         proposals.append(proposal)
         gpx[proposal.id] = text
     message = None if proposals else _no_proposal_message(req)
-    return RouteResult(proposals=proposals, message=message), gpx
+    notice = None
+    if req.pois and req.kind == "loop":
+        if not osm.complete:
+            notice = NOTICE_OLD_MAPS
+        elif proposals and not any(p.objective for p in proposals):
+            notice = NOTICE_NO_OBJECTIVE
+    return RouteResult(proposals=proposals, message=message, notice=notice), gpx
 
 
 @dataclass

@@ -26,7 +26,7 @@ from coach.parcours import ways as ways_mod
 from coach.services import parcours as svc
 from coach.services.parcours import JobState, ParcoursRunner, generate_routes
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
-from tests.parcours.factories import FlatGrid, grid_node, grid_osm, pt, way
+from tests.parcours.factories import FlatGrid, grid_node, grid_osm, make_poi, pt, way
 
 # Hors de la fixture : aucun chemin de la zone synthétique à moins de 300 m.
 FAR_POINT = pt(-2000, -2000)
@@ -99,12 +99,13 @@ class FailingStore(SyntheticStore):
         raise self.exc
 
 
-def loop_req(km=5.0, start=FIXTURE_START, car_free=True) -> RouteRequest:
+def loop_req(km=5.0, start=FIXTURE_START, car_free=True, pois=False) -> RouteRequest:
     return RouteRequest(
         kind="loop",
         start=LatLon(lat=start[0], lon=start[1]),
         distance_km=km,
         terrain=TerrainPrefs(car_free=car_free),
+        pois=pois,
     )
 
 
@@ -124,6 +125,96 @@ def _wait(runner: ParcoursRunner, jid: str, timeout: float = 60.0) -> JobState:
             return s
         time.sleep(0.01)
     raise AssertionError(f"job {jid} toujours en cours")
+
+
+# -- points d'intérêt ----------------------------------------------------------------
+
+NOTICE_NO_OBJECTIVE = "Aucun point d'intérêt à portée de cette distance"
+NOTICE_OLD_MAPS = "Cartes anciennes utilisées : points d'intérêt indisponibles"
+SYNTH_START = pt(2000, 2000)
+
+
+def _synth_req(pois: bool, km: float = 5.0) -> RouteRequest:
+    return loop_req(km=km, start=SYNTH_START, car_free=False, pois=pois)
+
+
+def _synth_osm(complete: bool = True, with_poi: bool = False) -> OsmData:
+    osm = grid_osm()
+    osm.complete = complete
+    if with_poi:
+        osm.pois = [make_poi("n1", "viewpoint", 3000, 2000, name="Belvédère du test")]
+    return osm
+
+
+def test_fixture_with_pois_gives_an_objective(fixture_store):
+    res, gpx = generate_routes(loop_req(km=5, pois=True), store=fixture_store(), seed=1)
+    assert res.proposals
+    assert any(p.objective for p in res.proposals)
+    assert all(len(p.pois) <= 6 for p in res.proposals)
+    first = next(p for p in res.proposals if p.objective)
+    assert first.objective.objective and first.objective in first.pois
+    assert [p.km for p in first.pois] == sorted(p.km for p in first.pois)
+    assert first.objective.name in first.name
+    assert "<wpt" in gpx[first.id]
+    assert res.notice is None
+
+
+def test_pois_off_shows_no_poi(fixture_store):
+    res, gpx = generate_routes(loop_req(km=5), store=fixture_store(), seed=1)
+    assert res.proposals
+    assert all(p.objective is None and p.pois == [] for p in res.proposals)
+    assert all("<wpt" not in g for g in gpx.values())
+    assert res.notice is None
+
+
+def test_a_to_b_ignores_pois(fixture_store):
+    req = a_to_b_req(FIXTURE_START, FIXTURE_END).model_copy(update={"pois": True})
+    res, gpx = generate_routes(req, store=fixture_store(), seed=1)
+    assert res.proposals
+    assert all(p.objective is None and p.pois == [] for p in res.proposals)
+    assert all("<wpt" not in g for g in gpx.values())
+    assert res.notice is None
+
+
+def test_no_objective_in_range_gives_notice():
+    res, _ = generate_routes(_synth_req(True), store=SyntheticStore(_synth_osm()), seed=1)
+    assert res.proposals
+    assert res.notice == NOTICE_NO_OBJECTIVE
+    assert res.message is None
+
+
+def test_notice_absent_when_option_off():
+    res, _ = generate_routes(_synth_req(False), store=SyntheticStore(_synth_osm()), seed=1)
+    assert res.proposals and res.notice is None
+
+
+def test_synthetic_poi_becomes_objective():
+    store = SyntheticStore(_synth_osm(with_poi=True))
+    res, gpx = generate_routes(_synth_req(True), store=store, seed=1)
+    obj = next(p.objective for p in res.proposals if p.objective)
+    assert obj.name == "Belvédère du test" and obj.label == "Belvédère"
+    assert obj.category == "viewpoint" and obj.objective
+    assert res.notice is None
+
+
+def test_old_maps_notice_when_osm_incomplete():
+    store = SyntheticStore(_synth_osm(complete=False))
+    res, _ = generate_routes(_synth_req(True), store=store, seed=1)
+    assert res.proposals
+    assert res.notice == NOTICE_OLD_MAPS
+
+
+def test_old_maps_notice_absent_when_option_off():
+    store = SyntheticStore(_synth_osm(complete=False))
+    res, _ = generate_routes(_synth_req(False), store=store, seed=1)
+    assert res.notice is None
+
+
+def test_old_maps_keep_available_pois():
+    store = SyntheticStore(_synth_osm(complete=False, with_poi=True))
+    res, _ = generate_routes(_synth_req(True), store=store, seed=1)
+    assert any(p.objective for p in res.proposals)
+    assert res.notice == NOTICE_OLD_MAPS
 
 
 # -- generate_routes sur données réelles -------------------------------------------

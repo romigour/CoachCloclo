@@ -62,6 +62,15 @@ def test_post_job_returns_id(make_client, runner):
     assert isinstance(runner.requests[0], RouteRequest) and runner.requests[0].distance_km == 10
 
 
+def test_job_request_accepts_pois(make_client, runner):
+    c = make_client(parcours_runner=runner)
+    r = c.post("/api/parcours/jobs", json={**LOOP, "pois": True})
+    assert r.status_code == 202
+    assert runner.requests[0].pois is True
+    c.post("/api/parcours/jobs", json=LOOP)
+    assert runner.requests[1].pois is False
+
+
 def test_post_job_validation_422(make_client, runner):
     c = make_client(parcours_runner=runner)
     r = c.post("/api/parcours/jobs", json={**LOOP, "distance_km": 2})
@@ -75,7 +84,7 @@ def test_get_job_state(make_client, runner):
     assert r.status_code == 200
     assert r.json() == {
         "id": "j1", "status": "done", "stage": None, "detail": None, "error": None,
-        "result": {"proposals": [], "message": "rien"}, "ways": False,
+        "result": {"proposals": [], "message": "rien", "notice": None}, "ways": False,
     }
 
 

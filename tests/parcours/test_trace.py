@@ -6,7 +6,9 @@ from coach.analysis.gpx import analyze_gpx
 from coach.parcours.graph import build_graph
 from coach.parcours.osm import OsmData
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
+from coach.parcours.models import RoutePoi
 from coach.parcours.trace import (
+    NAME_MAX,
     Check,
     check,
     gpx_filename,
@@ -370,6 +372,47 @@ def test_route_name_and_filename():
     assert gpx_filename("loop", 12.34, 240) == "boucle-12-3km-dplus-240m.gpx"
     assert gpx_filename("a_to_b", 8.36, 120) == "trajet-8-4km-dplus-120m.gpx"
     assert gpx_filename("loop", 5.0, 0) == "boucle-5-0km-dplus-0m.gpx"
+
+
+def test_route_name_with_objective():
+    assert (
+        route_name("loop", 12.34, 85, "Château de Fléville")
+        == "Boucle · Château de Fléville · 12,3 km"
+    )
+
+
+def _route_poi(name="Tour <A> & co", **kw) -> RoutePoi:
+    base = dict(
+        name=name, category="tower", label="Tour d'observation",
+        lat=45.0001, lon=5.0001, km=1.2, objective=True,
+    )
+    return RoutePoi(**{**base, **kw})
+
+
+def test_long_poi_name_is_truncated_and_gpx_valid():
+    long_name = "Abbaye " + "très " * 20 + "<ancienne> & co"
+    name = route_name("loop", 12.3, 85, long_name)
+    assert len(name) <= NAME_MAX and name.endswith(" · 12,3 km")
+    assert name.startswith("Boucle · Abbaye très ") and "…" in name
+    pts = [(*pt(0, 0), 100.0), (*pt(100, 0), 101.0), (*pt(200, 50), 102.0)]
+    text = to_gpx(pts, name, [_route_poi(long_name)])
+    assert analyze_gpx(text.encode()).distance_km == analyze_gpx(to_gpx(pts, name).encode()).distance_km
+
+
+def test_gpx_waypoints_do_not_change_distance_or_d_plus():
+    pts = [(*pt(0, 0), 100.0), (*pt(300, 0), 130.0), (*pt(600, 100), 150.0), (*pt(900, 0), 140.0)]
+    wpts = [_route_poi("Tour & Cie"), _route_poi("Belvédère", category="viewpoint", label="Belvédère", objective=False)]
+    with_w = analyze_gpx(to_gpx(pts, "x", wpts).encode())
+    without = analyze_gpx(to_gpx(pts, "x").encode())
+    assert (with_w.distance_km, with_w.d_plus_m) == (without.distance_km, without.d_plus_m)
+    text = to_gpx(pts, "x", wpts)
+    assert text.count("<wpt") == 2
+    assert text.index("<wpt") < text.index("<trk")
+    assert "Tour &amp; Cie" in text and "<type>Tour d'observation</type>" in text
+
+
+def test_no_waypoint_without_pois():
+    assert "<wpt" not in to_gpx([(*pt(0, 0), 1.0), (*pt(10, 0), 1.0)], "x")
 
 
 # -- sens interdits et cible de D+ en A→B ----------------------------------------------

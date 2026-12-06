@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import Week from "./Week.svelte";
-import { api, type CoachEvent, type Cycle, type Goal, type Plan, type Session, type Status, type Zones } from "../lib/api";
+import { api, type CoachEvent, type Cycle, type Goal, type Plan, type Session, type Shoe, type Status, type Zones } from "../lib/api";
 import { addDays } from "../lib/dates";
 import { loadZones, resetZones } from "../lib/zones.svelte";
 
@@ -49,6 +49,20 @@ function mock(body: Plan = plan) {
 }
 
 const focus = () => screen.getByRole("region", { name: "Séance sélectionnée" });
+
+test("une paire proche de son seuil : le bandeau d'usure sur Ma semaine", async () => {
+  const speedgoat: Shoe = {
+    uuid: "a", name: "Hoka Speedgoat", status: "active", first_use: "2026-08-25",
+    distance_m: 318_700, max_distance_m: 344_600, alert_hidden_level: 0, alert_hidden_max_m: null, activities: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const body = url.startsWith("/api/plan") ? plan : url === "/api/stats/shoes" ? { shoes: [speedgoat] } : [];
+    return new Response(JSON.stringify(body), { status: 200 });
+  }));
+  render(Week, { today: "2026-10-30" });
+  expect(await screen.findByText("Tes Hoka Speedgoat : 319 / 345 km.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Voir mes chaussures" })).toHaveAttribute("href", "#/stats/shoes");
+});
 
 // --- la séance mise en avant -----------------------------------------------------------------
 
@@ -375,11 +389,11 @@ test("Week : retour sur la page, plan affiché sans attendre", async () => {
   expect(screen.queryByText("Chargement…")).toBeNull();
 });
 
-test("Week : /plan et /cycle/events partent ensemble", async () => {
+test("Week : /plan, /cycle/events et /stats/shoes partent ensemble", async () => {
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
   render(Week, { today: "2026-10-30" });
   await settle();
-  expect(urls("/api").sort()).toEqual(["/api/cycle/events", "/api/plan"]);
+  expect(urls("/api").sort()).toEqual(["/api/cycle/events", "/api/plan", "/api/stats/shoes"]);
 });
 
 test.each(["events", "plan"])("Week : une seule lecture /cycle/events par affichage (%s répond d'abord)", async (first) => {

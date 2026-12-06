@@ -19,6 +19,7 @@
   import RaceDayCard from "../components/RaceDayCard.svelte";
   import { READONLY } from "../lib/mode";
   import AdjustBanner from "../components/AdjustBanner.svelte";
+  import ShoeAlerts from "../components/ShoeAlerts.svelte";
 
   let {
     version = 0,
@@ -232,6 +233,7 @@
 </header>
 
 <ErrorBanner {error} onpin={reload} />
+<ShoeAlerts {version} {today} />
 
 {#if !READONLY && declaring && plan?.cycle}
   <EventDialog

@@ -30,6 +30,7 @@
   import SportsView from "../components/stats/views/SportsView.svelte";
   import CaloriesView from "../components/stats/views/CaloriesView.svelte";
   import ShoesView from "../components/stats/views/ShoesView.svelte";
+  import ShoeAlerts from "../components/ShoeAlerts.svelte";
   import { otherSports } from "../lib/stats/sports";
   import { READONLY } from "../lib/mode";
   import { importBanner } from "../lib/history";
@@ -202,6 +203,7 @@
   </header>
 
   <StatsTabs {tab} />
+  {#if tab === "overview"}<ShoeAlerts {version} {today} />{/if}
 
   {#if history?.status === "running"}
     <p class="banner info busy" role="status">{importBanner(history.imported)}</p>

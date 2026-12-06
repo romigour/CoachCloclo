@@ -308,13 +308,33 @@ test("Générer un parcours n'apparaît qu'une fois, en grand comme en petit", (
 
 test.each([
   ["vélo", { sport: "bike" as const }],
-  ["pilotée à la FC", { target_kind: "hr" as const }],
-  ["zone sans allure", { steps: [{ kind: "active" as const, duration_s: 600, zone: "Z2" }] }],
 ])("pas de bouton Générer un parcours : %s", (_, over) => {
   z.zones = ZONES;
   stubApi();
   render(SessionCard, { session: ef(over), weekMonday: "2026-11-09" });
   expect(routeButton()).toBeNull();
+});
+
+test("Générer un parcours sur une séance pilotée à la FC", async () => {
+  z.zones = ZONES;
+  stubApi();
+  render(SessionCard, { session: ef({ target_kind: "hr", steps: [{ kind: "active", duration_s: 3600, zone: "Z2" }] }), weekMonday: "2026-11-09" });
+  await fireEvent.click(routeButton()!);
+  // Z2 → EF : 3600 s ÷ 378 s/km = 9,52 km → 9,5
+  expect(JSON.parse(sessionStorage.getItem("parcours.prefill")!)).toEqual({ distance_km: 9.5, d_plus_m: 150 });
+});
+
+test("séance trail : distance à l'allure trail fournie, sinon à l'allure des zones", async () => {
+  z.zones = ZONES;
+  stubApi();
+  const trail = ef({ target_kind: "hr", steps: [{ kind: "active", duration_s: 3600, zone: "Z2" }], d_plus_m: 600 });
+  const { unmount } = render(SessionCard, { session: trail, weekMonday: "2026-11-09", trail: 450 });
+  await fireEvent.click(routeButton()!);
+  expect(JSON.parse(sessionStorage.getItem("parcours.prefill")!).distance_km).toBe(8);
+  unmount();
+  render(SessionCard, { session: trail, weekMonday: "2026-11-09" });
+  await fireEvent.click(routeButton()!);
+  expect(JSON.parse(sessionStorage.getItem("parcours.prefill")!).distance_km).toBe(9.5);
 });
 
 test("pas de bouton Générer un parcours en lecture seule", () => {

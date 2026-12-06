@@ -360,6 +360,7 @@
             when={`${focusDate === today ? "Aujourd'hui · " : ""}${capitalize(formatDay(focusDate ?? week.week_monday))} · S${week.week_index}`}
             readonly={stale}
             {activities}
+            trail={trailPace(outings, today)}
             onchanged={reload}
             onerror={fail}
           />

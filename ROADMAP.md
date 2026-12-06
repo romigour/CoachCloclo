@@ -20,7 +20,7 @@ Idées d'amélioration, dans l'ordre où elles ont été notées.
 - [x] Allure min/km (ou plage de FC en bpm) à côté des zones dans le détail des séances
 - [x] Statistiques en sous-pages (Aperçu, Progression, Charge, Intensité, Records & courses), avec charge d'entraînement, prédicteur de temps et phrases d'interprétation
 - [x] Générateur de parcours autonome (boucles et A→B, contrôle de fiabilité, export GPX)
+- [x] Générer un parcours depuis une séance du plan (sortie longue, côtes, seuil)
 
 ## À faire
 
-- [ ] Générer un parcours depuis une séance du plan (sortie longue, côtes, seuil)

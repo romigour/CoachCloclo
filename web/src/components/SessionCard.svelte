@@ -25,6 +25,7 @@
     large = false,
     when = "",
     activities = [],
+    trail = null,
     onchanged,
     onerror,
   }: {
@@ -37,6 +38,8 @@
     /** Date affichée en tête de carte (séance mise en avant). */
     when?: string;
     activities?: Activity[];
+    /** Allure trail récente (s/km), pour les séances en FC avec D+. */
+    trail?: number | null;
     onchanged?: () => void;
     onerror?: (e: unknown) => void;
   } = $props();
@@ -69,10 +72,8 @@
   const lines = $derived(formatSteps(session.steps, currentZones()));
   const levels = $derived(session.steps.map((item) => ("repeat" in item ? peakLevel([item]) : stepLevel(item))));
   const total = $derived(totalSeconds(session.steps));
-  /** Distance du parcours à générer : course à l'allure seulement, null si la séance n'est pas chiffrable. */
-  const routeKm = $derived(
-    session.sport === "run" && session.target_kind === "pace" ? estimateDistanceKm(session.steps, currentZones()) : null,
-  );
+  /** Distance du parcours à générer (comme le volume de la semaine) ; null pour le vélo ou une séance non chiffrable. */
+  const routeKm = $derived(estimateDistanceKm(session, currentZones(), trail));
   // où s'affichent les actions : en ligne (grand format sans rattachement) ou en bas de carte
   const inlineActions = $derived(large && !matched && session.status !== "done" && session.status !== "missed");
   const bottomActions = $derived(session.status !== "done" && session.status !== "missed" && (!large || !!matched));

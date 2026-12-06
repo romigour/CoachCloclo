@@ -4,7 +4,14 @@ from datetime import date, datetime, timedelta
 import pytest
 from sqlmodel import select
 
-from coach.garmin.port import ActivitySummary, FakeGarminClient, LapSummary, Metrics, PersonalRecordSummary
+from coach.garmin.port import (
+    ActivitySummary,
+    FakeGarminClient,
+    LapSummary,
+    Metrics,
+    PersonalRecordSummary,
+    ShoeSummary,
+)
 from coach.llm.provider import FakeLLMProvider, LLMUsageLimit
 from coach.llm.schemas import AdjustmentResponse, Change
 from coach.plan.models import Activity, AthleteSnapshot, Cycle, Event, Proposal, Session
@@ -664,3 +671,12 @@ def test_pending_done_count_keeps_only_done_ids():
 def test_pending_done_count_without_state():
     assert pending_done_count([3], None) == 0
     assert pending_done_count([3], {"pending_done": "oops"}) == 0
+
+
+def test_sync_refreshes_shoes(repo, coach_home):
+    shoe = ShoeSummary(uuid="a", name="Hoka Speedgoat", status="active", distance_m=318696.7, max_distance_m=344600.0)
+    garmin = FakeGarminClient(metrics=METRICS, today=date(2026, 11, 4), shoes=[shoe])
+    llm = FakeLLMProvider([])
+    assert sync(repo, garmin, llm, now=NOW).changed
+    assert [s.uuid for s in repo.shoes()] == ["a"]
+    assert not sync(repo, garmin, llm, now=NOW + timedelta(hours=1)).changed

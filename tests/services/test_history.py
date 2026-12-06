@@ -9,6 +9,7 @@ from coach.garmin.port import (
     GarminAuthRequired,
     GarminUnavailable,
     PersonalRecordSummary,
+    ShoeSummary,
 )
 from coach.plan.models import PersonalRecord
 from coach.services.history import (
@@ -111,6 +112,13 @@ def test_import_refreshes_records(repo, coach_home):
     garmin = FakeGarminClient(activities=make_activities(3), personal_records=records)
     import_history(repo, garmin, sleep=lambda s: None)
     assert len(repo.records()) == 2
+
+
+def test_import_refreshes_shoes(repo, coach_home):
+    shoe = ShoeSummary(uuid="a", name="Hoka Speedgoat", status="active", distance_m=318696.7)
+    garmin = FakeGarminClient(activities=make_activities(3), shoes=[shoe])
+    import_history(repo, garmin, sleep=lambda s: None)
+    assert [s.uuid for s in repo.shoes()] == ["a"]
 
 
 def test_refresh_records_failure_keeps_table(repo, coach_home):

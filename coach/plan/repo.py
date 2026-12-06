@@ -31,6 +31,8 @@ from coach.plan.models import (
     Race,
     RaceStrategy,
     Session,
+    Shoe,
+    ShoeActivity,
     _now,
 )
 from coach.storage.pages import is_remote, pages
@@ -38,7 +40,7 @@ from coach.storage.pages import is_remote, pages
 _LAPS = TypeAdapter(list[LapSummary])
 
 # Chaque changement de schéma futur doit incrémenter SCHEMA_VERSION.
-SCHEMA_VERSION = 6  # 6 : lap manuel des séances
+SCHEMA_VERSION = 7  # 7 : chaussures
 
 
 class SchemaTooNew(Exception):
@@ -611,6 +613,42 @@ class Repo:
     def records(self) -> list[PersonalRecord]:
         with self._open() as db:
             return list(db.exec(select(PersonalRecord).order_by(PersonalRecord.id)))
+
+    def shoes(self) -> list[Shoe]:
+        with self._open() as db:
+            return list(db.exec(select(Shoe).order_by(Shoe.uuid)))
+
+    def shoe_activities(self) -> list[ShoeActivity]:
+        with self._open() as db:
+            stmt = select(ShoeActivity).order_by(
+                ShoeActivity.shoe_uuid, ShoeActivity.date, ShoeActivity.garmin_activity_id
+            )
+            return list(db.exec(stmt))
+
+    def save_shoes(self, shoes: list[Shoe], links: dict[str, list[ShoeActivity]], removed: list[str]) -> None:
+        """En une transaction : paires écrites, liens des paires de `links` remplacés, paires `removed` effacées."""
+        with self.transaction() as db:
+            for shoe in shoes:
+                db.merge(shoe)
+            for uuid in [*links, *removed]:
+                db.exec(delete(ShoeActivity).where(ShoeActivity.shoe_uuid == uuid))
+            for uuid, rows in links.items():
+                for row in rows:
+                    db.add(ShoeActivity(shoe_uuid=uuid, garmin_activity_id=row.garmin_activity_id,
+                                        date=row.date, distance_m=row.distance_m))
+            for uuid in removed:
+                db.exec(delete(Shoe).where(Shoe.uuid == uuid))
+
+    def hide_shoe_alert(self, uuid: str, level: int) -> Shoe | None:
+        """Masque l'alerte au niveau `level`, pour le seuil Garmin actuel ; None si la paire est inconnue."""
+        with self.transaction() as db:
+            shoe = db.get(Shoe, uuid)
+            if shoe is None:
+                return None
+            shoe.alert_hidden_level = level
+            shoe.alert_hidden_max_m = shoe.max_distance_m
+            db.add(shoe)
+        return shoe
 
     def replace_records(self, records: list[PersonalRecord]) -> None:
         """Remplace tous les records en une transaction."""

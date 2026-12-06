@@ -246,6 +246,29 @@ class PersonalRecord(SQLModel, table=True):
     date: dt.date | None = None
 
 
+class Shoe(SQLModel, table=True):
+    """Paire de chaussures Garmin, avec le masquage de son alerte d'usure."""
+
+    uuid: str = Field(primary_key=True)
+    name: str
+    status: str  # "active" | "retired"
+    first_use: dt.date | None = None
+    distance_m: float = 0.0
+    max_distance_m: float | None = None  # seuil Garmin ; None : seuil par défaut
+    alert_hidden_level: int = 0  # 0 aucun, 1 masqué à 90 %, 2 masqué à 100 %
+    alert_hidden_max_m: float | None = None  # seuil Garmin au moment du masquage
+
+
+class ShoeActivity(SQLModel, table=True):
+    """Activité faite avec une paire (date et distance lues chez Garmin)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    shoe_uuid: str = Field(index=True)
+    garmin_activity_id: int
+    date: dt.date
+    distance_m: float
+
+
 class RaceStrategy(SQLModel, table=True):
     """Stratégie du jour J d'un objectif : réglages, base de calcul et export Garmin."""
 

@@ -887,7 +887,22 @@ def test_migration_adds_session_lap_manual(tmp_path):
     conn.close()
     repo = Repo(make_engine(path))
     assert repo.sessions(cycle.id)[0].lap_manual is False
-    assert repo.get_state("schema_version") == {"v": 6}
+    assert repo.get_state("schema_version") == {"v": SCHEMA_VERSION}
+
+
+def test_migration_adds_shoe_tables(tmp_path):
+    """Une base au schéma 6 reçoit les tables des chaussures et passe au schéma 7."""
+    path = tmp_path / "old.db"
+    Repo(make_engine(path)).engine.dispose()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE shoeactivity")
+    conn.execute("DROP TABLE shoe")
+    conn.execute("UPDATE appstate SET value_json = '{\"v\": 6}' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    repo = Repo(make_engine(path))
+    assert repo.shoes() == [] and repo.shoe_activities() == []
+    assert repo.get_state("schema_version") == {"v": 7}
 
 
 _SNAPSHOT_COLUMNS = ("view_json", "view_updated_at", "advice_json", "advice_at", "advice_hash")

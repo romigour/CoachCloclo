@@ -19,6 +19,7 @@ from coach.services.context import update_snapshot
 from coach.services.cycles import close_passed
 from coach.services.garmin_export import retry_pending_cleanup
 from coach.services.history import refresh_records
+from coach.services.shoes import refresh_shoes
 from coach.services.laps import fetch_missing_laps
 from coach.services.rezone import resend_for_zones
 
@@ -137,6 +138,7 @@ def sync(
     new_activities = store_summaries(repo, garmin.activities(since, today))
     changed |= new_activities > 0
     changed |= refresh_records(repo, garmin) == "replaced"
+    changed |= refresh_shoes(repo, garmin) == "changed"
 
     cycle = repo.active_cycle()
     done_ids: list[int] = []

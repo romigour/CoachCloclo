@@ -20,6 +20,7 @@ from coach.garmin.port import (
 from coach.plan.models import PersonalRecord
 from coach.plan.repo import Repo
 from coach.services.activities import store_summaries
+from coach.services.shoes import refresh_shoes
 from coach.storage.lock import (
     IMPORT_TTL,
     GarminLocked,
@@ -144,6 +145,7 @@ def _import_pages(repo: Repo, garmin: GarminPort, sleep: Callable[[float], None]
             offset += PAGE_SIZE
             sleep(PAGE_PAUSE_S)
         refresh_records(repo, garmin)
+        refresh_shoes(repo, garmin)
     except Exception as exc:
         state.status = "error"
         state.error = _error_message(exc)

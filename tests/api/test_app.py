@@ -29,6 +29,7 @@ from coach.garmin.port import (
     ShoeSummary,
 )
 from coach.llm.provider import FakeLLMProvider, LLMError, LLMUsageLimit
+from coach.plan import calendar
 from coach.plan.models import Activity, AthleteSnapshot, LlmUsage, Race
 from coach.services.history import HistoryState, save_state
 from coach.services.shoes import refresh_shoes
@@ -661,8 +662,10 @@ def _rest_hr_setup(repo) -> FakeGarminClient:
         },
     )
     cycle = repo.add(make_cycle(plan_start=today - timedelta(days=today.weekday()), end_date=today + timedelta(days=90)))
-    sid = repo.add(make_db_session(cycle.id, week_index=1, order=1)).id
-    export_session(repo, g, sid, today + timedelta(days=1))
+    tomorrow = today + timedelta(days=1)
+    # le dimanche, demain est en semaine 2 : la séance doit être dans la semaine du jour d'export
+    sid = repo.add(make_db_session(cycle.id, week_index=calendar.week_of(cycle, tomorrow), order=1)).id
+    export_session(repo, g, sid, tomorrow)
     return g
 
 

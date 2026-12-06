@@ -4,7 +4,7 @@
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
   import type { LatLon, RouteProposal, WaysLayer } from "../../lib/api";
-  import { alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, ROUTE_COLOR } from "../../lib/parcours";
+  import { alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, poiMarkers, ROUTE_COLOR } from "../../lib/parcours";
 
   let {
     start,
@@ -49,6 +49,8 @@
   let layers: Leaflet.LayerGroup | null = null;
   // Couche à part pour le point survolé : il bouge sans redessiner les tracés.
   let cursorLayer = $state.raw<Leaflet.LayerGroup | null>(null);
+  // Points d'intérêt de la proposition choisie : redessinés quand elle change.
+  let poiLayer = $state.raw<Leaflet.LayerGroup | null>(null);
   // Tracé choisi, lu par le survol (hors réactivité) ; dernière valeur émise, pour ne pas répéter null.
   let hoverGeometry: [number, number][] | null = null;
   let lastHover: number | null = null;
@@ -83,6 +85,7 @@
         for (const { line, extra } of pathLines) line.setStyle({ weight: w + extra });
       });
       layers = lib.layerGroup().addTo(m);
+      poiLayer = lib.layerGroup().addTo(m);
       cursorLayer = lib.layerGroup().addTo(m);
       m.on("mousemove", (e: Leaflet.LeafletMouseEvent) => {
         const near = hoverGeometry
@@ -240,6 +243,23 @@
         .polyline(g.lines, { renderer: pathsRenderer, pane: "paths", color: g.color, weight: w + extra, opacity: 0.95, dashArray: g.dash, interactive: false })
         .addTo(group);
       pathLines.push({ line, extra });
+    }
+  });
+
+  // Points d'intérêt de la proposition choisie : ronds, l'objectif plus grand ; infobulle = nom, libellé, km.
+  $effect(() => {
+    const lib = L;
+    const group = poiLayer;
+    if (!lib || !group) return;
+    group.clearLayers();
+    for (const mk of poiMarkers(proposals.find((p) => p.id === selected))) {
+      lib
+        .circleMarker([mk.lat, mk.lon], {
+          radius: mk.objective ? 10 : 6, color: "#ffffff", weight: 3, fillColor: ROUTE_COLOR, fillOpacity: 1,
+          bubblingMouseEvents: false,
+        })
+        .bindTooltip(mk.title, { direction: "top", offset: [0, -8] })
+        .addTo(group);
     }
   });
 

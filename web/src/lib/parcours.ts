@@ -1,4 +1,4 @@
-import type { CostClass, JobState, LatLon, PathSection, RouteRequest, WaysLayer, WaysPayload } from "./api";
+import type { CostClass, JobState, LatLon, PathSection, RouteProposal, RouteRequest, WaysLayer, WaysPayload } from "./api";
 
 /** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
 export const ROUTE_COLOR = "#e2571e";
@@ -103,6 +103,40 @@ export function loopZone(start: LatLon, distanceKm: number): [[number, number], 
 /** « 12,2 km » : toujours une décimale. */
 export function fmtKm(km: number): string {
   return `${km.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;
+}
+
+/** « 5,8 » : une décimale, virgule française. */
+const fmtDec = (x: number): string => x.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** Titre d'une fiche : « Boucle · <objectif> », sinon « 12,2 km · D+ 85 m ». */
+export function proposalTitle(p: RouteProposal): string {
+  return p.objective ? `Boucle · ${p.objective.name}` : `${fmtKm(p.distance_km)} · D+ ${p.d_plus_m} m`;
+}
+
+/** « au bord de l'eau 3,1 km · parcs 2,4 km » : km = part × distance, au dixième ; segment nul omis. */
+export function natureLine(p: RouteProposal): string {
+  const parts: string[] = [];
+  for (const [label, share] of [["au bord de l'eau", p.water_share], ["parcs", p.park_share]] as const) {
+    const km = Math.round(share * p.distance_km * 10) / 10;
+    if (km > 0) parts.push(`${label} ${fmtKm(km)}`);
+  }
+  return parts.join(" · ");
+}
+
+/** « ★ Château (km 5,8) · Belvédère (km 8,2) » : l'objectif d'abord, puis les autres dans l'ordre du tracé. */
+export function poiLine(p: RouteProposal): string {
+  const pois = p.pois ?? [];
+  const ordered = [...pois.filter((x) => x.objective), ...pois.filter((x) => !x.objective)];
+  return ordered.map((x) => `${x.objective ? "★ " : ""}${x.name} (km ${fmtDec(x.km)})`).join(" · ");
+}
+
+export type PoiMarker = { lat: number; lon: number; title: string; objective: boolean; category: string };
+
+/** Marqueurs des points d'intérêt d'une proposition (aucun sans proposition). */
+export function poiMarkers(p: RouteProposal | undefined): PoiMarker[] {
+  return (p?.pois ?? []).map((x) => ({
+    lat: x.lat, lon: x.lon, title: `${x.name} · ${x.label} · km ${fmtDec(x.km)}`, objective: x.objective, category: x.category,
+  }));
 }
 
 /** Part de 0 à 1 en pourcentage entier : « 92 % ». */

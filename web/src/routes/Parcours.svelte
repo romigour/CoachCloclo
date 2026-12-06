@@ -404,7 +404,7 @@
           </div>
           <div class="cards" role="group" aria-label="Propositions">
             {#each proposals as p, i (p.id)}
-              <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} />
+              <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} poisAsked={lastRequest?.pois ?? false} />
             {/each}
           </div>
         {:else}

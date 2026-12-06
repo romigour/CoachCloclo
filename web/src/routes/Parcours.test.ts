@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { JobState, RouteProposal, WaysPayload } from "../lib/api";
+import type { JobState, RoutePoi, RouteProposal, WaysPayload } from "../lib/api";
 import { distanceM } from "../lib/parcours";
 
 vi.mock("../components/parcours/RouteMap.svelte", () => import("../test/RouteMapStub.svelte"));
@@ -156,6 +156,35 @@ test("sans avis : aucun paragraphe d'avis", async () => {
   render(Parcours);
   await generate();
   expect(document.querySelector("p.notice")).toBeNull();
+});
+
+const chateau: RoutePoi = { name: "Château de Fléville", category: "castle", label: "Château", lat: 48.6, lon: 6.2, km: 5.8, objective: true };
+const belvedere: RoutePoi = { name: "Belvédère", category: "viewpoint", label: "Point de vue", lat: 48.7, lon: 6.3, km: 8.2, objective: false };
+
+test("fiche : objectif en titre, ligne nature et points d'intérêt", async () => {
+  states = [done([prop("p1", { objective: chateau, pois: [chateau, belvedere], water_share: 0.254 })])];
+  render(Parcours);
+  await generate();
+  const card = cards()[0];
+  expect(within(card).getByText("Boucle · Château de Fléville")).toBeInTheDocument();
+  expect(within(card).getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
+  expect(within(card).getByText("au bord de l'eau 3,1 km")).toBeInTheDocument();
+  expect(within(card).getByText("★ Château de Fléville (km 5,8) · Belvédère (km 8,2)")).toBeInTheDocument();
+  expect(within(card).queryByText("sans objectif à portée")).toBeNull();
+});
+
+test("fiche : mention sans objectif à portée seulement si l'option est cochée", async () => {
+  render(Parcours);
+  await generate();
+  expect(within(cards()[0]).getByText("sans objectif à portée")).toBeInTheDocument();
+  expect(within(cards()[0]).getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
+});
+
+test("fiche : option décochée, aucune mention ni point", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("Passer par un point d'intérêt"));
+  await generate();
+  expect(screen.queryByText("sans objectif à portée")).toBeNull();
 });
 
 test("D+ cible, forêt, sans voiture décoché : requête envoyée", async () => {

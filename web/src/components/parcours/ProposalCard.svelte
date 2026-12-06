@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RouteProposal } from "../../lib/api";
-  import { fmtKm, fmtShare } from "../../lib/parcours";
+  import { fmtKm, fmtShare, natureLine, poiLine, proposalTitle } from "../../lib/parcours";
   import Icon from "../Icon.svelte";
 
   let {
@@ -8,7 +8,18 @@
     index,
     selected,
     onselect,
-  }: { proposal: RouteProposal; index: number; selected: boolean; onselect: () => void } = $props();
+    poisAsked = false,
+  }: {
+    proposal: RouteProposal;
+    index: number;
+    selected: boolean;
+    onselect: () => void;
+    /** Option « Passer par un point d'intérêt » cochée dans la demande suivie. */
+    poisAsked?: boolean;
+  } = $props();
+
+  const nature = $derived(natureLine(proposal));
+  const pois = $derived(poiLine(proposal));
 
   const shares = $derived([
     { label: "Sans voiture", value: proposal.car_free_share, muted: false },
@@ -22,13 +33,16 @@
   <span class="head">
     <span class="num" aria-hidden="true">{index + 1}</span>
     <span class="sr-only">Proposition {index + 1}</span>
-    <strong class="title">{fmtKm(proposal.distance_km)} · D+ {proposal.d_plus_m} m</strong>
+    <strong class="title">{proposalTitle(proposal)}</strong>
     {#if proposal.conforming}
       <span class="badge ok"><Icon name="check" size={13} />Conforme</span>
     {:else}
       <span class="badge ko"><Icon name="alert" size={13} />Hors tolérance</span>
     {/if}
   </span>
+  {#if proposal.objective}
+    <span class="sub">{fmtKm(proposal.distance_km)} · D+ {proposal.d_plus_m} m</span>
+  {/if}
   {#each proposal.issues as issue (issue)}
     <span class="issue">{issue}</span>
   {/each}
@@ -41,6 +55,9 @@
       </span>
     {/each}
   </span>
+  {#if nature}<span class="sub">{nature}</span>{/if}
+  {#if pois}<span class="sub">{pois}</span>{/if}
+  {#if poisAsked && !proposal.objective}<span class="sub">sans objectif à portée</span>{/if}
 </button>
 
 <style>
@@ -68,6 +85,7 @@
   .badge.ok { color: var(--accent-strong); background: var(--accent-soft); }
   .selected .badge.ok { background: var(--surface); }
   .badge.ko { color: var(--todo); background: var(--todo-soft); }
+  .sub { display: block; font-size: 13px; color: var(--text-2); }
   .issue { display: block; font-size: 13px; color: var(--todo); }
   /* libellé au-dessus, valeur en gras : rien ne passe à la ligne, même quand le panneau est étroit */
   .shares { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
-import type { PathSection } from "./api";
+import type { PathSection, RoutePoi, RouteProposal } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
-  decodeWays, groupPaths, PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
+  decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
 test("formats français", () => {
@@ -117,4 +117,34 @@ test("groupPaths : une ligne par style, forêt à part, sous les traits", () => 
     [UNLINKED_COLOR, undefined, false, 1],
     ["#7a4bb5", "2 4", false, 1],
   ]);
+});
+
+const poi = (name: string, km: number, objective = false): RoutePoi => ({
+  name, category: "castle", label: "Château", lat: 48.6, lon: 6.2, km, objective,
+});
+const plain = {
+  id: "p", name: "n", distance_km: 12.2, d_plus_m: 85, d_minus_m: 85, car_free_share: 0.9, reused_share: 0, forest_share: 0.1,
+  conforming: true, issues: [], objective: null, pois: [], water_share: 0, park_share: 0, geometry: [], profile: [],
+} as RouteProposal;
+const chateau = poi("Château de Fléville", 5.8, true);
+const withObjective: RouteProposal = { ...plain, objective: chateau, pois: [chateau, poi("Belvédère", 8.2)] };
+
+test("proposalTitle : objectif ou distance", () => {
+  expect(proposalTitle(withObjective)).toBe("Boucle · Château de Fléville");
+  expect(proposalTitle(plain)).toBe("12,2 km · D+ 85 m");
+});
+
+test("natureLine : eau et parcs en km, segments nuls omis", () => {
+  expect(natureLine({ ...plain, water_share: 0.254, park_share: 0 })).toBe("au bord de l'eau 3,1 km");
+  expect(natureLine({ ...plain, water_share: 0.254, park_share: 0.2 })).toBe("au bord de l'eau 3,1 km · parcs 2,4 km");
+  expect(natureLine({ ...plain, water_share: 0, park_share: 0.2 })).toBe("parcs 2,4 km");
+  expect(natureLine({ ...plain, water_share: 0.002, park_share: 0 })).toBe("");
+});
+
+test("poiLine et poiMarkers", () => {
+  expect(poiLine(withObjective)).toBe("★ Château de Fléville (km 5,8) · Belvédère (km 8,2)");
+  expect(poiLine(plain)).toBe("");
+  expect(poiMarkers(withObjective).map((m) => m.objective)).toEqual([true, false]);
+  expect(poiMarkers(withObjective)[0]).toMatchObject({ title: "Château de Fléville · Château · km 5,8", category: "castle" });
+  expect(poiMarkers(undefined)).toEqual([]);
 });

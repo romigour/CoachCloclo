@@ -152,6 +152,31 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
     typer.echo("Objectif : écart moyen ≤ 10 %")
 
 
+@app.command("parcours-eval")
+def parcours_eval(
+    depart: list[str] = typer.Option([], "--depart", help="Départ à évaluer (défaut : tous)"),
+    km: list[float] = typer.Option([], "--km", help="Distance de la boucle (défaut : 8, 12 et 21)"),
+):
+    """Mesure les boucles générées avec et sans l'option points d'intérêt."""
+    from coach.parcours.evaluation import EVAL_KM, EVAL_STARTS, evaluate, to_table
+    from coach.parcours.zone import default_store
+
+    inconnus = [d for d in depart if d not in EVAL_STARTS]
+    if inconnus:
+        typer.echo(f"Départ inconnu : {', '.join(inconnus)}. Choix : {', '.join(EVAL_STARTS)}")
+        raise typer.Exit(1)
+    starts = {n: c for n, c in EVAL_STARTS.items() if not depart or n in depart}
+    store = default_store()
+    try:
+        rows = evaluate(store, starts, tuple(km) or EVAL_KM, warn=lambda m: typer.echo(f"Attention : {m}"))
+    finally:
+        store.close()
+    if not rows:
+        typer.echo("Aucune proposition générée.")
+        raise typer.Exit(1)
+    typer.echo(to_table(rows))
+
+
 @app.command("parcours-pack")
 def parcours_pack(
     nom: str | None = typer.Argument(None, help="Nom du lieu, en minuscules (ex. nancy)"),

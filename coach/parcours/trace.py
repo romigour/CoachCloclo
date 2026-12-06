@@ -371,5 +371,7 @@ def to_proposal(
         pois=pois,
         water_share=round(check.water_share, 3),
         park_share=round(check.park_share, 3),
+        appeal=round(check.appeal_share, 3),
+        zigzags_per_km=round(check.zigzags_per_km, 3),
     )
     return proposal, gpx_text

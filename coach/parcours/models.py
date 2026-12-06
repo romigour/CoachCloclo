@@ -121,6 +121,9 @@ class RouteProposal(BaseModel):
     pois: list[RoutePoi] = []  # objectif compris, dans l'ordre du parcours
     water_share: float = 0.0
     park_share: float = 0.0
+    # Mesures internes pour l'évaluation, hors de l'API.
+    appeal: float = Field(default=0.0, exclude=True)
+    zigzags_per_km: float = Field(default=0.0, exclude=True)
 
 
 class RouteResult(BaseModel):

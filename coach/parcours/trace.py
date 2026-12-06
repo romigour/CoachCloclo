@@ -166,16 +166,24 @@ def _beyond(gap: float, tol: float) -> bool:
     return abs(gap) > tol * (1 + _EPS)
 
 
-def _u_turns(graph: Graph, path: list[Step]) -> int:
-    return sum(
-        1
-        for a, b in zip(path, path[1:])
-        if a[0] == b[0] and a[1] != b[1] and graph.degree(_end_node(graph, a)) > 1
-    )
+def _u_turns(graph: Graph, path: list[Step], objective_node: int | None = None) -> int:
+    """Demi-tours (arête reprise aussitôt à rebours) hors cul-de-sac ; un seul demi-tour
+    est admis en `objective_node` (aller-retour vers l'objectif de la boucle)."""
+    ends = [_end_node(graph, a) for a, b in zip(path, path[1:]) if a[0] == b[0] and a[1] != b[1]]
+    turns = [n for n in ends if graph.degree(n) > 1]
+    if objective_node in turns:
+        turns.remove(objective_node)
+    return len(turns)
 
 
-def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
-    """Mesure le chemin et le confronte aux tolérances de la demande."""
+def check(
+    graph: Graph, path: list[Step], req: RouteRequest, objective_node: int | None = None
+) -> Check:
+    """Mesure le chemin et le confronte aux tolérances de la demande.
+
+    `objective_node` : nœud d'approche de l'objectif, où le demi-tour est admis ; la
+    reprise de l'aller-retour reste comptée dans `reused_share`.
+    """
     summary = analyze_gpx(to_gpx(points_of(graph, path), GPX_NAME).encode())
     d_plus = summary.d_plus_m or 0
     d_minus = summary.d_minus_m or 0
@@ -204,7 +212,7 @@ def check(graph: Graph, path: list[Step], req: RouteRequest) -> Check:
     appeal_share = share(sum(e.length_m * edge_appeal(e) for e in edges))
     water_share = share(sum(e.length_m * e.water_share for e in edges))
     park_share = share(sum(e.length_m * e.park_share for e in edges))
-    u_turns = _u_turns(graph, path)
+    u_turns = _u_turns(graph, path, objective_node)
     breaks = _breaks(graph, path, loop)
     # Un saut en ligne droite ne doit jamais passer pour un parcours : rejet.
     forbidden = sum(1 for e in edges if e.cls is None) + backwards + breaks

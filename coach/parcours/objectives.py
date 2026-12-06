@@ -93,12 +93,16 @@ def pois_seen(
     ax, ay, bx, by = x[:-1], y[:-1], x[1:], y[1:]
     dx, dy = bx - ax, by - ay
     len2 = dx * dx + dy * dy
+    x_lo, x_hi, y_lo, y_hi = float(x.min()), float(x.max()), float(y.min()), float(y.max())
 
     found: dict[str, tuple[Poi, float]] = {}
     for p in pois:
         if p.osm_id in found:
             continue
         px, py = proj.to_xy(p.lat, p.lon)
+        r = _reach_m(p)
+        if not (x_lo - r <= px <= x_hi + r and y_lo - r <= py <= y_hi + r):
+            continue  # hors de l'emprise de la trace : forcément hors de portée
         if len(pts) == 1:
             d, km = math.hypot(px - x[0], py - y[0]), 0.0
         else:
@@ -109,7 +113,7 @@ def pois_seen(
             dist = np.hypot(px - (ax + t * dx), py - (ay + t * dy))
             i = int(np.argmin(dist))
             d, km = float(dist[i]), float(cum[i] + t[i] * seg[i])
-        if d <= _reach_m(p):
+        if d <= r:
             found[p.osm_id] = (p, km / 1000.0)
 
     keep: list[tuple[Poi, float]] = []

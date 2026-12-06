@@ -153,6 +153,41 @@ def test_dead_end_u_turn_allowed():
     assert not c.rejected and c.conforming
 
 
+def _spur_square(second: bool = False):
+    """Carré de 1 km ; sentier 2 → 20 (200 m, arête 4) prolongé par 20 → 21 (arête 5),
+    donc 20 n'est pas un cul-de-sac ; avec `second`, même branche 3 → 30 → 31 (arêtes 6, 7)."""
+    extra = [
+        way(5, [2, 20], [(1000, 0), (1200, 0)]),
+        way(6, [20, 21], [(1200, 0), (1400, 0)]),
+    ]
+    if second:
+        extra += [
+            way(7, [3, 30], [(1000, 1000), (1200, 1000)]),
+            way(8, [30, 31], [(1200, 1000), (1400, 1000)]),
+        ]
+    return build_graph(rect_osm(1000, 1000, extra=extra), FlatGrid(200))
+
+
+def test_u_turn_accepted_only_at_objective_node():
+    g = _spur_square()
+    out_and_back = [(0, True), (4, True), (4, False), (1, True), (2, True), (3, True)]
+    c_ok = check(g, out_and_back, loop_req(km=4.4), objective_node=20)
+    c_ko = check(g, out_and_back, loop_req(km=4.4))
+    assert not c_ok.rejected and c_ok.conforming and c_ok.u_turns == 0
+    # L'aller-retour reste compté dans la part reprise.
+    assert c_ok.reused_share == pytest.approx(200 / 4400, rel=1e-3)
+    assert c_ko.rejected and c_ko.u_turns == 1 and "Demi-tour sur le parcours" in c_ko.issues
+
+
+def test_other_u_turn_still_rejected_with_objective_node():
+    g = _spur_square(second=True)
+    path = [(0, True), (4, True), (4, False), (1, True), (6, True), (6, False), (2, True),
+            (3, True)]  # fmt: skip
+    c = check(g, path, loop_req(km=4.8), objective_node=20)
+    assert c.reused_share < 0.10  # rejet dû au seul demi-tour en 30
+    assert c.rejected and c.u_turns == 1
+
+
 def test_distance_out_of_tolerance_flagged():
     g = build_graph(rect_osm(1160, 1000), FlatGrid(200))  # 4,32 km : +8 %
     c = check(g, SQUARE, loop_req(km=4))

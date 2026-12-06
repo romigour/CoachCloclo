@@ -9,8 +9,10 @@ from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
 from coach.parcours import search
 from coach.parcours.osm import PROFILES, OsmData
+from coach.parcours.objectives import objective_candidates
 from coach.parcours.search import (
     SEARCH_BUDGET_S,
+    SPUR_MAX_M,
     CostParams,
     _good_node,
     _nearest_node,
@@ -21,6 +23,7 @@ from coach.parcours.search import (
     rank,
     search_a_to_b,
     search_loops,
+    spur_length,
 )
 from coach.parcours.trace import Check
 from coach.parcours.zone import JobCancelled
@@ -30,6 +33,7 @@ from tests.parcours.factories import (
     RampGrid,
     grid_node,
     grid_osm,
+    make_poi,
     mixed_grid_osm,
     pt,
     rect_osm,
@@ -631,3 +635,183 @@ def test_cut_lollipops_removes_two_pockets():
     g = pocket_graph(100, second=True)
     path = walk(g, [1, 2, 20, 21, 22, 23, 20, 2, 3, 30, 31, 32, 33, 30, 3, 4, 1])
     assert cut_lollipops(g, path, 1) == walk(g, OUTER)
+
+
+def spur_graph():
+    """Boucle de 4 km 1 → 2 → 3 → 4 ; sentier en cul-de-sac 2 → 40 (200 m vers l'est)."""
+    spur = way(40, [2, 40], [(1000, 0), (1200, 0)])
+    return build_graph(rect_osm(1000, 1000, extra=[spur]), FlatGrid(200))
+
+
+def nodes_of(g, path, start: int) -> list[int]:
+    return [start] + [g.edges[e].v if f else g.edges[e].u for e, f in path]
+
+
+def test_cut_lollipops_keeps_spur_to_objective():
+    g = spur_graph()
+    path = walk(g, [1, 2, 40, 2, 3, 4, 1])
+    assert cut_lollipops(g, path, 1) == walk(g, OUTER)  # sans objectif : retiré
+    kept = cut_lollipops(g, path, 1, keep=40)
+    assert kept == path and 40 in nodes_of(g, kept, 1)
+
+
+def test_cut_lollipops_keeps_pocket_holding_objective():
+    g = pocket_graph(100)
+    path = walk(g, POCKET)
+    assert cut_lollipops(g, path, 1, keep=22) == path
+    # Objectif hors de la poche : elle est coupée comme avant.
+    assert cut_lollipops(g, path, 1, keep=3) == walk(g, OUTER)
+
+
+def test_spur_length_measures_one_way_out_and_back():
+    g = pocket_graph(100)  # tige 2 → 20 et côté 20 → 21 : 100 m chacun
+    path = walk(g, [1, 2, 20, 21, 20, 2, 3, 4, 1])
+    assert spur_length(g, path, 21) == pytest.approx(200, rel=1e-3)
+    assert spur_length(g, path, 20) == 0
+    assert spur_length(g, walk(g, OUTER), 2) == 0
+
+
+# -- boucles à objectif ----------------------------------------------------------------
+
+BIG = 30
+BIG_CENTER = grid_node(15, 15, BIG)  # (3000, 3000)
+VIEW = make_poi("n1", "viewpoint", 4220, 4610)  # à 2 km au nord-est, près de (4200, 4600)
+
+
+def big_grid(extra=()):
+    osm = grid_osm(BIG, 200)
+    osm.ways.extend(extra)
+    return build_graph(osm, FlatGrid(200))
+
+
+def dead_end(length_m: float, stub: bool = False):
+    """Grille 30 × 30 et sentier en cul-de-sac (nœud 99) de `length_m` vers l'est depuis le
+    bord (5800, 3000) ; belvédère au bout. `stub` : bout de sentier de 60 m au-delà
+    (nœud 98), le nœud 99 n'est plus un cul-de-sac."""
+    edge = grid_node(15, BIG - 1, BIG)
+    end = 5800 + length_m
+    ways = [way(9999, [edge, 99], [(5800, 3000), (end, 3000)])]
+    if stub:
+        ways.append(way(9998, [99, 98], [(end, 3000), (end, 3060)]))
+    return big_grid(ways), make_poi("n99", "viewpoint", end, 3000)
+
+
+def first_target(ls, pois):
+    return objective_candidates(ls.g, ls.start, ls.reach, pois, ls.goal_m, ls.scores)[0]
+
+
+def test_objective_loop_built_and_conforming():
+    g = big_grid()
+    out = search_loops(g, BIG_CENTER, loop_req(8), time.monotonic() + 30, never, Random(0),
+                       pois=[VIEW])
+    assert out[0][1].objective == VIEW and out[0][1].conforming
+    assert VIEW.osm_id in [p.poi.osm_id for p in out[0][1].pois]
+    assert [p.objective for p in out[0][1].pois if p.poi == VIEW] == [True]
+
+
+def test_objective_at_dead_end_reached_with_short_spur():
+    g, view = dead_end(200)
+    out = search_loops(g, BIG_CENTER, loop_req(9), time.monotonic() + 30, never, Random(0),
+                       pois=[view])
+    path, c = out[0]
+    assert c.objective == view and c.conforming and c.u_turns == 0
+    assert 99 in nodes_of(g, path, BIG_CENTER)
+    assert spur_length(g, path, 99) == pytest.approx(200, rel=1e-3)
+    # Le seul aller-retour du chemin est celui qui mène à l'objectif.
+    turns = [i for i, (a, b) in enumerate(zip(path, path[1:])) if a[0] == b[0] and a[1] != b[1]]
+    assert len(turns) == 1 and nodes_of(g, path, BIG_CENTER)[turns[0] + 1] == 99
+
+
+def test_u_turn_at_objective_off_dead_end_accepted():
+    # Le nœud d'approche a deux tronçons : le demi-tour n'y est admis que parce que c'est
+    # celui de l'objectif.
+    g, view = dead_end(200, stub=True)
+    assert g.degree(99) == 2
+    out = search_loops(g, BIG_CENTER, loop_req(9), time.monotonic() + 30, never, Random(0),
+                       pois=[view])
+    path, c = out[0]
+    assert c.objective == view and c.conforming and c.u_turns == 0
+    assert spur_length(g, path, 99) == pytest.approx(200, rel=1e-3)
+
+
+def test_spur_longer_than_300_m_drops_objective():
+    g, view = dead_end(450)
+    assert 450 > SPUR_MAX_M
+    ls = search._LoopSearch(g, BIG_CENTER, loop_req(9), time.monotonic() + 30, never,
+                            Random(0), pois=[view])
+    target = first_target(ls, [view])
+    assert target.node == 99
+    assert ls.objective(target) is None
+    out = search_loops(g, BIG_CENTER, loop_req(9), time.monotonic() + 30, never, Random(0),
+                       pois=[view])
+    assert out and all(c.objective is None for _, c in out)
+
+
+def test_one_objective_per_proposal():
+    g = big_grid()
+    views = [
+        make_poi("n10", "viewpoint", 3000, 5000),  # nord
+        make_poi("n11", "viewpoint", 4732, 2000),  # sud-est
+        make_poi("n12", "viewpoint", 1268, 2000),  # sud-ouest
+    ]
+    out = search_loops(g, BIG_CENTER, loop_req(8, count=3), time.monotonic() + 30, never,
+                       Random(0), pois=views)
+    assert len(out) == 3
+    assert {c.objective.osm_id for _, c in out if c.objective} == {"n10", "n11", "n12"}
+
+
+def test_no_pois_keeps_plain_behavior():
+    g = grid()
+    runs = [
+        search_loops(g, CENTER, loop_req(km=6), time.monotonic() + 30, never, Random(5), **kw)
+        for kw in ({}, {"pois": None}, {"pois": []})
+    ]
+    paths = [[p for p, _ in r] for r in runs]
+    assert paths[0] and paths[0] == paths[1] == paths[2]
+    assert all(c.objective is None and c.pois == [] for r in runs for _, c in r)
+
+
+def test_car_free_guard_demotes_road_objective_loop():
+    road = ([(0, True)], mk_check(car_free_share=0.5, objective=VIEW))
+    plain = ([(1, True)], mk_check(car_free_share=0.9, appeal_share=0.9))
+    req = loop_req(6)  # « Sans voiture » coché par défaut
+    assert rank([road, plain], req) == [plain, road]
+    soft = req.model_copy(update={"terrain": TerrainPrefs(car_free=False)})
+    assert rank([road, plain], soft) == [road, plain]
+    # Pile 10 points sous la meilleure sans objectif : la garde la laisse passer devant.
+    near = ([(2, True)], mk_check(car_free_share=0.8, objective=VIEW))
+    assert rank([plain, near], req) == [near, plain]
+
+
+def test_car_free_guard_reference_is_best_conforming_plain_loop():
+    # La boucle non conforme, entièrement sans voiture, ne sert pas de référence.
+    road = ([(0, True)], mk_check(car_free_share=0.5, objective=VIEW))
+    plain = ([(1, True)], mk_check(car_free_share=0.55, appeal_share=0.9))
+    off = ([(2, True)], mk_check(car_free_share=1.0, conforming=False, issues=["x"]))
+    assert rank([off, plain, road], loop_req(6)) == [road, plain, off]
+
+
+def test_flat_band_beats_objective():
+    plain = ([(0, True)], mk_check(d_plus_m=20, appeal_share=0.9))
+    hilly = ([(1, True)], mk_check(d_plus_m=80, objective=VIEW))
+    assert rank([hilly, plain], loop_req(6)) == [plain, hilly]
+    # Même palier de D+ : l'objectif passe devant malgré une note d'intérêt moindre.
+    level = ([(2, True)], mk_check(d_plus_m=25, objective=VIEW, car_free_share=0.9))
+    assert rank([plain, level], loop_req(6)) == [level, plain]
+
+
+def test_objective_lost_in_cleanup_becomes_plain_loop(monkeypatch):
+    real = search.cut_lollipops
+
+    def ignore_keep(graph, path, start, keep=None):  # coupe l'aller-retour vers l'objectif
+        return real(graph, path, start)
+
+    monkeypatch.setattr(search, "cut_lollipops", ignore_keep)
+    g, view = dead_end(200)
+    ls = search._LoopSearch(g, BIG_CENTER, loop_req(9), time.monotonic() + 30, never,
+                            Random(0), pois=[view])
+    cand = ls.objective(first_target(ls, [view]))
+    assert cand is not None
+    path, c = cand
+    assert 99 not in nodes_of(g, path, BIG_CENTER)
+    assert c.objective is None and not c.rejected

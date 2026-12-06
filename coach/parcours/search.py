@@ -5,6 +5,10 @@ du départ ; le rayon est ajusté par dichotomie sur la distance (estimée par l
 du graphe, peu coûteuses), et pour une cible de D+ le coefficient de relief `k` est
 réajusté sur le D+ mesuré par `check` (analyze_gpx), la référence de l'appli.
 
+Avec des points d'intérêt (spec 6.6), des boucles à objectif sont construites d'abord :
+départ → point libre → objectif → point libre → départ, la distance s'ajustant par
+l'écart angulaire des points libres à l'axe départ–objectif.
+
 La recherche ne modifie pas le graphe : les points de passage s'accrochent sur un
 nœud existant (une scission par `snap` changerait les ids des arêtes des chemins
 déjà construits).
@@ -20,10 +24,13 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from coach.parcours.appeal import appeal_factor, is_car_free_class, node_scores
+from coach.parcours.geo import haversine_m
 from coach.parcours.interest import interest_score
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
+from coach.parcours.objectives import Target, objective_candidates, pois_seen
 from coach.parcours.osm import PROFILES, CostClass
+from coach.parcours.poi import Poi
 from coach.parcours.trace import (
     D_PLUS_SMALL_TARGET,
     D_PLUS_SMALL_TOL_M,
@@ -80,10 +87,27 @@ LOOP_OVERLAP_MAX = 0.5
 LOLLIPOP_MAX_M = 800.0
 LOLLIPOP_FOREST_MAX = 0.5
 
+# -- boucles à objectif (spec 6.6) --
+SPUR_MAX_M = 300.0  # aller-retour admis (dans chaque sens) pour atteindre l'objectif
+# Points libres projetés sur l'axe départ–objectif à OBJECTIVE_FREE_ALONG × D (D :
+# distance départ–objectif), écartés de l'axe de l'angle w vu du départ ; w est ajusté
+# par dichotomie (plus large = boucle plus longue).
+OBJECTIVE_FREE_ALONG = 0.5  # points libres à 0,5 × D de l'axe départ–objectif
+W_MIN_DEG, W_MAX_DEG = 10.0, 80.0  # écart angulaire des points libres (dichotomie)
+ANGLE_ITERS = 8
+# Phase des objectifs : au plus OBJECTIVE_TRIES_FACTOR × count objectifs essayés, dans
+# OBJECTIVE_BUDGET_SHARE du budget restant ; les caps habituels complètent ensuite.
+OBJECTIVE_TRIES_FACTOR = 2
+OBJECTIVE_BUDGET_SHARE = 0.6
+
 # -- classement --
 # Palier de D+ (plat / max) : max(D_PLUS_BAND_M, D_PLUS_BAND_SHARE × |meilleur D+|) ;
 # à palier égal, l'intérêt départage.
 D_PLUS_BAND_M, D_PLUS_BAND_SHARE = 10.0, 0.10
+# Garde sans voiture (« Sans voiture » coché) : une boucle à objectif ne passe devant les
+# boucles sans objectif que si sa part sans voiture est au moins la meilleure des
+# conformes sans objectif moins CAR_FREE_GUARD.
+CAR_FREE_GUARD = 0.10
 
 # -- A→B --
 A_TO_B_VARIANTS = 3
@@ -97,6 +121,8 @@ _M_PER_DEG = math.radians(1) * 6_371_000.0
 _H_MARGIN = 0.97
 # A* consulte l'échéance et l'annulation toutes les ASTAR_POLL extractions du tas.
 ASTAR_POLL = 2048
+# Marge des comparaisons de parts : une valeur pile à la borne passe.
+_EPS = 1e-9
 
 ReliefMode = Literal["flat", "climb", "neutral"]
 Candidate = tuple[list[Step], Check]
@@ -326,9 +352,16 @@ def rank(cands: list[Candidate], req: RouteRequest) -> list[Candidate]:
             x[1].d_plus_m for x in kept
         ]
         best = min(pool) if req.elevation.mode == "flat" else max(pool)
-    # Le drapeau « en avance sur l'objectif » est calculé à la Task 7 : faux d'ici là.
-    ahead = False
-    return sorted(kept, key=lambda x: _rank_key(x[1], req, best, ahead))
+    # Garde sans voiture : référence = meilleure part sans voiture des conformes sans
+    # objectif ; sans une telle boucle, ou sans l'option, la garde laisse passer.
+    plain = [x[1].car_free_share for x in kept if x[1].conforming and x[1].objective is None]
+    floor = max(plain) - CAR_FREE_GUARD if req.terrain.car_free and plain else None
+
+    def ahead(c: Check) -> bool:
+        """Boucle à objectif classée devant les boucles sans objectif."""
+        return c.objective is not None and (floor is None or c.car_free_share >= floor - _EPS)
+
+    return sorted(kept, key=lambda x: _rank_key(x[1], req, best, ahead(x[1])))
 
 
 # -- A→B ---------------------------------------------------------------------------
@@ -474,16 +507,55 @@ def _good_node(
     return rng.choice(top)
 
 
-def _cancel_backtracks(path: list[Step]) -> list[Step]:
+def _end(graph: Graph, step: Step) -> int:
+    e = graph.edges[step[0]]
+    return e.v if step[1] else e.u
+
+
+def _nodes(graph: Graph, path: list[Step], start: int) -> list[int]:
+    """Nœuds successifs du chemin, départ compris."""
+    return [start] + [_end(graph, s) for s in path]
+
+
+def _cancel_backtracks(
+    graph: Graph, path: list[Step], keep: int | None = None
+) -> list[Step]:
     """Retire les allers-retours (même arête prise dans un sens puis dans l'autre),
-    par exemple vers un point de passage."""
+    par exemple vers un point de passage, sauf celui qui fait demi-tour en `keep`."""
     stack: list[Step] = []
     for step in path:
-        if stack and stack[-1][0] == step[0] and stack[-1][1] != step[1]:
+        if (
+            stack
+            and stack[-1][0] == step[0]
+            and stack[-1][1] != step[1]
+            and _end(graph, stack[-1]) != keep
+        ):
             stack.pop()
         else:
             stack.append(step)
     return stack
+
+
+def spur_length(graph: Graph, path: list[Step], node: int) -> float:
+    """Longueur (dans un sens) de l'aller-retour qui fait demi-tour en `node`, 0 s'il n'y
+    en a pas."""
+    best = 0.0
+    n = len(path)
+    for i in range(n - 1):
+        a, b = path[i], path[i + 1]
+        if a[0] != b[0] or a[1] == b[1] or _end(graph, a) != node:
+            continue
+        length, k = 0.0, 0
+        while (
+            i - k >= 0
+            and i + 1 + k < n
+            and path[i - k][0] == path[i + 1 + k][0]
+            and path[i - k][1] != path[i + 1 + k][1]
+        ):
+            length += graph.edges[path[i - k][0]].length_m
+            k += 1
+        best = max(best, length)
+    return best
 
 
 def _short_urban(graph: Graph, seg: list[Step]) -> bool:
@@ -492,18 +564,20 @@ def _short_urban(graph: Graph, seg: list[Step]) -> bool:
     return length <= LOLLIPOP_MAX_M and forest < LOLLIPOP_FOREST_MAX * length
 
 
-def cut_lollipops(graph: Graph, path: list[Step], start: int) -> list[Step]:
+def cut_lollipops(
+    graph: Graph, path: list[Step], start: int, keep: int | None = None
+) -> list[Step]:
     """Retire les raquettes courtes hors forêt et les allers-retours qu'elles laissent.
 
     Une raquette est un morceau du chemin qui revient sur un nœud déjà passé (tour de
     parking, de pâté de maisons). Le retour final au départ n'en est pas une, et rien
     n'est coupé si le chemin restant serait vide : `path` est alors rendu tel quel.
+    `keep` (nœud d'approche d'un objectif) : ni l'aller-retour qui y fait demi-tour, ni
+    une raquette qui le contient ne sont retirés.
     """
-    out = _cancel_backtracks(path)
+    out = _cancel_backtracks(graph, path, keep)
     while True:
-        nodes = [start] + [
-            graph.edges[e].v if fwd else graph.edges[e].u for e, fwd in out
-        ]
+        nodes = _nodes(graph, out, start)
         seen: dict[int, int] = {}
         cut: tuple[int, int] | None = None
         for i, n in enumerate(nodes):
@@ -511,6 +585,7 @@ def cut_lollipops(graph: Graph, path: list[Step], start: int) -> list[Step]:
             if (
                 j is not None
                 and not (j == 0 and i == len(nodes) - 1)
+                and (keep is None or keep not in nodes[j + 1 : i])
                 and _short_urban(graph, out[j:i])
             ):
                 cut = (j, i)
@@ -518,7 +593,7 @@ def cut_lollipops(graph: Graph, path: list[Step], start: int) -> list[Step]:
             seen[n] = i  # dernier passage : la plus petite raquette est détectée
         if cut is None:
             return out
-        shorter = _cancel_backtracks(out[: cut[0]] + out[cut[1] :])
+        shorter = _cancel_backtracks(graph, out[: cut[0]] + out[cut[1] :], keep)
         if not shorter:
             return out if out else path
         out = shorter
@@ -533,6 +608,7 @@ class _LoopSearch:
         deadline: float,
         cancelled: Callable[[], bool],
         rng: random.Random,
+        pois: list[Poi] | None = None,
     ):
         assert req.distance_km is not None
         self.g = graph
@@ -552,6 +628,7 @@ class _LoopSearch:
             else WAYPOINTS_LONG
         )
         self.scores = node_scores(graph)
+        self.pois = pois or []  # vide : boucles sans objectif ni points vus
         self.kept_used: dict[int, float] = {}
         self._wp_cache: dict[tuple[float, float], int | None] = {}
 
@@ -587,11 +664,11 @@ class _LoopSearch:
             self._wp_cache[key] = node
         return self._wp_cache[key]
 
-    def _build(self, angles: list[float], r: float, p: CostParams) -> list[Step] | None:
-        wps = [self._waypoint(a, r) for a in angles]
-        if any(w is None for w in wps):
-            return None
-        seq = [self.start, *wps, self.start]
+    def _join(
+        self, seq: list[int], p: CostParams, keep: int | None = None
+    ) -> list[Step] | None:
+        """Relie les nœuds de `seq` par A* (reprises pénalisées), puis coupe les raquettes ;
+        `keep` : nœud d'approche de l'objectif, protégé de la coupe."""
         used = dict(p.used)
         params = replace(p, used=used)
         steps: list[Step] = []
@@ -605,72 +682,120 @@ class _LoopSearch:
             for step in leg:
                 used[step[0]] = used.get(step[0], 0.0) + LOOP_REUSE_PENALTY
             steps.extend(leg)
-        return cut_lollipops(self.g, steps, self.start) or None
+        return cut_lollipops(self.g, steps, self.start, keep) or None
 
-    def _fit_radius(
-        self, angles: list[float], r0: float, p: CostParams, goal_m: float
+    def _build(self, angles: list[float], r: float, p: CostParams) -> list[Step] | None:
+        wps = [self._waypoint(a, r) for a in angles]
+        if any(w is None for w in wps):
+            return None
+        return self._join([self.start, *wps, self.start], p)
+
+    def _via(
+        self, target: Target, d: float, w: float, p: CostParams, single: bool
+    ) -> list[Step] | None:
+        """Départ → libre → objectif → libre → départ ; avec `single`, départ → objectif →
+        libre → départ. Points libres projetés à OBJECTIVE_FREE_ALONG × d sur l'axe,
+        écartés de ±w vus du départ."""
+        b = target.bearing_deg
+        r = OBJECTIVE_FREE_ALONG * d / math.cos(math.radians(w))
+        before = [] if single else [self._waypoint(b - w, r)]
+        seq = [self.start, *before, target.node, self._waypoint(b + w, r), self.start]
+        if any(n is None for n in seq):
+            return None
+        return self._join(seq, p, keep=target.node)
+
+    def _fit(
+        self,
+        build: Callable[[float], list[Step] | None],
+        x0: float,
+        lo: float,
+        hi: float,
+        guess: Callable[[float, float], float],
+        goal_m: float,
+        iters: int,
     ) -> tuple[list[Step], float, float] | None:
-        """Dichotomie sur le rayon : (chemin, longueur estimée, rayon) le plus proche."""
-        lo, hi = R_MIN * self.base_r, R_MAX * self.base_r
-        r = min(max(r0, lo), hi)
+        """Dichotomie sur un paramètre x (plus grand = boucle plus longue) : (chemin,
+        longueur estimée, x) le plus proche de `goal_m`. `guess(x, longueur)` propose le
+        x suivant (sécante) ; un échec de `build` fait reculer x."""
+        x = min(max(x0, lo), hi)
         best: tuple[float, list[Step], float, float] | None = None
-        for _ in range(RADIUS_ITERS):
+        for _ in range(iters):
             if not self._poll():
                 break
-            path = self._build(angles, r, p)
+            path = build(x)
             if path is None:
-                hi = r  # point de passage introuvable ou injoignable : se rapprocher
+                hi = x  # point de passage introuvable ou injoignable : se rapprocher
             else:
                 length = _length(self.g, path)
                 gap = abs(length - goal_m)
                 if best is None or gap < best[0]:
-                    best = (gap, path, length, r)
+                    best = (gap, path, length, x)
                 if gap <= FIT_TOL * goal_m:
                     break
                 if length < goal_m:
-                    lo = r
+                    lo = x
                 else:
-                    hi = r
-                r_new = r * goal_m / length if length > 0 else hi
-                if lo < r_new < hi:
-                    r = r_new
+                    hi = x
+                x_new = guess(x, length) if length > 0 else hi
+                if lo < x_new < hi:
+                    x = x_new
                     continue
-            r = (lo + hi) / 2
+            if lo >= hi:
+                break  # intervalle réduit à un point déjà construit : rien de neuf
+            x = (lo + hi) / 2
         return None if best is None else (best[1], best[2], best[3])
 
-    def direction(self, theta: float) -> Candidate | None:
-        """Meilleur candidat contrôlé pour un cap de départ."""
+    def _control(self, path: list[Step], target: Target | None) -> Check:
+        """`check` du chemin. Objectif encore sur le chemin : demi-tour admis à son nœud
+        d'approche et objectif noté (perdu au nettoyage : boucle sans objectif). Points
+        d'intérêt vus si des points sont donnés."""
+        reached = None
+        if target is not None and target.node in _nodes(self.g, path, self.start):
+            reached = target
+        c = check(self.g, path, self.req, objective_node=reached.node if reached else None)
+        if reached is not None:
+            c = replace(c, objective=reached.poi)
+        if self.pois and not c.rejected:
+            c = replace(c, pois=pois_seen(self.g, path, self.pois, c.objective))
+        return c
+
+    def _tune(
+        self,
+        fit: Callable[[CostParams, float], tuple[list[Step], float] | None],
+        target: Target | None,
+    ) -> Candidate | None:
+        """Meilleur candidat contrôlé d'une construction `fit(params, longueur visée)` ;
+        pour une cible de D+, `k` est réajusté sur le D+ mesuré.
+
+        Avec un objectif, un aller-retour vers lui de plus de SPUR_MAX_M arrête
+        l'ajustement : l'objectif est écarté si aucun candidat n'est encore retenu."""
         req = self.req
-        angles = [
-            theta + i * WAYPOINT_SPACING_DEG
-            + self.rng.uniform(-WAYPOINT_JITTER_DEG, WAYPOINT_JITTER_DEG)
-            for i in range(self.n_wp)
-        ]
-        target = req.elevation.d_plus_m if req.elevation.mode == "target" else None
+        d_plus = req.elevation.d_plus_m if req.elevation.mode == "target" else None
         mode, k = _fixed_relief(req)
         s = 0.0  # cible de D+ : > 0 « climb » (k = s), < 0 « flat » (k = −s)
-        r = self.base_r
         dist_ratio = 1.0  # distance contrôlée / somme du graphe
         up_ratio: float | None = None  # D+ contrôlé / somme du graphe
         best: Candidate | None = None
-        attempts = 1 + (K_READJUSTS if target is not None else 0)
+        attempts = 1 + (K_READJUSTS if d_plus is not None else 0)
         for attempt in range(attempts):
-            if target is not None:
+            if d_plus is not None:
                 mode = "neutral" if s == 0 else ("climb" if s > 0 else "flat")
                 k = abs(s)
             p = _params(req, mode, k, self.kept_used)
-            fit = self._fit_radius(angles, r, p, self.goal_m / dist_ratio)
-            if fit is None:
+            built = fit(p, self.goal_m / dist_ratio)
+            if built is None:
                 break
-            path, est_len, r = fit
-            if target is not None and up_ratio is not None and attempt < attempts - 1:
+            path, est_len = built
+            if target is not None and spur_length(self.g, path, target.node) > SPUR_MAX_M:
+                break
+            if d_plus is not None and up_ratio is not None and attempt < attempts - 1:
                 # D+ prévu (sommes du graphe corrigées) nettement hors cible :
                 # inutile de contrôler, on réajuste k directement.
-                gap = _up(self.g, path) * up_ratio - target
-                if abs(gap) > 1.5 * _d_plus_tol(target):
+                gap = _up(self.g, path) * up_ratio - d_plus
+                if abs(gap) > 1.5 * _d_plus_tol(d_plus):
                     s = _adjust(s, gap)
                     continue
-            c = check(self.g, path, req)
+            c = self._control(path, target)
             if est_len > 0:
                 dist_ratio = c.distance_km * 1000 / est_len
             est_up = _up(self.g, path)
@@ -680,15 +805,112 @@ class _LoopSearch:
                 best is None or _rank_key(c, req) < _rank_key(best[1], req)
             ):
                 best = (path, c)
-            if target is None:
+            if d_plus is None:
                 break
-            gap = c.d_plus_m - target
-            if abs(gap) <= _d_plus_tol(target):
+            gap = c.d_plus_m - d_plus
+            if abs(gap) <= _d_plus_tol(d_plus):
                 break
             s = _adjust(s, gap)
             if not self._poll():
                 break
         return best
+
+    def direction(self, theta: float) -> Candidate | None:
+        """Meilleur candidat contrôlé pour un cap de départ."""
+        angles = [
+            theta + i * WAYPOINT_SPACING_DEG
+            + self.rng.uniform(-WAYPOINT_JITTER_DEG, WAYPOINT_JITTER_DEG)
+            for i in range(self.n_wp)
+        ]
+        r = self.base_r  # rayon gardé d'un réajustement de k au suivant
+
+        def fit(p: CostParams, goal_m: float) -> tuple[list[Step], float] | None:
+            nonlocal r
+            res = self._fit(
+                lambda x: self._build(angles, x, p),
+                r,
+                R_MIN * self.base_r,
+                R_MAX * self.base_r,
+                lambda x, length: x * goal_m / length,
+                goal_m,
+                RADIUS_ITERS,
+            )
+            if res is None:
+                return None
+            path, est_len, r = res
+            return path, est_len
+
+        return self._tune(fit, None)
+
+    def objective(self, target: Target) -> Candidate | None:
+        """Meilleur candidat contrôlé autour d'un objectif fixe ; None si l'objectif est
+        écarté (aller-retour trop long, aucune boucle construite)."""
+        d = haversine_m(self.origin, self.g.nodes[target.node])
+        w = _angle_for(0.0, 2 * d / self.goal_m)  # écart gardé d'un réajustement au suivant
+
+        def fit(p: CostParams, goal_m: float) -> tuple[list[Step], float] | None:
+            nonlocal w
+
+            def fit_w(single: bool, w0: float) -> tuple[list[Step], float, float] | None:
+                return self._fit(
+                    lambda x: self._via(target, d, x, p, single),
+                    w0,
+                    W_MIN_DEG,
+                    W_MAX_DEG,
+                    lambda x, length: _angle_for(x, length / goal_m),
+                    goal_m,
+                    ANGLE_ITERS,
+                )
+
+            res = fit_w(False, w)
+            if res is None or res[1] > goal_m * (1 + FIT_TOL):
+                # Trop longue même au plus près de l'axe : un seul point libre.
+                alt = fit_w(True, W_MIN_DEG)
+                if alt is not None and (
+                    res is None or abs(alt[1] - goal_m) < abs(res[1] - goal_m)
+                ):
+                    res = alt
+            if res is None:
+                return None
+            path, est_len, w = res
+            return path, est_len
+
+        return self._tune(fit, target)
+
+    def _keep(
+        self, cand: Candidate, retained: list[Candidate], others: list[Candidate]
+    ) -> None:
+        """Conforme et distinct des retenus : retenu (ses tronçons sont pénalisés pour la
+        suite) ; non conforme : mis en réserve."""
+        path, c = cand
+        distinct = all(overlap(self.g, path, p) <= LOOP_OVERLAP_MAX for p, _ in retained)
+        if c.conforming and distinct:
+            retained.append(cand)
+            for e in {e for e, _ in path}:
+                self.kept_used[e] = self.kept_used.get(e, 0.0) + KEPT_PENALTY
+        elif not c.conforming:
+            others.append(cand)
+
+    def _objectives(
+        self, retained: list[Candidate], others: list[Candidate], pool: int
+    ) -> None:
+        """Phase 1 : une boucle par objectif, du meilleur score au moindre, au plus
+        OBJECTIVE_TRIES_FACTOR × count essais dans OBJECTIVE_BUDGET_SHARE du budget restant."""
+        targets = objective_candidates(
+            self.g, self.start, self.reach, self.pois, self.goal_m, self.scores
+        )
+        end = self.deadline
+        now = time.monotonic()
+        self.deadline = min(end, now + OBJECTIVE_BUDGET_SHARE * (end - now))
+        try:
+            for target in targets[: OBJECTIVE_TRIES_FACTOR * self.req.count]:
+                if len(retained) >= pool or not self._poll():
+                    break
+                cand = self.objective(target)
+                if cand is not None:
+                    self._keep(cand, retained, others)
+        finally:
+            self.deadline = end
 
     def run(self) -> list[Candidate]:
         req = self.req
@@ -696,6 +918,8 @@ class _LoopSearch:
         others: list[Candidate] = []
         step = 360.0 / LOOP_DIRECTIONS
         pool = math.ceil(LOOP_POOL_FACTOR * req.count)  # conformes distincts visés
+        if self.pois:
+            self._objectives(retained, others, pool)
         for rnd in range(LOOP_ROUNDS):
             # Tours suivants : caps décalés d'une demi, puis d'un quart de pas.
             offset = (0.0, step / 2, step / 4)[rnd]
@@ -705,18 +929,8 @@ class _LoopSearch:
                 if len(retained) >= pool or not self._poll():
                     break
                 cand = self.direction(theta)
-                if cand is None:
-                    continue
-                path, c = cand
-                distinct = all(
-                    overlap(self.g, path, p) <= LOOP_OVERLAP_MAX for p, _ in retained
-                )
-                if c.conforming and distinct:
-                    retained.append(cand)
-                    for e in {e for e, _ in path}:
-                        self.kept_used[e] = self.kept_used.get(e, 0.0) + KEPT_PENALTY
-                elif not c.conforming:
-                    others.append(cand)
+                if cand is not None:
+                    self._keep(cand, retained, others)
             if len(retained) >= pool or not self._poll():
                 break
         out = rank(retained, req)[: req.count]
@@ -727,6 +941,15 @@ class _LoopSearch:
                     out.append(cand)
                     break
         return out
+
+
+def _angle_for(w_deg: float, ratio: float) -> float:
+    """Écart w (°) des points libres qui ramènerait à la longueur visée une boucle dont
+    la longueur vaut `ratio` × visée à l'écart `w_deg`, la longueur suivant 1 / cos w
+    (losange départ–libre–objectif–libre, exact pour OBJECTIVE_FREE_ALONG = 0,5) ;
+    0 si aucun écart ne suffit à raccourcir assez."""
+    c = math.cos(math.radians(w_deg)) * ratio
+    return math.degrees(math.acos(c)) if c < 1 else 0.0
 
 
 def _adjust(s: float, gap: float) -> float:
@@ -743,13 +966,16 @@ def search_loops(
     deadline: float,
     cancelled: Callable[[], bool],
     rng: random.Random,
+    pois: list[Poi] | None = None,
 ) -> list[Candidate]:
     """Boucles conformes et distinctes (au plus `req.count`), les meilleures d'abord,
     choisies par le classement parmi un réservoir de LOOP_POOL_FACTOR × `req.count`.
 
+    `pois` (points d'intérêt de la zone) : boucles à objectif essayées d'abord, et
+    points d'intérêt vus en chemin notés sur chaque boucle ; None ou [] : boucles simples.
     Moins de 3 conformes : s'y ajoute le meilleur candidat hors tolérance (non
     rejeté), marqué non conforme ; [] si tous les candidats sont rejetés.
     """
     if cancelled():
         raise JobCancelled()
-    return _LoopSearch(graph, start, req, deadline, cancelled, rng).run()
+    return _LoopSearch(graph, start, req, deadline, cancelled, rng, pois).run()

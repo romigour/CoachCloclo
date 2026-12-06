@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from coach.parcours.appeal import appeal_factor
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
 from coach.parcours.osm import PROFILES, CostClass
@@ -106,7 +107,7 @@ def _base_cost(graph: Graph, edge_id: int, forward: bool, p: CostParams) -> floa
     factor = p.profile.get(e.cls)  # type: ignore[arg-type]
     if factor is None:
         return math.inf
-    cost = e.length_m * factor
+    cost = e.length_m * factor * appeal_factor(e)
     if p.forest and e.forest_share < FOREST_MIN_SHARE:
         cost *= FOREST_FACTOR
     if e.length_m > 0 and p.relief_mode != "neutral":
@@ -119,7 +120,7 @@ def _base_cost(graph: Graph, edge_id: int, forward: bool, p: CostParams) -> floa
 
 
 def edge_cost(graph: Graph, edge_id: int, forward: bool, p: CostParams) -> float:
-    """longueur × classe × forêt × relief × (1 + reprise) (spec 6.5)."""
+    """longueur × classe × attrait × forêt × relief × (1 + reprise) (spec 6.5)."""
     return _base_cost(graph, edge_id, forward, p) * (1 + p.used.get(edge_id, 0.0))
 
 

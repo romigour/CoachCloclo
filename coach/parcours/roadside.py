@@ -1,8 +1,8 @@
 """Chemins en bord de route : proximité des points d'une arête aux routes ouvertes aux voitures.
 
 Un trottoir ou une piste cyclable cartographié à part longe la circulation : il n'est
-pas « sans voiture ». `RoadIndex` indexe les segments des routes (grille en mètres) et
-donne, pour des points, le niveau de la route la plus importante à moins de
+pas « sans voiture ». `SegmentIndex` indexe des lignes (grille en mètres) et
+donne, pour des points, le niveau de la ligne la plus haute à moins de
 `ROADSIDE_RADIUS_M` ; `roadside_class` en déduit la classe d'une arête.
 """
 
@@ -27,17 +27,14 @@ _SPAN = 1 << 21
 _CHUNK_PAIRS = 2_000_000
 
 
-class RoadIndex:
-    """Segments des routes rangés dans une grille de cellules de 2 × rayon."""
+class SegmentIndex:
+    """Segments de lignes (chacune avec un niveau) rangés dans une grille de cellules
+    de 2 × rayon ; donne, pour des points, le niveau max à moins du rayon."""
 
-    def __init__(
-        self,
-        roads: list[tuple[list[tuple[float, float]], CostClass]],
-        radius_m: float = ROADSIDE_RADIUS_M,
-    ):
+    def __init__(self, lines: list[tuple[list[tuple[float, float]], int]], radius_m: float):
         self._r = float(radius_m)
         self._cell = 2 * self._r
-        roads = [(c, ROAD_LEVEL[cls]) for c, cls in roads if cls in ROAD_LEVEL and len(c) >= 2]
+        roads = [(c, lv) for c, lv in lines if len(c) >= 2]
         self._proj: LocalProjection | None = LocalProjection(roads[0][0][0]) if roads else None
         if roads:
             n_pts = np.array([len(c) for c, _ in roads])
@@ -91,7 +88,7 @@ class RoadIndex:
         return (i + _OFF) * _SPAN + (j + _OFF)
 
     def levels_near(self, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
-        """Niveau (1 à 3) de la route la plus importante à moins du rayon ; 0 sinon."""
+        """Niveau le plus haut des lignes à moins du rayon ; 0 sinon."""
         lats = np.asarray(lats, dtype=np.float64)
         lons = np.asarray(lons, dtype=np.float64)
         out = np.zeros(len(lats), dtype=np.int8)
@@ -125,6 +122,17 @@ class RoadIndex:
                 np.maximum.at(out, pts[near], self._level[s[near]])
             start = stop
         return out
+
+
+class RoadIndex(SegmentIndex):
+    """Index des routes ouvertes aux voitures : niveau 1 à 3 selon leur classe."""
+
+    def __init__(
+        self,
+        roads: list[tuple[list[tuple[float, float]], CostClass]],
+        radius_m: float = ROADSIDE_RADIUS_M,
+    ):
+        super().__init__([(c, ROAD_LEVEL[cls]) for c, cls in roads if cls in ROAD_LEVEL], radius_m)
 
 
 def roadside_levels(

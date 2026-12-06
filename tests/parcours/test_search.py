@@ -4,6 +4,7 @@ from random import Random
 
 import pytest
 
+from coach.parcours.appeal import NO_APPEAL_MALUS
 from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
 from coach.parcours import search
@@ -36,6 +37,7 @@ from tests.parcours.factories import (
 )
 
 CENTER = grid_node(10, 10)
+APPEAL = 1 + NO_APPEAL_MALUS  # facteur d'attrait d'un tronçon sans attrait
 
 
 def never() -> bool:
@@ -116,16 +118,31 @@ def mk_check(**kw) -> Check:
 def test_edge_cost_formula():
     g = build_graph(straight_osm(1000, {"highway": "residential"}), RampGrid(0.05))
     # 1 km à 5 % : 50 m de montée vers l'est.
-    assert edge_cost(g, 0, True, params()) == pytest.approx(1000 * 2.5)
+    assert edge_cost(g, 0, True, params()) == pytest.approx(1000 * 2.5 * APPEAL)
     p = params(relief_mode="climb", k=6.0)
-    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * (1 - 6 * 0.05), rel=1e-3)
-    assert edge_cost(g, 0, False, p) == pytest.approx(1000 * 2.5)  # descente
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * APPEAL * (1 - 6 * 0.05), rel=1e-3)
+    assert edge_cost(g, 0, False, p) == pytest.approx(1000 * 2.5 * APPEAL)  # descente
     p = params(relief_mode="climb", k=100.0)
-    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * 0.3)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * APPEAL * 0.3)
     p = params(relief_mode="flat", k=12.0)
-    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * (1 + 12 * 0.05), rel=1e-3)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * APPEAL * (1 + 12 * 0.05), rel=1e-3)
     p = params(forest=True, used={0: 4.0})
-    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * 1.5 * 5)
+    assert edge_cost(g, 0, True, p) == pytest.approx(1000 * 2.5 * APPEAL * 1.5 * 5)
+
+
+def test_riverside_trail_beats_equal_plain_trail():
+    # Deux sentiers A → B de même longueur : celui du haut est longé par une rivière.
+    osm = OsmData(
+        [
+            way(1, [1, 3, 2], [(0, 0), (500, 100), (1000, 0)]),
+            way(2, [1, 4, 2], [(0, 0), (500, -100), (1000, 0)]),
+        ],
+        [],
+        water_lines=[[pt(-100, 120), pt(1100, 120)]],
+    )
+    g = build_graph(osm, FlatGrid(0))
+    path = astar(g, 1, 2, params())
+    assert path and {g.edges[e].way_id for e, _ in path} == {1}
 
 
 # -- A* --------------------------------------------------------------------------

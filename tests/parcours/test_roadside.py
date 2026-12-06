@@ -1,6 +1,7 @@
 import numpy as np
 
 from coach.parcours.roadside import (
+    SegmentIndex,
     ROADSIDE_MIN_SHARE,
     ROADSIDE_RADIUS_M,
     RoadIndex,
@@ -127,3 +128,9 @@ def test_long_diagonal_segment_index_is_linear():
     idx = RoadIndex([([pt(0, 0), pt(3536, 3536)], "road")])
     assert len(idx._keys) < 3000
     assert _levels(idx, [pt(1768 - 7, 1768 + 7), pt(1768 - 14, 1768 + 14)]) == [2, 0]
+
+
+def test_segment_index_levels_near():
+    idx = SegmentIndex([([pt(0, 0), pt(1000, 0)], 2)], radius_m=40)
+    lats, lons = zip(pt(500, 30), pt(500, 50))
+    assert idx.levels_near(np.array(lats), np.array(lons)).tolist() == [2, 0]

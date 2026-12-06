@@ -12,6 +12,7 @@ from typing import Protocol
 
 import numpy as np
 
+from coach.parcours.appeal import STREAM_WEIGHT, water_index
 from coach.parcours.geo import R_TERRE_M, LocalProjection, haversine_m
 from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.osm import (
@@ -82,6 +83,9 @@ class Edge:
     points: list[Point3]  # (lat, lon, alt) tous les 20 m, de u vers v
     oneway: bool = False  # True : seul le sens u → v est praticable
     no_waypoint: bool = False  # allée de parking, voie d'accès : pas de point de passage
+    water_share: float = 0.0  # moyenne par échantillon : 1 près de l'eau, STREAM_WEIGHT près d'un ruisseau
+    park_share: float = 0.0  # part des échantillons dans un parc
+    hiking: bool = False  # way membre d'un itinéraire de randonnée
 
 
 def _up_down(points: list[Point3]) -> tuple[float, float]:
@@ -283,7 +287,7 @@ def build_graph(
     CANCEL_POLL_WAYS voies, puis arêtes).
 
     Le rééchantillonnage (un point tous les 20 m depuis le début de l'arête dans son
-    sens de parcours), l'altitude, le dénivelé, la part en forêt et le reclassement des
+    sens de parcours), l'altitude, le dénivelé, la part en forêt, en parc et au bord de l'eau, et le reclassement des
     chemins en bord de route (`coach.parcours.roadside`) sont calculés en
     une fois pour toute la zone (numpy) : la zone d'une boucle de 60 km en ville
     compte des centaines de milliers de voies.
@@ -408,6 +412,19 @@ def build_graph(
     else:
         forest = np.zeros(len(pa))
 
+    water = np.zeros(len(pa))
+    park = np.zeros(len(pa))
+    w_idx = water_index(osm)
+    if w_idx is not None:
+        lv = w_idx.levels_near(plat, plon)
+        weight = np.where(lv >= 2, 1.0, np.where(lv == 1, STREAM_WEIGHT, 0.0))
+        cw = np.concatenate(([0.0], np.cumsum(weight)))
+        water = (cw[off[1:]] - cw[off[:-1]]) / n_pts
+    if osm.parks:
+        in_park = ForestIndex(osm.parks).contains_many(plat, plon)
+        cp = np.concatenate(([0], np.cumsum(in_park)))
+        park = (cp[off[1:]] - cp[off[:-1]]) / n_pts
+
     edge_cls = _roadside_classes(kept, pieces, keep_idx, n_pts, plat, plon)
 
     lat_l, lon_l, alt_l = plat.tolist(), plon.tolist(), alt.tolist()
@@ -435,6 +452,9 @@ def build_graph(
                 points=list(zip(lat_l[s:t], lon_l[s:t], alt_l[s:t])),
                 oneway=_oneway(w.tags) != 0,
                 no_waypoint=no_waypoint(w.tags),
+                water_share=float(water[e]),
+                park_share=float(park[e]),
+                hiking=w.id in osm.hiking_ways,
             )
         )
     return graph
@@ -625,6 +645,9 @@ def snap(
             points=list(part),
             oneway=e.oneway,
             no_waypoint=e.no_waypoint,
+            water_share=e.water_share,
+            park_share=e.park_share,
+            hiking=e.hiking,
         )
         if i == 0:
             graph._replace_edge(half)

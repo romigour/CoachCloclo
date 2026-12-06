@@ -5,6 +5,7 @@ import pytest
 
 import coach.parcours.graph as graph_mod
 
+from coach.parcours.appeal import STREAM_WEIGHT
 from coach.parcours.geo import haversine_m
 from coach.parcours.graph import (
     SAMPLE_STEP_M,
@@ -26,6 +27,7 @@ from tests.parcours.factories import (
     RampGrid,
     cross_osm,
     pt,
+    ring,
     straight_osm,
     two_islands_osm,
     way,
@@ -626,3 +628,45 @@ def test_snap_keeps_no_waypoint():
     snap(g, pt(200, 10))
     assert len(g.edges) == 2
     assert all(e.no_waypoint for e in g.edges)
+
+
+def _straight_with(**fields) -> OsmData:
+    osm = straight_osm(1000)
+    for k, v in fields.items():
+        setattr(osm, k, v)
+    return osm
+
+
+def test_water_share_along_river():
+    near = _straight_with(water_lines=[[pt(-100, 20), pt(1100, 20)]])
+    assert build_graph(near, FlatGrid(0)).edges[0].water_share == pytest.approx(1.0)
+    far = _straight_with(water_lines=[[pt(-100, 100), pt(1100, 100)]])
+    assert build_graph(far, FlatGrid(0)).edges[0].water_share == 0.0
+
+
+def test_stream_counts_half():
+    osm = _straight_with(streams=[[pt(-100, 20), pt(1100, 20)]])
+    g = build_graph(osm, FlatGrid(0))
+    assert g.edges[0].water_share == pytest.approx(STREAM_WEIGHT)
+
+
+def test_park_share_inside_park():
+    park = ring([(-100, -100), (1100, -100), (1100, 100), (-100, 100)])
+    g = build_graph(_straight_with(parks=[park]), FlatGrid(0))
+    assert g.edges[0].park_share == pytest.approx(1.0)
+
+
+def test_hiking_flag_from_relation_members():
+    assert build_graph(_straight_with(hiking_ways={1}), FlatGrid(0)).edges[0].hiking is True
+    assert build_graph(straight_osm(1000), FlatGrid(0)).edges[0].hiking is False
+
+
+def test_snap_keeps_appeal_fields():
+    osm = _straight_with(hiking_ways={1}, water_lines=[[pt(-100, 20), pt(1100, 20)]])
+    g = build_graph(osm, FlatGrid(0))
+    snap(g, pt(500, 0))
+    assert len(g.edges) == 2
+    for e in g.edges:
+        assert e.hiking is True
+        assert e.water_share == pytest.approx(1.0)
+        assert e.park_share == 0.0

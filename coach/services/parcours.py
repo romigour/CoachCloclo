@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from coach.export.garmin_course import gpx_to_course
-from coach.garmin.port import GarminPort
+from coach.garmin.port import GarminPort, GarminUnavailable
 from coach.parcours.graph import (
     Graph,
     SnapTooFar,
@@ -382,9 +382,19 @@ class ParcoursRunner:
                 store.close()
 
 
-def send_course(runner: ParcoursRunner, garmin: GarminPort, job_id: str, proposal_id: str, name: str) -> int | None:
-    """Crée la proposition dans les parcours Garmin (même trace que le GPX) ; None si elle n'existe plus."""
+def send_course(
+    runner: ParcoursRunner, garmin: GarminPort, job_id: str, proposal_id: str, name: str
+) -> tuple[int, bool] | None:
+    """Crée la proposition dans les parcours Garmin (même trace que le GPX) ; None si elle n'existe plus.
+    Renvoie (id du parcours, points remarquables envoyés) : si Garmin refuse le parcours avec ses
+    points, il est renvoyé une fois sans eux."""
     found = runner.gpx_file(job_id, proposal_id)
     if found is None:
         return None
-    return garmin.create_course(gpx_to_course(found[1], name))
+    course = gpx_to_course(found[1], name)
+    try:
+        return garmin.create_course(course), True
+    except GarminUnavailable:
+        if not course["coursePoints"]:
+            raise
+    return garmin.create_course(gpx_to_course(found[1], name, with_points=False)), False

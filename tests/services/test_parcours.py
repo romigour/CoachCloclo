@@ -729,3 +729,84 @@ def test_runner_closes_its_stores():
     _wait(runner, runner.start(loop_req(km=5, start=pt(0, 0))))
     runner.clear_cache()
     assert [s.closed for s in stores] == [1, 1]
+
+
+# --- envoi sur la montre ---------------------------------------------------------------
+
+
+class _Runner:
+    def __init__(self, gpx):
+        self.gpx = gpx
+
+    def gpx_file(self, job_id, proposal_id):
+        return ("x.gpx", self.gpx) if proposal_id == "p1" else None
+
+
+class _PickyGarmin:
+    """Refuse (comme Garmin sur un 400) tout parcours qui porte des points remarquables."""
+
+    def __init__(self, error=None):
+        self.error = error
+        self.sent = []
+
+    def create_course(self, course):
+        self.sent.append(course)
+        if course["coursePoints"]:
+            raise self.error
+        return 42
+
+
+def _gpx_with_poi():
+    from coach.parcours.models import RoutePoi
+    from coach.parcours.trace import to_gpx
+
+    poi = RoutePoi(name="Mont", category="peak", label="Sommet", lat=48.001, lon=6.0, km=0.1, objective=False)
+    return to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0), (48.002, 6.001, 205.0)], "x", [poi])
+
+
+def test_send_course_with_points():
+    from coach.garmin.port import FakeGarminClient
+
+    garmin = FakeGarminClient()
+    cid, points_sent = svc.send_course(_Runner(_gpx_with_poi()), garmin, "j", "p1", "Boucle")
+    assert points_sent is True and len(garmin.courses[cid]["coursePoints"]) == 1
+
+
+def test_send_course_retries_without_points():
+    from coach.garmin.port import GarminUnavailable
+
+    garmin = _PickyGarmin(GarminUnavailable("400"))
+    assert svc.send_course(_Runner(_gpx_with_poi()), garmin, "j", "p1", "Boucle") == (42, False)
+    assert [len(c["coursePoints"]) for c in garmin.sent] == [1, 0]
+
+
+@pytest.mark.parametrize("error_name", ["GarminAuthRequired", "GarminRateLimited"])
+def test_send_course_does_not_retry_on_auth_or_rate_limit(error_name):
+    from coach.garmin import port
+
+    error = getattr(port, error_name)("x")
+    garmin = _PickyGarmin(error)
+    with pytest.raises(getattr(port, error_name)):
+        svc.send_course(_Runner(_gpx_with_poi()), garmin, "j", "p1", "Boucle")
+    assert len(garmin.sent) == 1
+
+
+def test_send_course_without_points_does_not_retry():
+    from coach.garmin.port import GarminUnavailable
+
+    class Down(_PickyGarmin):
+        def create_course(self, course):
+            self.sent.append(course)
+            raise GarminUnavailable("400")
+
+    garmin = Down()
+    from coach.parcours.trace import to_gpx
+
+    plain = to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0)], "x")
+    with pytest.raises(GarminUnavailable):
+        svc.send_course(_Runner(plain), garmin, "j", "p1", "Boucle")
+    assert len(garmin.sent) == 1
+
+
+def test_send_course_unknown_proposal():
+    assert svc.send_course(_Runner(_gpx_with_poi()), _PickyGarmin(), "j", "p9", "x") is None

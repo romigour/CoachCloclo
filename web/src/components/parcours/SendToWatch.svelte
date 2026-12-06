@@ -11,10 +11,12 @@
 
   let open = $state(false);
   let sent = $state(false);
+  let pointsSent = $state(true);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  function handleSent() {
+  function handleSent(withPoints: boolean) {
     open = false;
+    pointsSent = withPoints;
     sent = true;
     clearTimeout(timer);
     timer = setTimeout(() => (sent = false), TOAST_MS);
@@ -30,7 +32,10 @@
   <SendToWatchDialog {jobId} {proposal} onclose={() => (open = false)} onsent={handleSent} />
 {/if}
 {#if sent}
-  <p class="sent-toast" role="status">Parcours envoyé : synchronise ta montre pour le retrouver dans Navigation</p>
+  <p class="sent-toast" role="status">
+    Parcours envoyé : synchronise ta montre pour le retrouver dans Navigation
+    {#if !pointsSent}<br />Points remarquables non acceptés par Garmin : parcours envoyé sans eux{/if}
+  </p>
 {/if}
 
 <style>

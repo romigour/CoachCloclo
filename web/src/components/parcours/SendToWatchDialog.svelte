@@ -8,7 +8,7 @@
     proposal,
     onclose,
     onsent,
-  }: { jobId: string; proposal: RouteProposal; onclose: () => void; onsent: () => void } = $props();
+  }: { jobId: string; proposal: RouteProposal; onclose: () => void; onsent: (pointsSent: boolean) => void } = $props();
 
   const NAME_MAX = 60; // comme `coach/export/garmin_course.py`
 
@@ -28,8 +28,8 @@
     status = "sending";
     message = "";
     try {
-      await api.parcoursSendToGarmin(jobId, proposal.id, name.trim());
-      onsent();
+      const sent = await api.parcoursSendToGarmin(jobId, proposal.id, name.trim());
+      onsent(sent.points_sent);
     } catch (err) {
       status = "error";
       message = err instanceof Error ? err.message : "Erreur inattendue";

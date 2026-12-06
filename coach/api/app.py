@@ -1430,10 +1430,10 @@ def create_app(
     def parcours_to_garmin(job_id: str, proposal_id: str, body: CourseBody, garmin: GarminDep):
         from coach.services.parcours import send_course
 
-        course_id = send_course(parcours(), garmin, job_id, proposal_id, body.name)
-        if course_id is None:
+        sent = send_course(parcours(), garmin, job_id, proposal_id, body.name)
+        if sent is None:
             return _error(404, "not_found", "Parcours introuvable")
-        return {"course_id": course_id}
+        return {"course_id": sent[0], "points_sent": sent[1]}
 
     @api.delete("/parcours/cache")
     def parcours_clear_cache():

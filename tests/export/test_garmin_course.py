@@ -2,6 +2,7 @@ import pytest
 
 from coach.analysis.gpx import GpxError, analyze_gpx
 from coach.export.garmin_course import gpx_to_course
+from coach.parcours.models import RoutePoi
 from coach.parcours.trace import to_gpx
 
 GPX = to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0), (48.002, 6.001, 205.0)], "x")
@@ -52,3 +53,46 @@ def test_distance_matches_the_screen_on_a_long_route():
     long_gpx = to_gpx(pts, "x")
     c = gpx_to_course(long_gpx, "x")
     assert c["distanceMeter"] / 1000 == pytest.approx(analyze_gpx(long_gpx.encode()).distance_km, abs=0.005)
+
+
+def _poi(name, label, lat, lon):
+    return RoutePoi(name=name, category="x", label=label, lat=lat, lon=lon, km=0.0, objective=False)
+
+
+TRACK = [(48.0, 6.0, 200.0), (48.001, 6.0, 210.0), (48.002, 6.001, 205.0)]
+GPX_WPT = to_gpx(
+    TRACK,
+    "x",
+    [
+        _poi("Château de Fléville-devant-Nancy", "Château", 48.0, 6.00005),
+        _poi("Mont", "Sommet", 48.002, 6.001),
+    ],
+)
+
+
+def test_course_points_from_waypoints():
+    c = gpx_to_course(GPX_WPT, "Boucle")
+    first, second = c["coursePoints"]
+    assert second["distance"] == pytest.approx(c["geoPoints"][2]["distance"], abs=1)
+    assert first["distance"] == 0.0
+    assert first["name"] == "Château de Flév" and len(first["name"]) == 15
+    assert (first["coursePointType"], second["coursePointType"]) == ("GENERIC", "SUMMIT")
+    assert (second["lat"], second["lon"]) == (48.002, 6.001)
+    assert first["elevation"] == 0.0 and first["timestamp"] == 0
+    for key in ("coursePointId", "coursePk", "derivedElevation", "createdDate", "modifiedDate", "uuid",
+                "note", "cutoffDuration", "restDuration", "cutoffTimeOfDay"):  # fmt: skip
+        assert first[key] is None
+
+
+def test_course_points_sorted_by_distance():
+    gpx = to_gpx(TRACK, "x", [_poi("B", "Sommet", 48.002, 6.001), _poi("A", "Château", 48.0, 6.0)])
+    assert [p["name"] for p in gpx_to_course(gpx, "x")["coursePoints"]] == ["A", "B"]
+
+
+def test_waypoint_far_from_track_ignored():
+    gpx = to_gpx(TRACK, "x", [_poi("Loin", "Château", 48.01, 6.0), _poi("Près", "Château", 48.001, 6.0)])
+    assert [p["name"] for p in gpx_to_course(gpx, "x")["coursePoints"]] == ["Près"]
+
+
+def test_without_points():
+    assert gpx_to_course(GPX_WPT, "Boucle", with_points=False)["coursePoints"] == []

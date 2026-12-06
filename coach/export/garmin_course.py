@@ -7,6 +7,7 @@ Champs validés par un envoi réel le 2026-12-02 : voir
 import gpxpy
 
 from coach.analysis.gpx import analyze_gpx
+from coach.parcours.poi import CATEGORIES
 
 NAME_MAX = 60  # limite exacte de Garmin inconnue
 _RUNNING = 1
@@ -17,6 +18,13 @@ _FALSE = (
     "favorite", "hasPaceBand", "hasPowerGuide", "hasTurnDetectionDisabled",
     "includeLaps", "openStreetMap", "matchedToSegments",
 )  # fmt: skip
+POINT_NAME_MAX = 15  # longueur conservée par Garmin (relevé sur un parcours réel)
+POINT_MAX_OFF_TRACK_M = 200.0  # un <wpt> plus loin de la trace n'est pas envoyé
+_SUMMIT_LABEL = CATEGORIES["peak"][0]
+_POINT_NONE = (
+    "coursePointId", "coursePk", "derivedElevation", "createdDate", "modifiedDate", "uuid",
+    "note", "cutoffDuration", "restDuration", "cutoffTimeOfDay",
+)  # fmt: skip
 _NONE = (
     "courseId", "description", "userProfilePk", "userGroupPk", "firstName", "lastName",
     "displayName", "geoRoutePk", "sourcePk", "elapsedSeconds", "speedMeterPerSecond",
@@ -25,10 +33,36 @@ _NONE = (
 )  # fmt: skip
 
 
-def gpx_to_course(gpx_text: str, name: str) -> dict:
-    """Parcours Garmin complet d'une trace ; lève `GpxError` si le GPX est illisible."""
+def _course_points(waypoints: list, raw: list, points: list[dict]) -> list[dict]:
+    """Points remarquables : un par `<wpt>` à moins de 200 m de la trace, placé à la distance cumulée
+    du point de trace le plus proche, du départ à l'arrivée."""
+    out: list[dict] = []
+    for w in waypoints:
+        gaps = [gpxpy.geo.distance(w.latitude, w.longitude, None, p.latitude, p.longitude, None) for p in raw]
+        nearest = min(range(len(raw)), key=gaps.__getitem__)
+        if gaps[nearest] > POINT_MAX_OFF_TRACK_M:
+            continue
+        out.append(
+            {
+                **dict.fromkeys(_POINT_NONE),
+                "name": (w.name or "")[:POINT_NAME_MAX],
+                "coursePointType": "SUMMIT" if w.type == _SUMMIT_LABEL else "GENERIC",
+                "lat": w.latitude,
+                "lon": w.longitude,
+                "distance": points[nearest]["distance"],
+                "elevation": 0.0,
+                "timestamp": 0,
+            }
+        )
+    return sorted(out, key=lambda c: c["distance"])
+
+
+def gpx_to_course(gpx_text: str, name: str, with_points: bool = True) -> dict:
+    """Parcours Garmin complet d'une trace ; lève `GpxError` si le GPX est illisible.
+    `with_points=False` n'envoie pas les points remarquables (`<wpt>`)."""
     summary = analyze_gpx(gpx_text.encode())  # D+/D− identiques à l'écran ; valide le fichier
-    raw = [p for t in gpxpy.parse(gpx_text).tracks for s in t.segments for p in s.points]
+    parsed = gpxpy.parse(gpx_text)
+    raw = [p for t in parsed.tracks for s in t.segments for p in s.points]
     points: list[dict] = []
     dist = 0.0
     for i, p in enumerate(raw):
@@ -83,6 +117,6 @@ def gpx_to_course(gpx_text: str, name: str) -> dict:
                 "originalCoordinateSystem": None,
             }
         ],
-        "coursePoints": [],
+        "coursePoints": _course_points(parsed.waypoints, raw, points) if with_points else [],
         "geoPoints": points,
     }

@@ -324,6 +324,27 @@ def test_send_course_to_garmin(make_client, runner, fake_garmin):
     cid = r.json()["course_id"]
     assert fake_garmin.courses[cid]["courseName"] == "Ma boucle"
     assert len(fake_garmin.courses[cid]["geoPoints"]) == 3
+    assert r.json()["points_sent"] is True
+
+
+def test_send_course_reports_points_not_sent(make_client, runner, fake_garmin):
+    from coach.garmin.port import GarminUnavailable
+    from coach.parcours.models import RoutePoi
+
+    poi = RoutePoi(name="Mont", category="peak", label="Sommet", lat=48.001, lon=6.0, km=0.1, objective=False)
+    gpx = to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0), (48.002, 6.001, 205.0)], "x", [poi])
+    runner.gpx_file = lambda job_id, proposal_id: ("a.gpx", gpx)
+    original = fake_garmin.create_course
+
+    def picky(course):
+        if course["coursePoints"]:
+            raise GarminUnavailable("400")
+        return original(course)
+
+    fake_garmin.create_course = picky
+    r = make_client(parcours_runner=runner).post("/api/parcours/jobs/j1/proposals/p1/garmin", json={"name": "x"})
+    assert r.status_code == 200 and r.json()["points_sent"] is False
+    assert fake_garmin.courses[r.json()["course_id"]]["coursePoints"] == []
 
 
 def test_send_course_unknown_404(make_client, runner, fake_garmin):

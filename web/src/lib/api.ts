@@ -908,7 +908,7 @@ const rawApi = {
   parcoursGpxUrl: (jobId: string, pid: string) =>
     `/api/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}.gpx`,
   parcoursSendToGarmin: (jobId: string, pid: string, name: string) =>
-    post<{ course_id: number }>(
+    post<{ course_id: number; points_sent: boolean }>(
       `/parcours/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(pid)}/garmin`,
       { name },
     ),

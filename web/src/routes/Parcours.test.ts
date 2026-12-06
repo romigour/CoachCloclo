@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
   return {
     id, name: `Boucle 12,2 km · D+ 158 m (${id})`, distance_km: 12.2, d_plus_m: 158, d_minus_m: 158, car_free_share: 0.92, reused_share: 0.03, forest_share: 0.4,
-    conforming: true, issues: [],
+    conforming: true, issues: [], objective: null, pois: [], water_share: 0, park_share: 0,
     geometry: [[48.84, 2.43], [48.85, 2.44], [48.84, 2.43]],
     profile: [{ km: 0, ele_m: 50 }, { km: 6, ele_m: 90 }, { km: 12.2, ele_m: 50 }],
     ...over,
@@ -24,8 +24,8 @@ function prop(id: string, over: Partial<RouteProposal> = {}): RouteProposal {
 const running = (stage: JobState["stage"], detail: string | null = null): JobState => ({
   id: "j1", status: "running", stage, detail, error: null, result: null, ways: false,
 });
-const done = (proposals: RouteProposal[], message: string | null = null): JobState => ({
-  id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message }, ways: false,
+const done = (proposals: RouteProposal[], message: string | null = null, notice: string | null = null): JobState => ({
+  id: "j1", status: "done", stage: null, detail: null, error: null, result: { proposals, message, notice }, ways: false,
 });
 
 const WAYS: WaysPayload = {
@@ -113,8 +113,49 @@ test("génère : envoie la requête attendue", async () => {
   await generate();
   expect(lastBody("/api/parcours/jobs")).toEqual({
     kind: "loop", start: { lat: 48.84, lon: 2.43 }, distance_km: 12,
-    elevation: { mode: "flat" }, terrain: { car_free: true, forest: false }, count: 5,
+    elevation: { mode: "flat" }, terrain: { car_free: true, forest: false }, count: 5, pois: true,
   });
+});
+
+test("points d'intérêt : cochés par défaut, décochés et mémorisés", async () => {
+  const first = render(Parcours);
+  const pois = screen.getByLabelText("Passer par un point d'intérêt");
+  expect(pois).toBeChecked();
+  expect(pois).toHaveAttribute("role", "switch");
+  expect(screen.getByText("Un belvédère, un château, une cascade… à aller voir")).toBeInTheDocument();
+  await fireEvent.click(pois);
+  expect(localStorage.getItem("parcours.pois")).toBe("0");
+  await generate();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ kind: "loop", pois: false });
+  first.unmount();
+  render(Parcours);
+  expect(screen.getByLabelText("Passer par un point d'intérêt")).not.toBeChecked();
+});
+
+test("aller simple : pas de case points d'intérêt, requête pois: false", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  expect(screen.queryByLabelText("Passer par un point d'intérêt")).toBeNull();
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.47);
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ kind: "a_to_b", pois: false });
+});
+
+test("avis du résultat affiché au-dessus des fiches", async () => {
+  states = [done([prop("p1")], null, "Aucun point d'intérêt à portée de cette distance")];
+  render(Parcours);
+  await generate();
+  const notice = screen.getByText("Aucun point d'intérêt à portée de cette distance");
+  expect(notice).toHaveClass("notice");
+  expect(notice.compareDocumentPosition(cards()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("sans avis : aucun paragraphe d'avis", async () => {
+  render(Parcours);
+  await generate();
+  expect(document.querySelector("p.notice")).toBeNull();
 });
 
 test("D+ cible, forêt, sans voiture décoché : requête envoyée", async () => {

@@ -41,6 +41,25 @@
   let carFree = $state(true);
   let forest = $state(false);
 
+  /** Clé `localStorage` de l'option « Passer par un point d'intérêt » (`"1"` / `"0"`). */
+  const POIS_KEY = "parcours.pois";
+  function savedPois(): boolean {
+    try {
+      return localStorage.getItem(POIS_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  }
+  let pois = $state(savedPois());
+  function setPois(on: boolean) {
+    pois = on;
+    try {
+      localStorage.setItem(POIS_KEY, on ? "1" : "0");
+    } catch {
+      // stockage indisponible : le choix vaut pour cette session seulement
+    }
+  }
+
   const PRESETS: { km: number; label: string }[] = [
     { km: 5, label: "5 km" },
     { km: 10, label: "10 km" },
@@ -74,6 +93,7 @@
       elevation: elevation === "target" ? { mode: "target", d_plus_m: dPlus } : { mode: elevation },
       terrain: { car_free: carFree, forest },
       count,
+      pois: loop && pois,
     };
   }
   const summary = $derived.by(() => {
@@ -308,6 +328,23 @@
         </span>
         <input id="parcours-forest" type="checkbox" role="switch" class="switch" aria-describedby="parcours-forest-hint" bind:checked={forest} />
       </div>
+      {#if loop}
+        <div class="pref">
+          <span class="what">
+            <label for="parcours-pois">Passer par un point d'intérêt</label>
+            <span id="parcours-pois-hint">Un belvédère, un château, une cascade… à aller voir</span>
+          </span>
+          <input
+            id="parcours-pois"
+            type="checkbox"
+            role="switch"
+            class="switch"
+            aria-describedby="parcours-pois-hint"
+            checked={pois}
+            onchange={(e) => setPois(e.currentTarget.checked)}
+          />
+        </div>
+      {/if}
     </section>
   </div>
 

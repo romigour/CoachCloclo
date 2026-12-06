@@ -396,6 +396,7 @@
         {:else}
           <button type="button" class="ghost edit" onclick={() => (editing = true)}><Icon name="edit" size={16} />Nouvelle recherche</button>
         {/if}
+        {#if job?.result?.notice}<p class="notice info">{job.result.notice}</p>{/if}
         {#if proposals.length}
           <div class="list-head">
             <h2>{proposals.length} proposition{proposals.length > 1 ? "s" : ""}</h2>
@@ -487,6 +488,7 @@
   .panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow-y: auto; }
   .form-wrap { flex: 1 0 auto; display: flex; flex-direction: column; }
   .form-wrap[hidden] { display: none; }
+  .notice.info { background: var(--accent-soft); }
   .notice { margin: 16px 20px 0; padding: 10px 14px; border-radius: 10px; background: var(--danger-soft); font-size: 13px; }
   .back { align-self: flex-start; margin: 12px 8px 0; border-color: transparent; color: var(--accent); }
 

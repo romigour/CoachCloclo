@@ -607,7 +607,11 @@ export type RouteRequest = {
   elevation: { mode: "target" | "flat" | "max"; d_plus_m?: number | null };
   terrain: { car_free: boolean; forest: boolean };
   count: number;
+  /** Boucle : passer par un point d'intérêt ; ignoré en A→B. */
+  pois: boolean;
 };
+/** Point d'intérêt vu en chemin ou objectif de la boucle. */
+export type RoutePoi = { name: string; category: string; label: string; lat: number; lon: number; km: number; objective: boolean };
 export type RouteProposal = {
   id: string;
   /** Nom par défaut du parcours (« Boucle 12,3 km · D+ 240 m »). */
@@ -619,13 +623,24 @@ export type RouteProposal = {
   car_free_share: number;
   reused_share: number;
   forest_share: number;
+  /** Point d'intérêt visé par la boucle (nul en A→B ou sans objectif). */
+  objective: RoutePoi | null;
+  /** Points d'intérêt vus en chemin, objectif compris. */
+  pois: RoutePoi[];
+  water_share: number;
+  park_share: number;
   conforming: boolean;
   issues: string[];
   /** Points (lat, lon). */
   geometry: [number, number][];
   profile: { km: number; ele_m: number }[];
 };
-export type RouteResult = { proposals: RouteProposal[]; message: string | null };
+export type RouteResult = {
+  proposals: RouteProposal[];
+  message: string | null;
+  /** Avis sur les points d'intérêt (aucun à portée, cartes anciennes) ; nul sinon. */
+  notice: string | null;
+};
 export type JobState = {
   id: string;
   status: "running" | "done" | "error" | "cancelled";

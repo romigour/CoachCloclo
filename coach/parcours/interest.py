@@ -42,7 +42,8 @@ def zigzags_per_km(graph: Graph, path: list[Step]) -> float:
     for (e1, f1), (e2, f2) in zip(path, path[1:]):
         edge1, edge2 = graph.edges[e1], graph.edges[e2]
         node = edge1.v if f1 else edge1.u
-        if len({eid for eid, _ in graph.adj.get(node, ())}) < ZIGZAG_MIN_DEGREE:
+        # `degree` compte aussi les tronçons à sens unique, absents de `adj` à l'arrivée.
+        if graph.degree(node) < ZIGZAG_MIN_DEGREE:
             continue
         p1 = edge1.points if f1 else edge1.points[::-1]
         p2 = edge2.points if f2 else edge2.points[::-1]

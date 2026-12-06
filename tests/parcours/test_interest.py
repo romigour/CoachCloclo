@@ -12,7 +12,8 @@ from coach.parcours.interest import (
 )
 from coach.parcours.poi import Poi, PoiSeen, weight
 from coach.parcours.trace import Check
-from tests.parcours.factories import FlatGrid, grid_node, grid_osm
+from coach.parcours.osm import OsmData
+from tests.parcours.factories import FlatGrid, grid_node, grid_osm, way
 
 
 def stub(**kw) -> Check:
@@ -105,3 +106,17 @@ def test_interest_score_adds_objective_missing_from_seen():
 def test_interest_score_caps_pois():
     many = [seen(poi(f"n{i}", "castle", notable=True)) for i in range(10)]
     assert interest_score(stub(pois=many)) == pytest.approx(W_POI * POI_SCORE_CAP)
+
+
+def test_turn_at_junction_with_one_way_edge_is_counted():
+    # Nœud 2 : deux tronçons ordinaires et un sens unique (4 -> 2) absent de `adj`
+    # côté 2 ; le virage de 90° du sens unique vers l'est compte tout de même.
+    ways = [
+        way(1, [1, 2], [(0, 0), (200, 0)]),
+        way(2, [2, 3], [(200, 0), (400, 0)]),
+        way(3, [4, 2], [(200, 200), (200, 0)], {"highway": "path", "oneway:foot": "yes"}),
+    ]
+    g = build_graph(OsmData(ways, []), FlatGrid(200))
+    assert g.edges[2].oneway
+    assert len({eid for eid, _ in g.adj[2]}) == 2
+    assert zigzags_per_km(g, [(2, True), (1, True)]) == pytest.approx(1 / 0.4, rel=1e-3)

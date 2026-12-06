@@ -21,6 +21,7 @@ Idées d'amélioration, dans l'ordre où elles ont été notées.
 - [x] Statistiques en sous-pages (Aperçu, Progression, Charge, Intensité, Records & courses), avec charge d'entraînement, prédicteur de temps et phrases d'interprétation
 - [x] Générateur de parcours autonome (boucles et A→B, contrôle de fiabilité, export GPX)
 - [x] Générer un parcours depuis une séance du plan (sortie longue, côtes, seuil)
+- [x] Usure des chaussures : onglet Chaussures (km, seuil, date estimée de changement) et alerte masquable quand une paire approche de son seuil
 
 ## À faire
 

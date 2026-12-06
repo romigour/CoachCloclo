@@ -4,7 +4,7 @@ from random import Random
 
 import pytest
 
-from coach.parcours.appeal import NO_APPEAL_MALUS
+from coach.parcours.appeal import NO_APPEAL_MALUS, node_scores
 from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
 from coach.parcours import search
@@ -12,6 +12,8 @@ from coach.parcours.osm import PROFILES, OsmData
 from coach.parcours.search import (
     SEARCH_BUDGET_S,
     CostParams,
+    _good_node,
+    _nearest_node,
     astar,
     edge_cost,
     cut_lollipops,
@@ -417,6 +419,80 @@ def test_nearest_node_none_when_only_parking_aisle():
     # 450 m au nord du sentier : seule l'allée (bout à 250 m) est à moins de 300 m.
     g = _aisle_graph()
     assert search._nearest_node(g, search._reachable(g, 1), pt(500, 450)) is None
+
+
+def _trail_scene():
+    """Route résidentielle 1 → 2 → 3 le long de y = 0 ; sentier 3 → 4 → 5 dont le nœud 4
+    (sentier seul) est à 120 m au nord du nœud 2 (route seule)."""
+    road = {"highway": "residential"}
+    g = build_graph(
+        OsmData(
+            [
+                way(1, [1, 2], [(0, 0), (300, 0)], road),
+                way(2, [2, 3], [(300, 0), (1000, 0)], road),
+                way(3, [3, 4], [(1000, 0), (300, 120)]),
+                way(4, [4, 5], [(300, 120), (300, 600)]),
+            ],
+            [],
+        ),
+        FlatGrid(200),
+    )
+    return g, search._reachable(g, 1)
+
+
+def test_good_node_prefers_trail_in_window_over_nearest_road(monkeypatch):
+    monkeypatch.setattr(search, "WP_TOP_K", 1)
+    g, reach = _trail_scene()
+    assert _good_node(g, reach, pt(300, 0), 200, node_scores(g), True, Random(0)) == 4
+
+
+def test_good_node_never_all_road_when_car_free_available():
+    # Le nœud 2 est posé sur le point (distance nulle) mais n'a que des routes.
+    g, reach = _trail_scene()
+    s = node_scores(g)
+    picks = {_good_node(g, reach, pt(300, 0), 200, s, True, Random(i)) for i in range(20)}
+    assert picks <= {3, 4, 5}
+
+
+def test_good_node_may_pick_road_when_not_car_free(monkeypatch):
+    monkeypatch.setattr(search, "WP_TOP_K", 1)
+    g, reach = _trail_scene()
+    assert _good_node(g, reach, pt(300, 0), 200, node_scores(g), False, Random(0)) == 2
+
+
+def test_good_node_falls_back_to_nearest_when_window_empty():
+    g, reach = _trail_scene()
+    p = pt(300, -250)  # à 250 m de la route : hors fenêtre de 150 m, dans les 300 m
+    assert _nearest_node(g, reach, p) is not None
+    assert _good_node(g, reach, p, 150, node_scores(g), True, Random(0)) == _nearest_node(
+        g, reach, p
+    )
+
+
+def test_good_node_none_when_nothing_in_reach():
+    g, reach = _trail_scene()
+    assert _good_node(g, reach, pt(300, 5000), 150, node_scores(g), True, Random(0)) is None
+
+
+def test_good_node_is_deterministic_with_seed():
+    g, reach = _trail_scene()
+    s = node_scores(g)
+    a = [_good_node(g, reach, pt(300, 0), 400, s, True, Random(7)) for _ in range(3)]
+    assert len(set(a)) == 1
+
+
+def test_waypoints_touch_car_free_edges_on_mixed_grid():
+    g = build_graph(mixed_grid_osm(20, 200, trail_detour=1.4), FlatGrid(200))
+    ls = search._LoopSearch(
+        g, CENTER, loop_req(km=6), time.monotonic() + 5, never, Random(1)
+    )
+    for bearing in range(0, 360, 30):
+        node = ls._waypoint(float(bearing), ls.base_r)
+        assert node is not None
+        assert any(
+            g.edges[eid].cls in ("car_free", "quasi_car_free", "steps")
+            for eid, _ in g.adj[node]
+        ), (bearing, node)
 
 
 # -- raquettes ------------------------------------------------------------------------

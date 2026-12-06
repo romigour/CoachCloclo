@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from coach.parcours.appeal import appeal_factor
+from coach.parcours.appeal import appeal_factor, is_car_free_class, node_scores
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
 from coach.parcours.osm import PROFILES, CostClass
@@ -63,6 +63,11 @@ WAYPOINT_JITTER_DEG = 15.0
 # Accroche d'un point de passage : angles essayés, puis rapprochement du départ.
 WAYPOINT_ANGLE_TRIES = (0.0, 20.0, -20.0)
 WAYPOINT_RADIUS_TRIES = (1.0, 0.85, 0.7, 0.55, 0.4, 0.25, 0.1)
+# Choix du point de passage dans une fenêtre autour du point géométrique.
+WP_WINDOW_SHARE = 0.25  # fenêtre = part du rayon de la boucle…
+WP_WINDOW_MIN_M, WP_WINDOW_MAX_M = 150.0, 800.0  # …bornée
+WP_DIST_PENALTY = 1.0  # en unités de note, par rayon de fenêtre d'éloignement
+WP_TOP_K = 3  # tirage au sort parmi les k meilleurs candidats
 R_MIN, R_MAX = 0.3, 2.5  # bornes du rayon × distance / (2π)
 RADIUS_ITERS = 8
 # Marge interne sur la distance estimée (le contrôle accepte ±5 %).
@@ -390,6 +395,55 @@ def _nearest_node(
     return None if best is None else best[1]
 
 
+def _good_node(
+    graph: Graph,
+    reach: set[int],
+    point: tuple[float, float],
+    window_m: float,
+    scores: dict[int, float],
+    car_free: bool,
+    rng: random.Random,
+) -> int | None:
+    """Nœud de passage choisi dans la fenêtre autour de `point` : valeur = note du nœud −
+    WP_DIST_PENALTY × distance / fenêtre, tirage parmi les WP_TOP_K meilleurs.
+
+    Avec `car_free`, un nœud n'ayant que des routes est écarté dès qu'un candidat touche
+    un tronçon sans voiture. Fenêtre vide : repli sur `_nearest_node`."""
+    lat0, lon0 = point
+    kx = _M_PER_DEG * math.cos(math.radians(lat0))
+
+    def dist2(lat: float, lon: float) -> float:
+        return ((lon - lon0) * kx) ** 2 + ((lat - lat0) * _M_PER_DEG) ** 2
+
+    cands: set[int] = set()
+    for eid in sorted(graph._candidates(lat0, lon0, window_m + SAMPLE_STEP_M)):
+        e = graph.edges[eid]
+        if e.no_waypoint:
+            continue
+        if min(dist2(lat, lon) for lat, lon, _ in e.points) > window_m**2:
+            continue
+        cands.update(n for n in (e.u, e.v) if n in reach)
+    if not cands:
+        return _nearest_node(graph, reach, point)
+    if car_free:
+        free = {
+            n
+            for n in cands
+            if any(is_car_free_class(graph.edges[eid]) for eid, _ in graph.adj[n])
+        }
+        cands = free or cands
+    ranked = sorted(
+        (
+            scores.get(n, 0.0)
+            - WP_DIST_PENALTY * math.sqrt(dist2(*graph.nodes[n])) / window_m,
+            n,
+        )
+        for n in cands
+    )
+    top = [n for _, n in ranked[::-1][:WP_TOP_K]]
+    return rng.choice(top)
+
+
 def _cancel_backtracks(path: list[Step]) -> list[Step]:
     """Retire les allers-retours (même arête prise dans un sens puis dans l'autre),
     par exemple vers un point de passage."""
@@ -467,6 +521,7 @@ class _LoopSearch:
             if req.distance_km <= WAYPOINTS_LONG_FROM_KM
             else WAYPOINTS_LONG
         )
+        self.scores = node_scores(graph)
         self.kept_used: dict[int, float] = {}
         self._wp_cache: dict[tuple[float, float], int | None] = {}
 
@@ -482,10 +537,19 @@ class _LoopSearch:
         key = (round(bearing, 6), round(r, 3))
         if key not in self._wp_cache:
             node = None
+            window = min(max(WP_WINDOW_SHARE * r, WP_WINDOW_MIN_M), WP_WINDOW_MAX_M)
             for frac in WAYPOINT_RADIUS_TRIES:
                 for d_ang in WAYPOINT_ANGLE_TRIES:
                     p = _destination(self.origin, r * frac, bearing + d_ang)
-                    node = _nearest_node(self.g, self.reach, p)
+                    node = _good_node(
+                        self.g,
+                        self.reach,
+                        p,
+                        window,
+                        self.scores,
+                        self.req.terrain.car_free,
+                        self.rng,
+                    )
                     if node is not None:
                         break
                 if node is not None:

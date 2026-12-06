@@ -12,7 +12,7 @@ from coach.parcours.osm import OsmData
 from coach.parcours.roadside import SegmentIndex
 
 if TYPE_CHECKING:  # graph.py importe ce module : pas d'import circulaire à l'exécution
-    from coach.parcours.graph import Edge
+    from coach.parcours.graph import Edge, Graph
 
 # Distance (m) en deçà de laquelle un point est « au bord de l'eau ».
 WATER_RADIUS_M = 40.0
@@ -24,6 +24,8 @@ FOREST_APPEAL = 0.6
 HIKING_APPEAL = 0.7
 # Malus (M) d'une arête sans aucun attrait : son coût est multiplié par 1 + M.
 NO_APPEAL_MALUS = 0.3
+# Bonus d'un nœud, proportionnel à la part de ses tronçons sans voiture (sentier, escalier).
+CAR_FREE_NODE_BONUS = 0.5
 
 _WATER_LEVEL = 2
 _STREAM_LEVEL = 1
@@ -52,3 +54,30 @@ def edge_appeal(e: Edge) -> float:
 def appeal_factor(e: Edge) -> float:
     """Facteur de coût ≥ 1 : 1 + M × (1 − attrait)."""
     return 1.0 + NO_APPEAL_MALUS * (1.0 - edge_appeal(e))
+
+
+_NO_CAR = frozenset({"car_free", "quasi_car_free", "steps"})
+
+
+def is_car_free_class(e: Edge) -> bool:
+    """Tronçon sans voiture : tout sauf une route (small_road, road, major_road)."""
+    return e.cls in _NO_CAR
+
+
+def node_scores(graph: Graph) -> dict[int, float]:
+    """Note de chaque nœud : attrait moyen des tronçons incidents, plus
+    CAR_FREE_NODE_BONUS × la part de ces tronçons sans voiture. Un seul passage."""
+    total: dict[int, float] = {}
+    car_free: dict[int, int] = {}
+    count: dict[int, int] = {}
+    for eid in graph._members:
+        e = graph.edges[eid]
+        a = edge_appeal(e)
+        free = 1 if is_car_free_class(e) else 0
+        for n in {e.u, e.v}:
+            total[n] = total.get(n, 0.0) + a
+            car_free[n] = car_free.get(n, 0) + free
+            count[n] = count.get(n, 0) + 1
+    return {
+        n: total[n] / c + CAR_FREE_NODE_BONUS * car_free[n] / c for n, c in count.items()
+    }

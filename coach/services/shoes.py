@@ -73,3 +73,36 @@ def refresh_shoes(repo: Repo, garmin: GarminPort) -> Literal["failed", "unchange
         removed,
     )
     return "changed"
+
+
+def shoe_view(shoe: Shoe, links: list[ShoeActivity]) -> dict:
+    """Une paire pour le front ; ses activités triées par date (et identifiant)."""
+    ordered = sorted(links, key=lambda l: (l.date, l.garmin_activity_id))
+    return {
+        "uuid": shoe.uuid,
+        "name": shoe.name,
+        "status": shoe.status,
+        "first_use": shoe.first_use.isoformat() if shoe.first_use else None,
+        "distance_m": shoe.distance_m,
+        "max_distance_m": shoe.max_distance_m,
+        "alert_hidden_level": shoe.alert_hidden_level,
+        "alert_hidden_max_m": shoe.alert_hidden_max_m,
+        "activities": [{"date": l.date.isoformat(), "distance_m": l.distance_m} for l in ordered],
+    }
+
+
+def shoes_view(repo: Repo) -> dict:
+    """Toutes les paires, actives d'abord, puis par nom (même tri que la lecture mobile)."""
+    by_shoe: dict[str, list[ShoeActivity]] = {}
+    for link in repo.shoe_activities():
+        by_shoe.setdefault(link.shoe_uuid, []).append(link)
+    shoes = sorted(repo.shoes(), key=lambda s: (s.status != "active", s.name, s.uuid))
+    return {"shoes": [shoe_view(s, by_shoe.get(s.uuid, [])) for s in shoes]}
+
+
+def hide_alert(repo: Repo, uuid: str, level: int) -> dict | None:
+    """Masque l'alerte d'une paire ; sa vue à jour, ou None si elle est inconnue."""
+    shoe = repo.hide_shoe_alert(uuid, level)
+    if shoe is None:
+        return None
+    return shoe_view(shoe, [l for l in repo.shoe_activities() if l.shoe_uuid == uuid])

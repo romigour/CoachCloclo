@@ -1863,6 +1863,50 @@
         }
       ]
     },
+    "stats_shoes": {
+      "shoes": [
+        {
+          "activities": [
+            {
+              "date": "2026-03-03",
+              "distance_m": 10000.0
+            },
+            {
+              "date": "2026-03-05",
+              "distance_m": 8000.0
+            },
+            {
+              "date": "2026-03-08",
+              "distance_m": 21100.0
+            }
+          ],
+          "alert_hidden_level": 0,
+          "alert_hidden_max_m": null,
+          "distance_m": 172300.0,
+          "first_use": "2026-02-01",
+          "max_distance_m": 344600.0,
+          "name": "Hoka Speedgoat",
+          "status": "active",
+          "uuid": "shoe-active"
+        },
+        {
+          "activities": [
+            {
+              "date": "2025-12-20",
+              "distance_m": 12000.0
+            }
+          ],
+          "alert_hidden_level": 1,
+          "alert_hidden_max_m": null,
+          "distance_m": 742000.0,
+          "first_use": "2025-03-01",
+          "max_distance_m": null,
+          "name": "Asics Novablast 4",
+          "status": "retired",
+          "uuid": "shoe-retired"
+        }
+      ]
+    },
     "status": {
       "cycle": {
         "adjust_due": false,
@@ -2057,6 +2101,9 @@
     },
     "stats_records": {
       "records": []
+    },
+    "stats_shoes": {
+      "shoes": []
     },
     "status": {
       "cycle": null,

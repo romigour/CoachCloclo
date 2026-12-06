@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { loadFixtureDb } from "./testing";
-import { statsActivities, statsRecords } from "./stats";
+import { statsActivities, statsRecords, statsShoes } from "./stats";
 
 const expected = JSON.parse(
   readFileSync(resolve(process.cwd(), "src/lib/turso/__fixtures__/expected.json"), "utf8"),
@@ -15,6 +15,16 @@ describe.each(["active", "between"] as const)("statistiques (%s)", (s) => {
   it("records", async () => {
     expect(await statsRecords(await loadFixtureDb(s))).toEqual(expected[s].stats_records);
   });
+  it("chaussures", async () => {
+    expect(await statsShoes(await loadFixtureDb(s))).toEqual(expected[s].stats_shoes);
+  });
+});
+
+it("chaussures : base sans tables (schéma 6), liste vide sans erreur", async () => {
+  const db = await loadFixtureDb("active");
+  await db.execute("DROP TABLE shoeactivity");
+  await db.execute("DROP TABLE shoe");
+  expect(await statsShoes(db)).toEqual({ shoes: [] });
 });
 
 describe("statsActivities, JSON brut hostile", () => {

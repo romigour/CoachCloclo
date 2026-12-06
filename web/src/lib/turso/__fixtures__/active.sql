@@ -37,7 +37,7 @@ CREATE TABLE appstate (
 	value_json VARCHAR NOT NULL, 
 	PRIMARY KEY ("key")
 );
-INSERT INTO "appstate" VALUES('schema_version','{"v": 6}');
+INSERT INTO "appstate" VALUES('schema_version','{"v": 7}');
 INSERT INTO "appstate" VALUES('history','{"status": "done", "imported": 42, "error": null, "finished_at": "2026-11-10T08:00:00Z"}');
 CREATE TABLE athletesnapshot (
 	id INTEGER NOT NULL, 
@@ -231,10 +231,36 @@ INSERT INTO "session" VALUES(5,1,2,2,'mercredi',NULL,'EF','bike',NULL,'hr','Vél
 INSERT INTO "session" VALUES(6,1,2,3,'samedi',NULL,'EF','run',NULL,'hr','Fartlek','Description de la séance 6.','[{"kind": "warmup", "zone": "Z2", "duration_s": 600}]',NULL,NULL,'todo',NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,0);
 INSERT INTO "session" VALUES(7,1,3,1,'mardi',NULL,'EF','run',NULL,'hr','Dernier footing','Description de la séance 7.','[{"kind": "warmup", "zone": "Z2", "duration_s": 600}]',NULL,NULL,'todo',NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,0);
 INSERT INTO "session" VALUES(8,1,3,2,'dimanche',NULL,'course','run',NULL,'pace','Course objectif','Description de la séance 8.','[{"kind": "active", "zone": "marathon", "distance_m": 21100}]',NULL,NULL,'todo',NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,0);
+CREATE TABLE shoe (
+	uuid VARCHAR NOT NULL, 
+	name VARCHAR NOT NULL, 
+	status VARCHAR NOT NULL, 
+	first_use DATE, 
+	distance_m FLOAT NOT NULL, 
+	max_distance_m FLOAT, 
+	alert_hidden_level INTEGER NOT NULL, 
+	alert_hidden_max_m FLOAT, 
+	PRIMARY KEY (uuid)
+);
+INSERT INTO "shoe" VALUES('shoe-active','Hoka Speedgoat','active','2026-02-01',172300.0,344600.0,0,NULL);
+INSERT INTO "shoe" VALUES('shoe-retired','Asics Novablast 4','retired','2025-03-01',742000.0,NULL,1,NULL);
+CREATE TABLE shoeactivity (
+	id INTEGER NOT NULL, 
+	shoe_uuid VARCHAR NOT NULL, 
+	garmin_activity_id INTEGER NOT NULL, 
+	date DATE NOT NULL, 
+	distance_m FLOAT NOT NULL, 
+	PRIMARY KEY (id)
+);
+INSERT INTO "shoeactivity" VALUES(1,'shoe-active',9001,'2026-03-03',10000.0);
+INSERT INTO "shoeactivity" VALUES(2,'shoe-active',9002,'2026-03-05',8000.0);
+INSERT INTO "shoeactivity" VALUES(3,'shoe-active',9003,'2026-03-08',21100.0);
+INSERT INTO "shoeactivity" VALUES(4,'shoe-retired',8001,'2025-12-20',12000.0);
 CREATE INDEX ix_activity_date ON activity (date);
 CREATE INDEX ix_event_cycle_id ON event (cycle_id);
 CREATE INDEX ix_llmusage_created_at ON llmusage (created_at);
 CREATE INDEX ix_session_cycle_id ON session (cycle_id);
+CREATE INDEX ix_shoeactivity_shoe_uuid ON shoeactivity (shoe_uuid);
 CREATE UNIQUE INDEX ix_activity_garmin_activity_id ON activity (garmin_activity_id);
 CREATE UNIQUE INDEX ix_activitylaps_activity_id ON activitylaps (activity_id);
 CREATE UNIQUE INDEX ix_race_activity_id ON race (activity_id);

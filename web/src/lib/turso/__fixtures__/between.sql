@@ -26,7 +26,7 @@ CREATE TABLE appstate (
 	value_json VARCHAR NOT NULL, 
 	PRIMARY KEY ("key")
 );
-INSERT INTO "appstate" VALUES('schema_version','{"v": 6}');
+INSERT INTO "appstate" VALUES('schema_version','{"v": 7}');
 CREATE TABLE athletesnapshot (
 	id INTEGER NOT NULL, 
 	date DATE NOT NULL, 
@@ -195,10 +195,30 @@ CREATE TABLE session (
 	lap_manual BOOLEAN NOT NULL, 
 	PRIMARY KEY (id)
 );
+CREATE TABLE shoe (
+	uuid VARCHAR NOT NULL, 
+	name VARCHAR NOT NULL, 
+	status VARCHAR NOT NULL, 
+	first_use DATE, 
+	distance_m FLOAT NOT NULL, 
+	max_distance_m FLOAT, 
+	alert_hidden_level INTEGER NOT NULL, 
+	alert_hidden_max_m FLOAT, 
+	PRIMARY KEY (uuid)
+);
+CREATE TABLE shoeactivity (
+	id INTEGER NOT NULL, 
+	shoe_uuid VARCHAR NOT NULL, 
+	garmin_activity_id INTEGER NOT NULL, 
+	date DATE NOT NULL, 
+	distance_m FLOAT NOT NULL, 
+	PRIMARY KEY (id)
+);
 CREATE INDEX ix_activity_date ON activity (date);
 CREATE INDEX ix_event_cycle_id ON event (cycle_id);
 CREATE INDEX ix_llmusage_created_at ON llmusage (created_at);
 CREATE INDEX ix_session_cycle_id ON session (cycle_id);
+CREATE INDEX ix_shoeactivity_shoe_uuid ON shoeactivity (shoe_uuid);
 CREATE UNIQUE INDEX ix_activity_garmin_activity_id ON activity (garmin_activity_id);
 CREATE UNIQUE INDEX ix_activitylaps_activity_id ON activitylaps (activity_id);
 CREATE UNIQUE INDEX ix_race_activity_id ON race (activity_id);

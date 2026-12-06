@@ -1,5 +1,6 @@
-// Ports de `get_stats_activities`, `get_stats_records` (coach/api/app.py) et `stat_row` (coach/stats/normalize.py).
-import type { Family, PersonalRecord, RaceInfo, StatActivity } from "../api";
+// Ports de `get_stats_activities`, `get_stats_records`, `get_stats_shoes` (coach/api/app.py), de `stat_row`
+// (coach/stats/normalize.py) et de `shoes_view` (coach/services/shoes.py).
+import type { Family, PersonalRecord, RaceInfo, Shoe, ShoeActivity, StatActivity } from "../api";
 import type { Db } from "./db";
 
 type Row = Record<string, unknown>;
@@ -115,6 +116,42 @@ export async function statsRecords(db: Db): Promise<{ records: PersonalRecord[] 
       value: Number(r.value),
       garmin_activity_id: intOrNull(r.garmin_activity_id),
       date: strOrNull(r.date),
+    })),
+  };
+}
+
+const SHOES_SQL = `SELECT uuid, name, status, first_use, distance_m, max_distance_m, alert_hidden_level, alert_hidden_max_m
+FROM shoe ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, name, uuid`;
+const SHOE_LINKS_SQL = `SELECT shoe_uuid, date, distance_m FROM shoeactivity ORDER BY shoe_uuid, date, garmin_activity_id`;
+
+/** Port de `shoes_view`. Base d'avant les chaussures (schéma 6, tables absentes) : liste vide. */
+export async function statsShoes(db: Db): Promise<{ shoes: Shoe[] }> {
+  let shoes: Row[];
+  let links: Row[];
+  try {
+    shoes = (await db.execute(SHOES_SQL)).rows;
+    links = (await db.execute(SHOE_LINKS_SQL)).rows;
+  } catch (e) {
+    if (e instanceof Error && /no such table/i.test(e.message)) return { shoes: [] };
+    throw e;
+  }
+  const byShoe = new Map<string, ShoeActivity[]>();
+  for (const l of links) {
+    const list = byShoe.get(String(l.shoe_uuid)) ?? [];
+    list.push({ date: String(l.date), distance_m: Number(l.distance_m) });
+    byShoe.set(String(l.shoe_uuid), list);
+  }
+  return {
+    shoes: shoes.map((r) => ({
+      uuid: String(r.uuid),
+      name: String(r.name),
+      status: r.status === "retired" ? "retired" : "active",
+      first_use: strOrNull(r.first_use),
+      distance_m: Number(r.distance_m),
+      max_distance_m: finiteCol(r.max_distance_m),
+      alert_hidden_level: Number(r.alert_hidden_level) as Shoe["alert_hidden_level"],
+      alert_hidden_max_m: finiteCol(r.alert_hidden_max_m),
+      activities: byShoe.get(String(r.uuid)) ?? [],
     })),
   };
 }

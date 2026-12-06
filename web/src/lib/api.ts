@@ -206,6 +206,21 @@ export type StatActivity = {
   active_calories: number | null;
 };
 
+export type ShoeActivity = { date: string; distance_m: number };
+
+/** Paire de chaussures Garmin (`GET /api/stats/shoes`), avec le masquage de son alerte. */
+export type Shoe = {
+  uuid: string;
+  name: string;
+  status: "active" | "retired";
+  first_use: string | null;
+  distance_m: number;
+  max_distance_m: number | null;
+  alert_hidden_level: 0 | 1 | 2;
+  alert_hidden_max_m: number | null;
+  activities: ShoeActivity[];
+};
+
 export type PersonalRecord = {
   kind: "1k" | "1mile" | "5k" | "10k" | "half" | "marathon" | "longest_run";
   value: number;
@@ -854,6 +869,11 @@ const rawApi = {
     if (READONLY) return (await import("./turso")).statsRecords();
     return get<{ records: PersonalRecord[] }>("/stats/records");
   },
+  statsShoes: async (): Promise<{ shoes: Shoe[] }> => {
+    if (READONLY) return (await import("./turso")).statsShoes();
+    return get<{ shoes: Shoe[] }>("/stats/shoes");
+  },
+  hideShoeAlert: (uuid: string, level: 1 | 2) => post<Shoe>(`/shoes/${encodeURIComponent(uuid)}/hide`, { level }),
   saveRace: (activityId: number, race: Partial<RaceInfo>) => request<StatActivity>("PUT", `/races/${activityId}`, race),
   removeRace: (activityId: number) => del<{ status: string }>(`/races/${activityId}`),
   createEvent: (body: EventInput) => post<EventResult>("/cycle/events", body),
@@ -900,7 +920,7 @@ const rawApi = {
 
 /** Lectures servies par Turso et lectures sans objet (null) : tout le reste est refusé en lecture seule. */
 const READONLY_OK = new Set<string>([
-  "status", "plan", "racePlan", "events", "activities", "trailActivities", "zones", "statsActivities", "statsRecords",
+  "status", "plan", "racePlan", "events", "activities", "trailActivities", "zones", "statsActivities", "statsRecords", "statsShoes",
   "setupStatus", "update", "lan",
 ]);
 

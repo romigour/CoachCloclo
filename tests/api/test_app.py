@@ -25,10 +25,13 @@ from coach.garmin.port import (
     Metrics,
     NightRest,
     PersonalRecordSummary,
+    ShoeActivitySummary,
+    ShoeSummary,
 )
 from coach.llm.provider import FakeLLMProvider, LLMError, LLMUsageLimit
 from coach.plan.models import Activity, AthleteSnapshot, LlmUsage, Race
 from coach.services.history import HistoryState, save_state
+from coach.services.shoes import refresh_shoes
 from coach.services.sync import add_pending_done, load_sync_state
 from tests.llm.factories import make_plan, valid_plan_json
 from coach.plan.repo import Repo, SchemaTooNew, make_engine, prepare_engine
@@ -1397,6 +1400,35 @@ def test_records_endpoint(make_client, repo):
     repo.replace_records([PersonalRecord(kind="5k", value=1200.0, garmin_activity_id=7, date=date(2026, 1, 1))])
     r = make_client().get("/api/stats/records").json()
     assert r == {"records": [{"kind": "5k", "value": 1200.0, "garmin_activity_id": 7, "date": "2026-01-01"}]}
+
+
+def _seed_shoes(repo):
+    refresh_shoes(repo, FakeGarminClient(
+        shoes=[ShoeSummary(uuid="a", name="Hoka Speedgoat", status="active", first_use=date(2026, 8, 25),
+                           distance_m=318696.7, max_distance_m=344600.0),
+               ShoeSummary(uuid="r", name="Asics Novablast 4", status="retired", distance_m=742000.0)],
+        shoe_activities={"a": [ShoeActivitySummary(garmin_activity_id=1, date=date(2026, 12, 1), distance_m=10000.0)]}))
+
+
+def test_stats_shoes_lists_pairs_with_activities(make_client, repo):
+    _seed_shoes(repo)
+    shoes = make_client().get("/api/stats/shoes").json()["shoes"]
+    assert [s["uuid"] for s in shoes] == ["a", "r"]
+    assert shoes[0] == {
+        "uuid": "a", "name": "Hoka Speedgoat", "status": "active", "first_use": "2026-08-25",
+        "distance_m": 318696.7, "max_distance_m": 344600.0, "alert_hidden_level": 0,
+        "alert_hidden_max_m": None, "activities": [{"date": "2026-12-01", "distance_m": 10000.0}],
+    }
+    assert shoes[1]["max_distance_m"] is None and shoes[1]["first_use"] is None
+
+
+def test_hide_shoe_alert(make_client, repo):
+    _seed_shoes(repo)
+    r = make_client().post("/api/shoes/a/hide", json={"level": 1})
+    assert r.status_code == 200 and r.json()["alert_hidden_level"] == 1
+    assert r.json()["alert_hidden_max_m"] == 344600.0
+    assert make_client().post("/api/shoes/zz/hide", json={"level": 1}).status_code == 404
+    assert make_client().post("/api/shoes/a/hide", json={"level": 3}).status_code == 422
 
 
 def test_stats_activities_tolerates_nan_in_raw_json(make_client, repo):

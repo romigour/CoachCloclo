@@ -29,6 +29,7 @@ vi.mock("./lib/turso", () => {
     normalizeHost: (u: string) => u.replace(/^libsql:\/\//, ""),
     statsActivities: async () => over.stats ?? f.stats_activities,
     statsRecords: async () => f.stats_records,
+    statsShoes: async () => f.stats_shoes,
   };
 });
 

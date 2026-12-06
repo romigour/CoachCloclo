@@ -84,6 +84,7 @@ from coach.services.goals import (
 )
 from coach.services.cycles import NextCycleInput, prepare_next_cycle
 from coach.services.llm_usage import usage_summary
+from coach.services.shoes import hide_alert, shoes_view
 from coach.services.plans import PlanSettingsUpdate, accept_plan, generate_plan, update_plan_settings
 from coach.analysis.race_plan import RaceSettings
 from coach.services import race_strategy
@@ -201,6 +202,10 @@ class CloudBody(BaseModel):
     url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     token: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     replace_local: bool = False
+
+
+class HideShoeBody(BaseModel):
+    level: Literal[1, 2]
 
 
 class RaceBody(BaseModel):
@@ -1177,6 +1182,17 @@ def create_app(
                 for r in repo.records()
             ]
         }
+
+    @api.get("/stats/shoes")
+    def get_stats_shoes(repo: RepoDep):
+        return shoes_view(repo)
+
+    @api.post("/shoes/{uuid}/hide")
+    def post_hide_shoe(uuid: str, body: HideShoeBody, repo: RepoDep):
+        view = hide_alert(repo, uuid, body.level)
+        if view is None:
+            return _error(404, "not_found", "Paire introuvable")
+        return view
 
     def _race_row(repo: Repo, activity_id: int) -> dict:
         race = next((r for r in repo.races() if r.activity_id == activity_id), None)

@@ -30,6 +30,8 @@ from coach.plan.models import (
     Proposal,
     Race,
     Session,
+    Shoe,
+    ShoeActivity,
 )
 from coach.plan.repo import Repo, make_engine
 from coach.services import race_strategy
@@ -196,6 +198,27 @@ def _build_active(repo: Repo) -> None:
         PersonalRecord(id=1, kind="5k", value=1350.0, garmin_activity_id=9001, date=date(2026, 3, 3)),
         PersonalRecord(id=2, kind="longest_run", value=21100.0, garmin_activity_id=None, date=None),
     ])
+    # chaussures : une paire active sous 90 % de son seuil (pas de bandeau), une retirée masquée
+    repo.save_shoes(
+        [
+            Shoe(uuid="shoe-active", name="Hoka Speedgoat", status="active", first_use=date(2026, 2, 1),
+                 distance_m=172300.0, max_distance_m=344600.0),
+            Shoe(uuid="shoe-retired", name="Asics Novablast 4", status="retired", first_use=date(2025, 3, 1),
+                 distance_m=742000.0, max_distance_m=None, alert_hidden_level=1, alert_hidden_max_m=None),
+        ],
+        {
+            "shoe-active": [
+                ShoeActivity(shoe_uuid="shoe-active", garmin_activity_id=9001, date=date(2026, 3, 3), distance_m=10000.0),
+                ShoeActivity(shoe_uuid="shoe-active", garmin_activity_id=9002, date=date(2026, 3, 5), distance_m=8000.0),
+                ShoeActivity(shoe_uuid="shoe-active", garmin_activity_id=9003, date=date(2026, 3, 8), distance_m=21100.0),
+            ],
+            "shoe-retired": [
+                ShoeActivity(shoe_uuid="shoe-retired", garmin_activity_id=8001, date=date(2025, 12, 20),
+                             distance_m=12000.0),
+            ],
+        },
+        [],
+    )
     repo.set_state("history", {"status": "done", "imported": 42, "error": None,
                                "finished_at": "2026-11-10T08:00:00Z"})
     _build_race_strategies(repo)
@@ -283,6 +306,7 @@ def _responses(path: Path) -> dict:
         "zones": get("/api/zones"),
         "stats_activities": get("/api/stats/activities"),
         "stats_records": get("/api/stats/records"),
+        "stats_shoes": get("/api/stats/shoes"),
         "race": {str(g["id"]): get(f"/api/goals/{g['id']}/race-plan") for g in plan["goals"]},
     }
     repo.engine.dispose()

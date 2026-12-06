@@ -7,7 +7,7 @@ export type Db = {
   execute(stmt: string | { sql: string; args: Arg[] }): Promise<{ rows: Record<string, unknown>[] }>;
 };
 
-const KNOWN_SCHEMA = 6; // 6 : lap manuel des séances (session.lap_manual)
+const KNOWN_SCHEMA = 7; // 7 : chaussures (tables shoe et shoeactivity)
 
 const MESSAGES = {
   auth: "Jeton Turso refusé",

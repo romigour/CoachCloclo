@@ -1,12 +1,13 @@
 """OSM : requête Overpass, classification des voies, profils de coût, forêts."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
 
 from coach.parcours.models import ZoneUnavailable
+from coach.parcours.poi import Poi, poi_from_element
 
 CostClass = Literal[
     "car_free", "quasi_car_free", "small_road", "road", "major_road", "steps"
@@ -125,8 +126,12 @@ def no_waypoint(tags: dict[str, str]) -> bool:
     )
 
 
+_LOISIRS_VERTS = "park|garden|nature_reserve"
+
+
 def overpass_query(south: float, west: float, north: float, east: float) -> str:
-    """Requête Overpass : voies `highway` (ids de nœuds + géométrie) et forêts."""
+    """Requête Overpass en trois blocs : voies, forêts, parcs et eau (géométrie) ;
+    points d'intérêt (étiquettes et centre) ; itinéraires de randonnée (membres)."""
     bbox = f"{south:.6f},{west:.6f},{north:.6f},{east:.6f}"
     return (
         "[out:json][timeout:90];("
@@ -135,7 +140,26 @@ def overpass_query(south: float, west: float, north: float, east: float) -> str:
         f'way["natural"="wood"]({bbox});'
         f'relation["type"="multipolygon"]["landuse"="forest"]({bbox});'
         f'relation["type"="multipolygon"]["natural"="wood"]({bbox});'
+        f'way["leisure"~"^({_LOISIRS_VERTS})$"]({bbox});'
+        f'relation["type"="multipolygon"]["leisure"~"^({_LOISIRS_VERTS})$"]({bbox});'
+        f'way["waterway"~"^(river|canal|stream|riverbank)$"]({bbox});'
+        f'way["natural"~"^(water|coastline)$"]({bbox});'
+        f'relation["type"="multipolygon"]["natural"="water"]({bbox});'
         ");out body geom;"
+        "("
+        f'nwr["tourism"~"^(viewpoint|attraction|artwork)$"]({bbox});'
+        f'nwr["natural"~"^(peak|waterfall|cave_entrance)$"]({bbox});'
+        f'nwr["historic"~"^(castle|fort|manor|ruins|archaeological_site|monument|memorial)$"]({bbox});'
+        f'nwr["man_made"="lighthouse"]({bbox});'
+        f'nwr["man_made"="tower"]["tower:type"="observation"]({bbox});'
+        f'nwr["amenity"="place_of_worship"]({bbox});'
+        f'nwr["building"~"^(church|chapel|cathedral)$"]({bbox});'
+        f'nwr["natural"="tree"]["denotation"="natural_monument"]({bbox});'
+        f'nwr["natural"="tree"]["wikidata"]({bbox});'
+        f'nwr["leisure"="garden"]({bbox});'
+        f'nwr["man_made"="bridge"]["wikidata"]({bbox});'
+        ");out tags center;"
+        f'relation["route"~"^(hiking|foot)$"]({bbox});out body;'
     )
 
 
@@ -151,6 +175,16 @@ class OsmWay:
 class OsmData:
     ways: list[OsmWay]
     forests: list[list[tuple[float, float]]]  # anneaux extérieurs (lat, lon)
+    parks: list[list[tuple[float, float]]] = field(default_factory=list)  # anneaux
+    # river, canal, coastline
+    water_lines: list[list[tuple[float, float]]] = field(default_factory=list)
+    streams: list[list[tuple[float, float]]] = field(default_factory=list)  # waterway=stream
+    # natural=water, waterway=riverbank
+    water_rings: list[list[tuple[float, float]]] = field(default_factory=list)
+    hiking_ways: set[int] = field(default_factory=set)  # ids des ways d'un itinéraire
+    pois: list[Poi] = field(default_factory=list)
+    # False si un carreau à l'ancien format (sans parcs, eau ni points d'intérêt) a servi
+    complete: bool = True
 
 
 def _coords(geometry: list[dict]) -> list[tuple[float, float]]:
@@ -159,6 +193,14 @@ def _coords(geometry: list[dict]) -> list[tuple[float, float]]:
 
 def _est_foret(tags: dict[str, str]) -> bool:
     return tags.get("landuse") == "forest" or tags.get("natural") == "wood"
+
+
+def _est_parc(tags: dict[str, str]) -> bool:
+    return tags.get("leisure") in _LOISIRS_VERTS.split("|")
+
+
+def _est_plan_d_eau(tags: dict[str, str]) -> bool:
+    return tags.get("natural") == "water" or tags.get("waterway") == "riverbank"
 
 
 def _joindre_anneaux(
@@ -190,19 +232,39 @@ def _joindre_anneaux(
     return anneaux
 
 
+def _ajouter_surface_ou_eau(
+    data: OsmData, tags: dict[str, str], coords: list[tuple[float, float]]
+) -> None:
+    """Classe un way hors voirie : forêt, parc, plan d'eau, cours d'eau ou côte."""
+    ferme = len(coords) >= 4 and coords[0] == coords[-1]
+    if _est_foret(tags) and ferme:
+        data.forests.append(coords)
+    if _est_parc(tags) and ferme:
+        data.parks.append(coords)
+    if _est_plan_d_eau(tags):
+        if ferme:
+            data.water_rings.append(coords)
+    elif len(coords) >= 2:
+        if tags.get("waterway") in ("river", "canal") or tags.get("natural") == "coastline":
+            data.water_lines.append(coords)
+        elif tags.get("waterway") == "stream":
+            data.streams.append(coords)
+
+
 def parse_overpass(payload: dict) -> OsmData:
-    """Extrait les voies praticables et les anneaux de forêt d'une réponse Overpass.
+    """Extrait voies, forêts, parcs, eau, itinéraires de randonnée et points d'intérêt.
 
     Une réponse tronquée par Overpass (délai ou mémoire dépassés, signalés par un
     `remark` « runtime error » malgré un HTTP 200) lève ZoneUnavailable.
     """
     if "runtime error" in str(payload.get("remark") or ""):
         raise ZoneUnavailable(SATURE)
-    ways: list[OsmWay] = []
-    forests: list[list[tuple[float, float]]] = []
+    data = OsmData([], [])
+    vus: set[str] = set()
     for el in payload.get("elements", []):
         tags = el.get("tags") or {}
-        if el.get("type") == "way":
+        kind = el.get("type")
+        if kind == "way":
             geometry = el.get("geometry") or []
             if any(p is None for p in geometry):
                 continue  # point hors de l'emprise demandée ou géométrie incomplète
@@ -210,17 +272,35 @@ def parse_overpass(payload: dict) -> OsmData:
             if "highway" in tags:
                 coherent = len(el.get("nodes", [])) == len(coords)
                 if classify(tags) is not None and len(coords) >= 2 and coherent:
-                    ways.append(OsmWay(el["id"], list(el.get("nodes", [])), coords, tags))
-            elif _est_foret(tags) and len(coords) >= 4 and coords[0] == coords[-1]:
-                forests.append(coords)
-        elif el.get("type") == "relation" and _est_foret(tags):
-            segments = [
-                _coords(m["geometry"])
-                for m in el.get("members", [])
-                if m.get("role") == "outer" and m.get("geometry")
-            ]
-            forests.extend(_joindre_anneaux(segments))
-    return OsmData(ways, forests)
+                    data.ways.append(OsmWay(el["id"], list(el.get("nodes", [])), coords, tags))
+            else:
+                _ajouter_surface_ou_eau(data, tags, coords)
+        elif kind == "relation":
+            if tags.get("route") in ("hiking", "foot"):
+                data.hiking_ways.update(
+                    m["ref"]
+                    for m in el.get("members", [])
+                    if m.get("type") == "way" and "ref" in m
+                )
+            if _est_foret(tags) or _est_parc(tags) or _est_plan_d_eau(tags):
+                segments = [
+                    _coords(m["geometry"])
+                    for m in el.get("members", [])
+                    if m.get("role") == "outer" and m.get("geometry")
+                ]
+                anneaux = _joindre_anneaux(segments)
+                if _est_foret(tags):
+                    data.forests.extend(anneaux)
+                if _est_parc(tags):
+                    data.parks.extend(anneaux)
+                if _est_plan_d_eau(tags):
+                    data.water_rings.extend(anneaux)
+        # Un point d'intérêt vient d'un nœud ou d'un élément portant `center`.
+        poi = poi_from_element(el)
+        if poi is not None and poi.osm_id not in vus:
+            vus.add(poi.osm_id)
+            data.pois.append(poi)
+    return data
 
 
 # Côté (degrés) des cellules de l'index des forêts : grille des boîtes englobantes et

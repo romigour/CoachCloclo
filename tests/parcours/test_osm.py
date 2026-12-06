@@ -3,6 +3,7 @@ import pytest
 from coach.parcours.osm import (
     PROFILES,
     ForestIndex,
+    OsmData,
     classify,
     is_roadside_tagged,
     no_waypoint,
@@ -10,6 +11,7 @@ from coach.parcours.osm import (
     parse_overpass,
 )
 from coach.parcours.models import ZoneUnavailable
+from tests.parcours.factories import node_el, ring, way_el
 
 
 @pytest.mark.parametrize(
@@ -215,3 +217,94 @@ def test_forest_index_large_polygon_spanning_many_cells():
 )
 def test_no_waypoint(tags, expected):
     assert no_waypoint(tags) is expected
+
+
+def test_overpass_query_asks_pois_water_parks_hiking():
+    q = overpass_query(48.6, 6.1, 48.7, 6.2)
+    assert "out tags center;" in q and 'relation["route"~"^(hiking|foot)$"]' in q
+    assert '"waterway"' in q and '"leisure"' in q and "coastline" in q
+
+
+def _payload_v1() -> dict:
+    return {
+        "elements": [
+            way_el(1, [(0, 0), (100, 0)], {"highway": "path"}) | {"nodes": [1, 2]},
+            way_el(2, [(0, 0), (500, 0), (500, 500), (0, 500), (0, 0)], {"landuse": "forest"}),
+        ]
+    }
+
+
+def _new_elements() -> list[dict]:
+    square = [(0, 0), (500, 0), (500, 500), (0, 500), (0, 0)]
+    return [
+        way_el(20, [(0, 0), (900, 0)], {"waterway": "river"}),
+        way_el(21, [(0, 10), (900, 10)], {"waterway": "stream"}),
+        way_el(22, square, {"natural": "water"}),
+        way_el(23, [(0, 20), (900, 20)], {"natural": "coastline"}),
+        way_el(24, square, {"leisure": "park"}),
+        {
+            "type": "relation",
+            "id": 25,
+            "tags": {"type": "multipolygon", "leisure": "nature_reserve"},
+            "members": [
+                {
+                    "type": "way",
+                    "ref": 26,
+                    "role": "outer",
+                    "geometry": [{"lat": a, "lon": o} for a, o in ring(square)],
+                }
+            ],
+        },
+        {
+            "type": "relation",
+            "id": 30,
+            "tags": {"type": "route", "route": "hiking"},
+            "members": [
+                {"type": "way", "ref": 10, "role": ""},
+                {"type": "way", "ref": 11, "role": ""},
+                {"type": "node", "ref": 5, "role": "guidepost"},
+            ],
+        },
+        node_el(100, 50, 50, {"tourism": "viewpoint"}),
+        way_el(200, [(10, 10)], {"historic": "castle", "name": "Château"}, center=True),
+    ]
+
+
+def test_parse_extracts_water_parks_hiking_pois():
+    data = parse_overpass({"elements": _new_elements()})
+    assert data.hiking_ways == {10, 11}
+    assert len(data.water_lines) == 2 and len(data.streams) == 1 and len(data.water_rings) == 1
+    assert len(data.parks) == 2
+    assert {p.osm_id for p in data.pois} == {"n100", "w200"}
+    assert data.complete is True
+
+
+def test_center_elements_never_become_paths():
+    road = {"highway": "pedestrian", "tourism": "attraction", "name": "Place"}
+    payload = {
+        "elements": [
+            way_el(300, [(0, 0), (100, 0)], road) | {"nodes": [1, 2]},
+            way_el(300, [(0, 0), (100, 0)], road, center=True),
+        ]
+    }
+    data = parse_overpass(payload)
+    assert [w.id for w in data.ways] == [300]
+    assert [p.osm_id for p in data.pois] == ["w300"]
+
+
+def test_pois_deduplicated_by_id():
+    el = node_el(7, 0, 0, {"tourism": "viewpoint"})
+    assert len(parse_overpass({"elements": [el, el]}).pois) == 1
+
+
+def test_new_elements_do_not_change_ways_and_forests():
+    old = parse_overpass(_payload_v1())
+    new = parse_overpass({"elements": _payload_v1()["elements"] + _new_elements()})
+    assert [w.id for w in new.ways] == [w.id for w in old.ways] and new.forests == old.forests
+    assert len(old.forests) == 1
+
+
+def test_osmdata_positional_construction_keeps_defaults():
+    data = OsmData([], [])
+    assert data.parks == [] and data.pois == [] and data.hiking_ways == set()
+    assert data.complete is True

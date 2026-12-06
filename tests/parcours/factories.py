@@ -226,3 +226,34 @@ def mixed_grid_osm(
             tags = None if i % 2 else road
             ways.append(way(len(ways) + 1, nodes, coords, tags))
     return OsmData(ways, [])
+
+
+# -- éléments Overpass bruts -----------------------------------------------------
+
+
+def ring(xys: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Anneau fermé en (lat, lon) à partir de points (x, y) en mètres."""
+    pts = [pt(x, y) for x, y in xys]
+    return pts if pts[0] == pts[-1] else [*pts, pts[0]]
+
+
+def node_el(id: int, x: float, y: float, tags: dict[str, str] | None = None) -> dict:
+    """Nœud Overpass (type node, lat/lon) à (x, y) m de ORIGIN."""
+    lat, lon = pt(x, y)
+    return {"type": "node", "id": id, "lat": lat, "lon": lon, "tags": dict(tags or {})}
+
+
+def way_el(
+    id: int,
+    xys: list[tuple[float, float]],
+    tags: dict[str, str] | None = None,
+    center: bool = False,
+) -> dict:
+    """Way Overpass : avec sa géométrie (`out geom`), ou le seul `center` (`out center`)."""
+    el: dict = {"type": "way", "id": id, "tags": dict(tags or {})}
+    if center:
+        lat, lon = pt(*xys[0])
+        el["center"] = {"lat": lat, "lon": lon}
+    else:
+        el["geometry"] = [{"lat": a, "lon": o} for a, o in (pt(x, y) for x, y in xys)]
+    return el

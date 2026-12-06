@@ -23,7 +23,8 @@ rayon_km = 15                # demi-côté du carré couvert, de 0 (exclu) à 50
 - Sur une pull request qui touche `cartes/packs/*.toml` : `coach parcours-pack-check <fichier>`
   valide le format, le nom et l'absence de chevauchement.
 - Après la fusion : `coach parcours-pack --spec <fichier>` construit le zip et met à jour
-  `catalogue.json`, puis les publie dans la release `cartes`.
+  `catalogue.json`, puis les publie dans la release `cartes`. À chaque republication,
+  l'ancien zip du même pack est retiré de la release.
 
 ## Proposer un pack sans l'app
 

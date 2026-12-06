@@ -23,6 +23,7 @@ from coach.parcours.packs import (
     pack_bbox,
     pack_members,
     parse_catalogue,
+    replaced_file,
 )
 from coach.parcours.zone import ZoneStore, carreaux, default_store, elevation_keys
 from tests.parcours.test_zone import FakeDownloader
@@ -97,6 +98,19 @@ def test_merge_catalogue_replaces_same_nom():
     assert [p.id for p in parse_catalogue(merge_catalogue(None, new))] == ["nancy-2026-12"]
 
 
+def test_replaced_file_same_name_other_file():
+    ancien = PackInfo("nancy-2026-12", "Nancy", (1, 2, 3, 4), "nancy-2026-12.zip", 1, "a", "2026-12-01")
+    nouveau = PackInfo("nancy-2026-12-06", "Nancy", (1, 2, 3, 4), "nancy-2026-12-06.zip", 1, "b", "2026-12-06")
+    autre = PackInfo("metz-2026-12-06", "Metz", (1, 2, 3, 4), "metz-2026-12-06.zip", 1, "c", "2026-12-06")
+    publie = {"version": 1, "packs": [ancien.to_json()]}
+    assert replaced_file(publie, nouveau) == "nancy-2026-12.zip"
+    assert replaced_file(publie, ancien) is None
+    assert replaced_file(publie, autre) is None
+    assert replaced_file(None, nouveau) is None
+    assert replaced_file({"version": 2, "packs": [ancien.to_json()]}, nouveau) is None
+    assert replaced_file("illisible", nouveau) is None
+
+
 def test_parse_catalogue_rejects_bad_entries():
     good = PackInfo("a-2026-12", "A", (1, 2, 3, 4), "a.zip", 1, "x", "2026-12-01").to_json()
     bad = dict(good, fichier="../evil.zip")
@@ -146,6 +160,33 @@ def test_cli_parcours_pack(tmp_path, monkeypatch):
     info = parse_catalogue(json.loads((sortie / "catalogue.json").read_text(encoding="utf-8")))[0]
     assert (sortie / info.fichier).is_file()
     assert info.sha256 in r.output and "Mo" in r.output
+
+
+def _cli_pack_publie(tmp_path, monkeypatch, publie):
+    monkeypatch.setattr(zone, "HttpDownloader", lambda **kw: FakeDownloader())
+    monkeypatch.setattr(packs, "fetch_catalogue", lambda repo=None, strict=False: publie)
+    sortie = tmp_path / "out"
+    sortie.mkdir()
+    (sortie / "remplace.txt").write_text("perime.zip", encoding="utf-8")
+    r = CliRunner().invoke(
+        cli.app,
+        ["parcours-pack", "nancy", "--centre", "48.6921,6.1844", "--rayon-km", "3",
+         "--sortie", str(sortie)],
+    )
+    return r, sortie
+
+
+def test_cli_parcours_pack_writes_remplace(tmp_path, monkeypatch):
+    ancien = PackInfo("nancy-2020-01-01", "Nancy", (1, 2, 3, 4), "nancy-2020-01-01.zip", 1, "a", "2020-01-01")
+    r, sortie = _cli_pack_publie(tmp_path, monkeypatch, {"version": 1, "packs": [ancien.to_json()]})
+    assert r.exit_code == 0, r.output
+    assert (sortie / "remplace.txt").read_bytes() == b"nancy-2020-01-01.zip"
+
+
+def test_cli_parcours_pack_removes_stale_remplace(tmp_path, monkeypatch):
+    r, sortie = _cli_pack_publie(tmp_path, monkeypatch, None)
+    assert r.exit_code == 0, r.output
+    assert not (sortie / "remplace.txt").exists()
 
 
 def _cli_pack(tmp_path, monkeypatch, reponse):

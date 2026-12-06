@@ -264,6 +264,15 @@ def merge_catalogue(existing: dict | None, info: PackInfo) -> dict:
     }
 
 
+def replaced_file(existing: dict | None, info: PackInfo) -> str | None:
+    """Fichier de l'entrée de même nom du catalogue publié, s'il diffère de celui de
+    `info` : le zip que la republication remplace et qu'il faut retirer de la release."""
+    for p in parse_catalogue(existing):
+        if p.nom == info.nom and p.fichier != info.fichier:
+            return p.fichier
+    return None
+
+
 def fetch_catalogue(repo: str | None = None, strict: bool = False) -> dict | None:
     """Catalogue publié, ou None s'il n'existe pas encore ou si GitHub ne répond pas.
 

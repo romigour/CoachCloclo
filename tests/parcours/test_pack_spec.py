@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from coach.parcours.pack_spec import PackSpec, check_spec, load_spec
@@ -54,3 +56,17 @@ def test_depot_nancy_toml_valide():
     p = Path(__file__).parents[2] / "cartes" / "packs" / "nancy.toml"
     assert load_spec(p) == PackSpec("nancy", *NANCY)
     assert check_spec(load_spec(p), p, []) == []
+
+
+def test_brest_spec_is_valid():
+    spec = load_spec(Path("cartes/packs/brest.toml"))
+    assert (spec.nom, spec.rayon_km) == ("brest", 30)
+    # Catalogue publié actuel (Brest et Nancy) : republier Brest est une mise à jour.
+    nancy = load_spec(Path("cartes/packs/nancy.toml"))
+    publie = [
+        PackInfo("brest-2026-12", "Brest", pack_bbox(spec.lat, spec.lon, spec.rayon_km),
+                 "brest-2026-12.zip", 1, "0" * 64, "2026-12-01"),
+        PackInfo("nancy-2026-12", "Nancy", pack_bbox(nancy.lat, nancy.lon, nancy.rayon_km),
+                 "nancy-2026-12.zip", 1, "0" * 64, "2026-12-01"),
+    ]
+    assert check_spec(spec, Path("cartes/packs/brest.toml"), publie) == []

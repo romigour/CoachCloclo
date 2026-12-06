@@ -95,8 +95,12 @@ jobs:
           while IFS= read -r -u3 f; do
             echo "::group::$f"
             # seuls le zip de ce pack et le catalogue fraîchement fusionné sont envoyés
-            rm -f dist/cartes/*.zip dist/cartes/catalogue.json
+            rm -f dist/cartes/*.zip dist/cartes/catalogue.json dist/cartes/remplace.txt
             uv run coach parcours-pack --spec "$f" --sortie dist/cartes </dev/null               || { echo "::error file=$f::Échec de la construction du pack : $f"; exit 1; }
             gh release upload cartes dist/cartes/*.zip dist/cartes/catalogue.json --clobber </dev/null               || { echo "::error file=$f::Échec de l'envoi du pack : $f"; exit 1; }
+            # le zip remplacé (même pack, autre date) est retiré de la release ; un échec n'arrête pas le job
+            if [ -s dist/cartes/remplace.txt ]; then
+              gh release delete-asset cartes "$(cat dist/cartes/remplace.txt)" --yes </dev/null                 || echo "::warning file=$f::Ancien zip non supprimé de la release : $(cat dist/cartes/remplace.txt)"
+            fi
             echo "::endgroup::"
           done 3<<< "$fichiers"

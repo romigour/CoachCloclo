@@ -228,6 +228,12 @@ def parcours_pack(
         typer.echo(f"{e}. Rien n'est écrit : le catalogue publié serait écrasé.")
         raise typer.Exit(1)
     catalogue = packs.merge_catalogue(publie, info)
+    # Zip de la même ville qu'un nouvel id remplace : la CI le retire de la release.
+    remplace = packs.replaced_file(publie, info)
+    if remplace is not None:
+        (sortie / "remplace.txt").write_text(remplace, encoding="utf-8")
+    else:
+        (sortie / "remplace.txt").unlink(missing_ok=True)
     (sortie / packs.CATALOGUE_FILE).write_text(
         json.dumps(catalogue, ensure_ascii=False, indent=1), encoding="utf-8"
     )

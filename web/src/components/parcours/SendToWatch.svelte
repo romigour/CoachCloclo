@@ -1,66 +1,45 @@
 <script lang="ts">
-  import { api, type RouteProposal } from "../../lib/api";
+  import { onDestroy } from "svelte";
+  import type { RouteProposal } from "../../lib/api";
   import Icon from "../Icon.svelte";
+  import SendToWatchDialog from "./SendToWatchDialog.svelte";
 
-  /** Envoi de la proposition dans les parcours Garmin : bouton, puis panneau avec le nom (pré-rempli, modifiable). */
+  /** Envoi de la proposition dans les parcours Garmin : bouton, fenêtre d'envoi, puis bandeau de confirmation éphémère. */
   let { jobId, proposal }: { jobId: string; proposal: RouteProposal } = $props();
 
-  const NAME_MAX = 60; // comme `coach/export/garmin_course.py`
+  const TOAST_MS = 6000;
 
   let open = $state(false);
-  let name = $state("");
-  let status = $state<"idle" | "sending" | "sent" | "error">("idle");
-  let message = $state("");
+  let sent = $state(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const canSend = $derived(status !== "sending" && name.trim().length > 0);
-
-  function show() {
-    name = proposal.name;
-    status = "idle";
-    message = "";
-    open = true;
+  function handleSent() {
+    open = false;
+    sent = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => (sent = false), TOAST_MS);
   }
 
-  async function send(e: SubmitEvent) {
-    e.preventDefault();
-    if (!canSend) return;
-    status = "sending";
-    try {
-      await api.parcoursSendToGarmin(jobId, proposal.id, name.trim());
-      status = "sent";
-    } catch (err) {
-      status = "error";
-      message = err instanceof Error ? err.message : "Erreur inattendue";
-    }
-  }
+  onDestroy(() => clearTimeout(timer));
 </script>
 
-<button type="button" class="send" aria-expanded={open} onclick={() => (open ? (open = false) : show())}>
+<button type="button" class="send" aria-haspopup="dialog" onclick={() => (open = true)}>
   <Icon name="upload" />Envoyer sur la montre
 </button>
 {#if open}
-  <form class="send-panel" onsubmit={send}>
-    <label for="course-name">Nom du parcours</label>
-    <div class="row">
-      <input id="course-name" type="text" maxlength={NAME_MAX} bind:value={name} disabled={status === "sending"} />
-      <button type="submit" class="primary" disabled={!canSend}>Envoyer</button>
-      <button type="button" class="ghost" onclick={() => (open = false)}>Annuler</button>
-    </div>
-    {#if status === "sent"}
-      <p class="notice" role="status">Parcours envoyé : synchronise ta montre pour le retrouver dans Navigation</p>
-    {:else if status === "error"}
-      <p class="notice error" role="alert">{message}</p>
-    {/if}
-  </form>
+  <SendToWatchDialog {jobId} {proposal} onclose={() => (open = false)} onsent={handleSent} />
+{/if}
+{#if sent}
+  <p class="sent-toast" role="status">Parcours envoyé : synchronise ta montre pour le retrouver dans Navigation</p>
 {/if}
 
 <style>
   .send { padding: 0 18px; }
-  .send-panel { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 4px; }
-  .send-panel label { font-size: 12px; font-weight: 600; color: var(--muted); }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; }
-  .row input { flex: 1 1 240px; min-width: 0; }
-  .send-panel .notice { margin: 0; }
+  .sent-toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1300;
+    max-width: calc(100vw - 32px); margin: 0; padding: 12px 18px; border-radius: 12px;
+    background: var(--text); color: var(--bg); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+  }
 
   @container (max-width: 680px) {
     .send { flex: 1 1 100%; }

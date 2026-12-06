@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { JobState, RouteProposal, WaysPayload } from "../lib/api";
 import { distanceM } from "../lib/parcours";
@@ -548,6 +549,7 @@ async function openSend() {
   await fireEvent.click(screen.getByRole("button", { name: "Envoyer sur la montre" }));
   return screen.getByLabelText("Nom du parcours") as HTMLInputElement;
 }
+const dialog = () => screen.queryByRole("dialog", { name: "Envoyer sur la montre" });
 
 test("envoi sur la montre avec le nom par défaut", async () => {
   render(Parcours);
@@ -562,6 +564,7 @@ test("envoi sur la montre avec le nom par défaut", async () => {
     { url: "/api/parcours/jobs/j1/proposals/p1/garmin", method: "POST", body: { name: "Sortie du dimanche" } },
   ]);
   expect(screen.getByRole("status")).toHaveTextContent(SENT);
+  expect(dialog()).toBeNull();
 });
 
 test("nom vide : Envoyer désactivé", async () => {
@@ -586,7 +589,7 @@ test("double clic : une seule requête", async () => {
   expect(sendCalls()).toHaveLength(1);
 });
 
-test("erreur Garmin affichée, panneau ouvert", async () => {
+test("erreur Garmin affichée, modale ouverte", async () => {
   garminReply = () => json({ code: "garmin_auth", detail: "Connexion Garmin requise" }, 401);
   render(Parcours);
   await generate();
@@ -595,6 +598,7 @@ test("erreur Garmin affichée, panneau ouvert", async () => {
   await flush();
   expect(screen.getByRole("alert")).toHaveTextContent("Connexion Garmin requise");
   expect(screen.getByLabelText("Nom du parcours")).toBeInTheDocument();
+  expect(dialog()).toBeInTheDocument();
 });
 
 test("job disparu : Parcours introuvable", async () => {
@@ -607,7 +611,92 @@ test("job disparu : Parcours introuvable", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("Parcours introuvable");
 });
 
-test("changer de proposition ferme le panneau", async () => {
+test("le formulaire s'ouvre dans une modale", async () => {
+  render(Parcours);
+  await generate();
+  const field = await openSend();
+  expect(dialog()).toContainElement(field);
+  expect(field).toHaveFocus();
+});
+
+test("bandeau masqué après 6 s", async () => {
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  vi.advanceTimersByTime(5999);
+  await tick();
+  expect(screen.getByRole("status")).toHaveTextContent(SENT);
+  vi.advanceTimersByTime(1);
+  await tick();
+  expect(screen.queryByText(SENT)).toBeNull();
+});
+
+test("Annuler et Échap ferment sans requête", async () => {
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+  expect(dialog()).toBeNull();
+  await openSend();
+  await fireEvent.keyDown(dialog()!, { key: "Escape" });
+  expect(dialog()).toBeNull();
+  expect(sendCalls()).toHaveLength(0);
+});
+
+test("Échap pendant l'envoi : modale ouverte", async () => {
+  let release!: () => void;
+  garminGate = new Promise<void>((r) => (release = r));
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await fireEvent.keyDown(dialog()!, { key: "Escape" });
+  expect(dialog()).toBeInTheDocument();
+  release();
+  await flush();
+  expect(dialog()).toBeNull();
+});
+
+test("réouverture après envoi : modale propre", async () => {
+  render(Parcours);
+  await generate();
+  await fireEvent.input(await openSend(), { target: { value: "Autre" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  const field = await openSend();
+  expect(field.value).toBe("Boucle 12,2 km · D+ 158 m (p1)");
+  expect(within(dialog()!).queryByRole("alert")).toBeNull();
+});
+
+test("erreur puis succès", async () => {
+  garminReply = () => json({ code: "garmin_auth", detail: "Connexion Garmin requise" }, 401);
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  garminReply = () => json({ course_id: 8000 });
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  expect(dialog()).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(SENT);
+});
+
+test("changer de proposition masque le bandeau", async () => {
+  render(Parcours);
+  await generate();
+  await openSend();
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await flush();
+  await fireEvent.click(cards()[1]);
+  expect(screen.queryByText(SENT)).toBeNull();
+  vi.advanceTimersByTime(6000);
+});
+
+test("changer de proposition ferme la modale", async () => {
   render(Parcours);
   await generate();
   await openSend();

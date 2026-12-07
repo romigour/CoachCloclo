@@ -342,6 +342,20 @@ def _rank_key(
     return (not c.conforming, 0.0 if c.conforming else dist_gap, band, not ahead, interest)
 
 
+def _ahead_rule(kept: list[Candidate], req: RouteRequest) -> Callable[[Check], bool]:
+    """Règle « boucle à objectif classée devant les boucles sans objectif » sur les
+    candidats non rejetés `kept`, garde sans voiture comprise : référence = meilleure
+    part sans voiture des conformes sans objectif ; sans une telle boucle, ou sans
+    l'option, la garde laisse passer."""
+    plain = [x[1].car_free_share for x in kept if x[1].conforming and x[1].objective is None]
+    floor = max(plain) - CAR_FREE_GUARD if req.terrain.car_free and plain else None
+
+    def ahead(c: Check) -> bool:
+        return c.objective is not None and (floor is None or c.car_free_share >= floor - _EPS)
+
+    return ahead
+
+
 def rank(cands: list[Candidate], req: RouteRequest) -> list[Candidate]:
     """Conformes d'abord, puis par écart à la demande ; les rejetés ne sont jamais rendus."""
     kept = [x for x in cands if not x[1].rejected]
@@ -352,16 +366,21 @@ def rank(cands: list[Candidate], req: RouteRequest) -> list[Candidate]:
             x[1].d_plus_m for x in kept
         ]
         best = min(pool) if req.elevation.mode == "flat" else max(pool)
-    # Garde sans voiture : référence = meilleure part sans voiture des conformes sans
-    # objectif ; sans une telle boucle, ou sans l'option, la garde laisse passer.
-    plain = [x[1].car_free_share for x in kept if x[1].conforming and x[1].objective is None]
-    floor = max(plain) - CAR_FREE_GUARD if req.terrain.car_free and plain else None
-
-    def ahead(c: Check) -> bool:
-        """Boucle à objectif classée devant les boucles sans objectif."""
-        return c.objective is not None and (floor is None or c.car_free_share >= floor - _EPS)
-
+    ahead = _ahead_rule(kept, req)
     return sorted(kept, key=lambda x: _rank_key(x[1], req, best, ahead(x[1])))
+
+
+def _select(ranked: list[Candidate], req: RouteRequest) -> list[Candidate]:
+    """Les `req.count` propositions parmi des conformes distincts déjà classés (spec 6.6,
+    « places ») : les boucles à objectif exploitables (classées devant les boucles sans
+    objectif par `rank`, garde sans voiture comprise) prennent les places d'abord, les
+    places restantes vont aux autres ; la liste rendue garde l'ordre du classement (en
+    Plat, une boucle à objectif plus vallonnée reste derrière les plates)."""
+    ahead = _ahead_rule(ranked, req)
+    first = [x for x in ranked if ahead(x[1])][: req.count]
+    rest = [x for x in ranked if not ahead(x[1])][: req.count - len(first)]
+    chosen = {id(x) for x in first + rest}
+    return [x for x in ranked if id(x) in chosen]
 
 
 # -- A→B ---------------------------------------------------------------------------
@@ -609,6 +628,7 @@ class _LoopSearch:
         cancelled: Callable[[], bool],
         rng: random.Random,
         pois: list[Poi] | None = None,
+        stats: dict | None = None,
     ):
         assert req.distance_km is not None
         self.g = graph
@@ -629,6 +649,8 @@ class _LoopSearch:
         )
         self.scores = node_scores(graph)
         self.pois = pois or []  # vide : boucles sans objectif ni points vus
+        # Compteurs pour l'appelant : « objective_targets », objectifs candidats.
+        self.stats = stats if stats is not None else {}
         self.kept_used: dict[int, float] = {}
         self._wp_cache: dict[tuple[float, float], int | None] = {}
 
@@ -900,6 +922,7 @@ class _LoopSearch:
         targets = objective_candidates(
             self.g, self.start, self.reach, self.pois, self.goal_m, self.scores
         )
+        self.stats["objective_targets"] = len(targets)
         tries = diverse_order(targets)[: OBJECTIVE_TRIES_FACTOR * self.req.count]
         end = self.deadline
         now = time.monotonic()
@@ -920,6 +943,7 @@ class _LoopSearch:
         others: list[Candidate] = []
         step = 360.0 / LOOP_DIRECTIONS
         pool = math.ceil(LOOP_POOL_FACTOR * req.count)  # conformes distincts visés
+        self.stats["objective_targets"] = 0
         if self.pois:
             self._objectives(retained, others, pool)
         for rnd in range(LOOP_ROUNDS):
@@ -935,7 +959,7 @@ class _LoopSearch:
                     self._keep(cand, retained, others)
             if len(retained) >= pool or not self._poll():
                 break
-        out = rank(retained, req)[: req.count]
+        out = _select(rank(retained, req), req)
         if len(out) < LOOP_MIN_PROPOSALS and len(out) < req.count:
             # Moins de 3 conformes : la meilleure hors tolérance, marquée comme telle.
             for cand in rank(others, req):
@@ -969,15 +993,18 @@ def search_loops(
     cancelled: Callable[[], bool],
     rng: random.Random,
     pois: list[Poi] | None = None,
+    stats: dict | None = None,
 ) -> list[Candidate]:
     """Boucles conformes et distinctes (au plus `req.count`), les meilleures d'abord,
     choisies par le classement parmi un réservoir de LOOP_POOL_FACTOR × `req.count`.
 
-    `pois` (points d'intérêt de la zone) : boucles à objectif essayées d'abord, et
-    points d'intérêt vus en chemin notés sur chaque boucle ; None ou [] : boucles simples.
-    Moins de 3 conformes : s'y ajoute le meilleur candidat hors tolérance (non
+    `pois` (points d'intérêt de la zone) : boucles à objectif essayées d'abord ; les
+    exploitables prennent les places avant les boucles sans objectif (`_select`), et les
+    points d'intérêt vus en chemin sont notés sur chaque boucle ; None ou [] : boucles
+    simples. Moins de 3 conformes : s'y ajoute le meilleur candidat hors tolérance (non
     rejeté), marqué non conforme ; [] si tous les candidats sont rejetés.
+    `stats` (facultatif) reçoit « objective_targets » : nombre d'objectifs candidats.
     """
     if cancelled():
         raise JobCancelled()
-    return _LoopSearch(graph, start, req, deadline, cancelled, rng, pois).run()
+    return _LoopSearch(graph, start, req, deadline, cancelled, rng, pois, stats).run()

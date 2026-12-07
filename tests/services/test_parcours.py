@@ -130,6 +130,9 @@ def _wait(runner: ParcoursRunner, jid: str, timeout: float = 60.0) -> JobState:
 # -- points d'intérêt ----------------------------------------------------------------
 
 NOTICE_NO_OBJECTIVE = "Aucun point d'intérêt à portée de cette distance"
+NOTICE_OBJECTIVE_NOT_KEPT = (
+    "Points d'intérêt à portée, mais aucune boucle qui les rejoint ne respecte la demande"
+)
 NOTICE_OLD_MAPS = "Cartes anciennes utilisées : points d'intérêt indisponibles"
 SYNTH_START = pt(2000, 2000)
 
@@ -181,6 +184,32 @@ def test_no_objective_in_range_gives_notice():
     assert res.proposals
     assert res.notice == NOTICE_NO_OBJECTIVE
     assert res.message is None
+
+
+def test_objectives_in_range_but_none_kept_gives_second_notice(monkeypatch):
+    from coach.parcours import search
+
+    # Un objectif à portée, mais aucune boucle qui le rejoint n'est retenue.
+    monkeypatch.setattr(search._LoopSearch, "objective", lambda self, target: None)
+    store = SyntheticStore(_synth_osm(with_poi=True))
+    res, _ = generate_routes(_synth_req(True), store=store, seed=1)
+    assert res.proposals and not any(p.objective for p in res.proposals)
+    assert res.notice == NOTICE_OBJECTIVE_NOT_KEPT
+
+
+def test_old_maps_notice_wins_over_objective_notices(monkeypatch):
+    from coach.parcours import search
+
+    monkeypatch.setattr(search._LoopSearch, "objective", lambda self, target: None)
+    store = SyntheticStore(_synth_osm(complete=False, with_poi=True))
+    res, _ = generate_routes(_synth_req(True), store=store, seed=1)
+    assert res.notice == NOTICE_OLD_MAPS
+
+
+def test_no_notice_without_proposal(monkeypatch):
+    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    res, _ = generate_routes(_synth_req(True), store=SyntheticStore(_synth_osm()), seed=1)
+    assert not res.proposals and res.notice is None
 
 
 def test_notice_absent_when_option_off():

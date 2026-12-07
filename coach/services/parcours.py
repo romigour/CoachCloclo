@@ -49,6 +49,9 @@ MSG_ILOT = (
     "déplace-le de quelques centaines de mètres"
 )
 NOTICE_NO_OBJECTIVE = "Aucun point d'intérêt à portée de cette distance"
+NOTICE_OBJECTIVE_NOT_KEPT = (
+    "Points d'intérêt à portée, mais aucune boucle qui les rejoint ne respecte la demande"
+)
 NOTICE_OLD_MAPS = "Cartes anciennes utilisées : points d'intérêt indisponibles"
 JOBS_KEPT = 2
 # Marge autour de l'emprise de la demande pour la couche des chemins.
@@ -166,10 +169,13 @@ def generate_routes(
     _check_cancelled(cancelled)
     stage("recherche")
     deadline = time.monotonic() + SEARCH_BUDGET_S
+    stats: dict = {}
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
         pois = osm.pois if req.pois else None
-        cands = search_loops(graph, start, req, deadline, cancelled, random.Random(seed), pois)
+        cands = search_loops(
+            graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats
+        )
     else:
         cands = search_a_to_b(graph, start, end, req, deadline, cancelled)
 
@@ -185,7 +191,10 @@ def generate_routes(
         if not osm.complete:
             notice = NOTICE_OLD_MAPS
         elif proposals and not any(p.objective for p in proposals):
-            notice = NOTICE_NO_OBJECTIVE
+            # Des objectifs à portée, mais aucune boucle qui les rejoint n'est retenue
+            # (hors tolérance, aller-retour trop long, garde sans voiture…).
+            in_range = stats.get("objective_targets", 0) > 0
+            notice = NOTICE_OBJECTIVE_NOT_KEPT if in_range else NOTICE_NO_OBJECTIVE
     return RouteResult(proposals=proposals, message=message, notice=notice), gpx
 
 

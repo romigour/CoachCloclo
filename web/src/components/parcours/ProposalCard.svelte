@@ -57,7 +57,7 @@
   </span>
   {#if nature}<span class="sub">{nature}</span>{/if}
   {#if pois}<span class="sub">{pois}</span>{/if}
-  {#if poisAsked && !proposal.objective}<span class="sub">sans objectif à portée</span>{/if}
+  {#if poisAsked && !proposal.objective}<span class="sub">sans objectif</span>{/if}
 </button>
 
 <style>

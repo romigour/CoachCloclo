@@ -831,6 +831,66 @@ def test_flat_band_beats_objective():
     assert rank([plain, level], loop_req(6)) == [level, plain]
 
 
+# -- places des boucles à objectif (spec 6.6, « places ») ---------------------------
+
+
+def objective_poi(i: int):
+    return make_poi(f"n{50 + i}", "castle", 0, 0, name=f"Château {i}")
+
+
+def test_objective_loops_take_places_but_stay_behind_flatter_ones():
+    # Plat : sept boucles plates (D+ 20 à 26 m) et trois à objectif plus vallonnées.
+    plains = [([(i, True)], mk_check(d_plus_m=20 + i)) for i in range(7)]
+    hills = [([(10 + i, True)], mk_check(d_plus_m=120, objective=objective_poi(i)))
+             for i in range(3)]
+    out = search._select(rank([*hills, *plains], loop_req(6)), loop_req(6))
+    assert out == [plains[0], plains[1], *hills]
+
+
+def test_objective_places_capped_at_count():
+    plains = [([(i, True)], mk_check(d_plus_m=20 + i)) for i in range(5)]
+    hills = [([(10 + i, True)], mk_check(d_plus_m=120, objective=objective_poi(i)))
+             for i in range(4)]
+    req = loop_req(6, count=3)
+    assert search._select(rank([*hills, *plains], req), req) == hills[:3]
+
+
+def test_objective_loop_failing_car_free_guard_gets_no_place():
+    plains = [([(i, True)], mk_check(d_plus_m=20 + i)) for i in range(6)]
+    road = ([(10, True)], mk_check(d_plus_m=120, car_free_share=0.5, objective=VIEW))
+    out = search._select(rank([road, *plains], loop_req(6)), loop_req(6))
+    assert out == plains[:5]
+    # Sans l'option « Sans voiture », la garde ne joue pas : la boucle a sa place.
+    soft = loop_req(6).model_copy(update={"terrain": TerrainPrefs(car_free=False)})
+    assert search._select(rank([road, *plains], soft), soft) == [*plains[:4], road]
+
+
+def test_run_gives_places_to_hilly_objective_loops(monkeypatch):
+    plains = iter([([(i, True)], mk_check(d_plus_m=20 + i)) for i in range(20)])
+    hills = iter([([(100 + i, True)], mk_check(d_plus_m=120, objective=objective_poi(i)))
+                  for i in range(3)])
+    monkeypatch.setattr(search._LoopSearch, "objective", lambda self, t: next(hills, None))
+    monkeypatch.setattr(search._LoopSearch, "direction", lambda self, th: next(plains, None))
+    views = [
+        make_poi("n10", "viewpoint", 3000, 5000),  # nord
+        make_poi("n11", "viewpoint", 4732, 2000),  # sud-est
+        make_poi("n12", "viewpoint", 1268, 2000),  # sud-ouest
+    ]
+    stats: dict = {}
+    out = search_loops(big_grid(), BIG_CENTER, loop_req(8), time.monotonic() + 30, never,
+                       Random(0), pois=views, stats=stats)
+    assert stats["objective_targets"] == 3
+    assert [c.d_plus_m for _, c in out] == [20, 21, 120, 120, 120]
+    assert [c.objective is not None for _, c in out] == [False, False, True, True, True]
+
+
+def test_stats_count_no_target_without_pois():
+    stats: dict = {}
+    search_loops(grid(), CENTER, loop_req(km=6), time.monotonic() + 30, never, Random(5),
+                 stats=stats)
+    assert stats["objective_targets"] == 0
+
+
 def test_objective_lost_in_cleanup_becomes_plain_loop(monkeypatch):
     real = search.cut_lollipops
 

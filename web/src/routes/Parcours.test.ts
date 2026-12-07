@@ -170,13 +170,13 @@ test("fiche : objectif en titre, ligne nature et points d'intérêt", async () =
   expect(within(card).getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
   expect(within(card).getByText("au bord de l'eau 3,1 km")).toBeInTheDocument();
   expect(within(card).getByText("★ Château de Fléville (km 5,8) · Belvédère (km 8,2)")).toBeInTheDocument();
-  expect(within(card).queryByText("sans objectif à portée")).toBeNull();
+  expect(within(card).queryByText("sans objectif")).toBeNull();
 });
 
-test("fiche : mention sans objectif à portée seulement si l'option est cochée", async () => {
+test("fiche : mention sans objectif seulement si l'option est cochée", async () => {
   render(Parcours);
   await generate();
-  expect(within(cards()[0]).getByText("sans objectif à portée")).toBeInTheDocument();
+  expect(within(cards()[0]).getByText("sans objectif")).toBeInTheDocument();
   expect(within(cards()[0]).getByText("12,2 km · D+ 158 m")).toBeInTheDocument();
 });
 
@@ -184,7 +184,7 @@ test("fiche : option décochée, aucune mention ni point", async () => {
   render(Parcours);
   await fireEvent.click(screen.getByLabelText("Passer par un point d'intérêt"));
   await generate();
-  expect(screen.queryByText("sans objectif à portée")).toBeNull();
+  expect(screen.queryByText("sans objectif")).toBeNull();
 });
 
 test("D+ cible, forêt, sans voiture décoché : requête envoyée", async () => {

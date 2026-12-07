@@ -28,7 +28,7 @@ from coach.parcours.geo import haversine_m
 from coach.parcours.interest import interest_score
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
-from coach.parcours.objectives import Target, objective_candidates, pois_seen
+from coach.parcours.objectives import Target, diverse_order, objective_candidates, pois_seen
 from coach.parcours.osm import PROFILES, CostClass
 from coach.parcours.poi import Poi
 from coach.parcours.trace import (
@@ -894,16 +894,18 @@ class _LoopSearch:
     def _objectives(
         self, retained: list[Candidate], others: list[Candidate], pool: int
     ) -> None:
-        """Phase 1 : une boucle par objectif, du meilleur score au moindre, au plus
-        OBJECTIVE_TRIES_FACTOR × count essais dans OBJECTIVE_BUDGET_SHARE du budget restant."""
+        """Phase 1 : une boucle par objectif, en variant les caps (`diverse_order`), au
+        plus OBJECTIVE_TRIES_FACTOR × count essais dans OBJECTIVE_BUDGET_SHARE du budget
+        restant."""
         targets = objective_candidates(
             self.g, self.start, self.reach, self.pois, self.goal_m, self.scores
         )
+        tries = diverse_order(targets)[: OBJECTIVE_TRIES_FACTOR * self.req.count]
         end = self.deadline
         now = time.monotonic()
         self.deadline = min(end, now + OBJECTIVE_BUDGET_SHARE * (end - now))
         try:
-            for target in targets[: OBJECTIVE_TRIES_FACTOR * self.req.count]:
+            for target in tries:
                 if len(retained) >= pool or not self._poll():
                     break
                 cand = self.objective(target)

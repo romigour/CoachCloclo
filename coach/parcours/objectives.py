@@ -16,6 +16,12 @@ OBJECTIVE_MIN_SHARE, OBJECTIVE_MAX_SHARE = 0.15, 0.40
 POI_REACH_M, POI_REACH_AREA_M = 100.0, 150.0
 # Poids de la note du nœud d'approche dans le score d'un objectif.
 AROUND_WEIGHT = 0.5
+# Malus du score d'un objectif sans nom (un belvédère anonyme passe après un château nommé).
+UNNAMED_MALUS = 0.3
+# Ordre d'essai des objectifs : distance minimale entre deux objectifs essayés (m), et
+# largeur des secteurs de cap (°) dont on essaie d'abord le meilleur objectif.
+OBJECTIVE_MIN_GAP_M = 600.0
+OBJECTIVE_SECTOR_DEG = 45.0
 # Nombre maximal de points d'intérêt par proposition (objectif compris).
 POIS_MAX = 6
 
@@ -24,7 +30,7 @@ POIS_MAX = 6
 class Target:
     poi: Poi
     node: int  # nœud d'approche
-    score: float  # weight(poi) + AROUND_WEIGHT × note du nœud d'approche
+    score: float  # weight(poi) + AROUND_WEIGHT × note du nœud d'approche − malus sans nom
     bearing_deg: float  # cap depuis le départ, de 0 (nord) à 360 (exclu)
 
 
@@ -67,12 +73,55 @@ def objective_candidates(
             Target(
                 p,
                 node,
-                weight(p) + AROUND_WEIGHT * scores.get(node, 0.0),
+                weight(p)
+                + AROUND_WEIGHT * scores.get(node, 0.0)
+                - (0.0 if p.name else UNNAMED_MALUS),
                 math.degrees(math.atan2(px, py)) % 360.0,
             )
         )
     out.sort(key=lambda t: (-t.score, t.poi.osm_id))
     return out
+
+
+def diverse_order(targets: list[Target]) -> list[Target]:
+    """Ordre d'essai des objectifs, en variant les caps (spec 6.6).
+
+    Cibles parcourues par score décroissant : une cible au nœud d'approche d'une cible
+    déjà gardée, ou à moins de OBJECTIVE_MIN_GAP_M d'elle, est écartée (la plus forte
+    gagne). Viennent d'abord la meilleure cible de chaque secteur de cap de
+    OBJECTIVE_SECTOR_DEG (secteurs dans l'ordre du score de leur meilleure cible), puis
+    les autres cibles gardées, par score.
+    """
+    ordered = sorted(targets, key=lambda t: (-t.score, t.poi.osm_id))
+    if not ordered:
+        return []
+    proj = LocalProjection((ordered[0].poi.lat, ordered[0].poi.lon))
+    gap = OBJECTIVE_MIN_GAP_M
+    cells: dict[tuple[int, int], list[tuple[float, float]]] = {}  # cases de côté `gap`
+    nodes: set[int] = set()
+    kept: list[Target] = []
+    for t in ordered:
+        if t.node in nodes:
+            continue
+        x, y = proj.to_xy(t.poi.lat, t.poi.lon)
+        ci, cj = math.floor(x / gap), math.floor(y / gap)
+        near = (
+            q
+            for di in (-1, 0, 1)
+            for dj in (-1, 0, 1)
+            for q in cells.get((ci + di, cj + dj), ())
+        )
+        if any(math.hypot(x - qx, y - qy) < gap for qx, qy in near):
+            continue
+        nodes.add(t.node)
+        cells.setdefault((ci, cj), []).append((x, y))
+        kept.append(t)
+    sectors = round(360.0 / OBJECTIVE_SECTOR_DEG)
+    best: dict[int, Target] = {}  # par secteur ; ordre d'insertion = ordre du score
+    for t in kept:
+        best.setdefault(int(t.bearing_deg // OBJECTIVE_SECTOR_DEG) % sectors, t)
+    first = list(best.values())
+    return first + [t for t in kept if t not in first]
 
 
 def pois_seen(

@@ -760,6 +760,37 @@ def test_one_objective_per_proposal():
     assert {c.objective.osm_id for _, c in out if c.objective} == {"n10", "n11", "n12"}
 
 
+def tried_objectives(monkeypatch, pois, count: int, scores=None) -> list[str]:
+    """Objectifs essayés par la phase 1 (aucune boucle construite), dans l'ordre."""
+    tried: list[str] = []
+    monkeypatch.setattr(search._LoopSearch, "objective",
+                        lambda self, target: tried.append(target.poi.osm_id))
+    ls = search._LoopSearch(big_grid(), BIG_CENTER, loop_req(8, count=count),
+                            time.monotonic() + 30, never, Random(0), pois=pois)
+    if scores is not None:
+        ls.scores = scores
+    ls._objectives([], [], pool=10)
+    return tried
+
+
+def test_objective_tries_vary_bearings(monkeypatch):
+    # Quatre belvédères sans nom au nord-est, mieux notés, et un château nommé à l'opposé.
+    offsets = [(2000, 1000), (2000, 200), (1200, 800), (2800, 1200)]
+    views = [
+        make_poi(f"v{i}", "viewpoint", 3000 + dx, 3000 + dy, name=None)
+        for i, (dx, dy) in enumerate(offsets)
+    ]
+    castle = make_poi("castle", "castle", 1000, 2000, name="Château de Fléville")
+    scores = {grid_node(i, j, BIG): 1.0 for i in range(BIG) for j in range(BIG) if j > 15}
+    tried = tried_objectives(monkeypatch, [*views, castle], count=1, scores=scores)
+    assert tried == ["v0", "castle"]
+
+
+def test_objectives_at_same_approach_node_tried_once(monkeypatch):
+    near = make_poi("n2", "castle", 4180, 4590, name="Château")  # même nœud que VIEW
+    assert tried_objectives(monkeypatch, [VIEW, near], count=5) == ["n1"]
+
+
 def test_no_pois_keeps_plain_behavior():
     g = grid()
     runs = [

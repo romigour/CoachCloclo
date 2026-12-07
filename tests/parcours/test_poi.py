@@ -72,3 +72,20 @@ def test_weight_adds_notable_bonus():
     p = Poi("n1", "worship", "Église", 0, 0, notable=True, area=False)
     assert weight(p) == pytest.approx(0.5 + NOTABLE_BONUS)
     assert weight(Poi("n1", "waterfall", None, 0, 0, False, False)) == pytest.approx(1.0)
+
+
+def _node(tags: dict) -> dict:
+    return {"type": "node", "id": 1, "lat": 48.1, "lon": 6.1, "tags": tags}
+
+
+def test_control_characters_removed_from_name():
+    # Interdits en XML (sauf tabulation et fins de ligne) : le GPX serait illisible.
+    p = poi_from_element(_node({"tourism": "viewpoint", "name": "Belv\x0bédère\x00 du\tRoc\x1f"}))
+    assert p is not None and p.name == "Belvédère du\tRoc"
+
+
+def test_name_empty_after_cleaning_is_no_name():
+    p = poi_from_element(_node({"tourism": "viewpoint", "name": "\x0b\x01"}))
+    assert p is not None and p.name is None
+    # Une catégorie qui exige un nom n'est pas retenue sur un nom vide après nettoyage.
+    assert poi_from_element(_node({"historic": "castle", "name": "\x0c"})) is None

@@ -1,5 +1,6 @@
 """Points d'intérêt OSM : catégories, règles de rétention, poids et libellés."""
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -32,6 +33,9 @@ CATEGORIES: dict[PoiCategory, tuple[str, float]] = {
 NOTABLE_BONUS = 0.3
 
 _NOTABLE_KEYS = ("wikidata", "wikipedia", "heritage")
+# Caractères de contrôle interdits en XML 1.0 (tabulation et fins de ligne admises) : un
+# nom qui en contient rendrait le GPX illisible.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _WORSHIP_BUILDINGS = {"church", "chapel", "cathedral"}
 
 
@@ -104,8 +108,13 @@ def poi_category(tags: dict[str, str]) -> PoiCategory | None:
 
 
 def poi_from_element(el: dict) -> Poi | None:
-    """Point d'intérêt d'un élément Overpass : nœud (lat/lon) ou way/relation (center)."""
+    """Point d'intérêt d'un élément Overpass : nœud (lat/lon) ou way/relation (center).
+
+    Le nom est débarrassé des caractères de contrôle interdits en XML ; vide ensuite, il
+    ne compte pas (ni pour le nom, ni pour les catégories qui en exigent un)."""
     tags = el.get("tags") or {}
+    if tags.get("name"):
+        tags = {**tags, "name": _CONTROL.sub("", tags["name"])}
     category = poi_category(tags)
     kind = el.get("type")
     if category is None or kind not in ("node", "way", "relation") or "id" not in el:

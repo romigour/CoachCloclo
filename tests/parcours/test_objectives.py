@@ -228,7 +228,102 @@ def test_poi_far_from_trace_not_seen():
     assert {s.poi.osm_id for s in seen} == {"close", "area"}
 
 
+def test_pois_seen_same_place_kept_once():
+    g, path = row_path()
+    ruins = make_poi("w1", "ruins", 500, 20, name="Fort du Questel")  # 0,8
+    castle = make_poi("n2", "castle", 560, 40, name=" fort du  QUESTEL")  # 1,0 ; à 63 m
+    other = make_poi("n3", "castle", 900, 20, name="Fort du Questel")  # à 400 m : autre lieu
+    seen = pois_seen(g, path, [ruins, castle, other], objective=None)
+    assert [s.poi.osm_id for s in seen] == ["n2", "n3"]
+
+
+def test_pois_seen_objective_wins_over_heavier_duplicate():
+    g, path = row_path()
+    ruins = make_poi("w1", "ruins", 500, 20, name="Fort du Questel")
+    castle = make_poi("n2", "castle", 520, 30, name="Fort du Questel")
+    seen = pois_seen(g, path, [castle, ruins], objective=ruins)
+    assert [(s.poi.osm_id, s.objective) for s in seen] == [("w1", True)]
+
+
 def test_pois_seen_empty():
     g, path = row_path()
     assert pois_seen(g, [], [make_poi("a", "viewpoint", 0, 0)], None) == []
     assert pois_seen(g, path, [], None) == []
+
+
+# -- nœud d'approche par l'index spatial ----------------------------------------------
+
+
+def _reference_candidates(graph, start, reach, pois, loop_m, scores):
+    """objective_candidates d'avant l'index spatial (nœud le plus proche parmi tous les
+    nœuds atteignables, en force brute) : référence du test suivant."""
+    import numpy as np
+
+    from coach.parcours.geo import LocalProjection
+    from coach.parcours.objectives import (
+        AROUND_WEIGHT,
+        OBJECTIVE_MAX_SHARE,
+        OBJECTIVE_MIN_SHARE,
+        _reach_m,
+        _usable,
+    )
+    from coach.parcours.poi import weight
+
+    nodes = [n for n in reach if n in graph.nodes and _usable(graph, n)]
+    if not nodes or start not in graph.nodes:
+        return []
+    proj = LocalProjection(graph.nodes[start])
+    coords = np.array([graph.nodes[n] for n in nodes])
+    nx, ny = proj.to_xy_np(coords[:, 0], coords[:, 1])
+    out = []
+    for p in pois:
+        px, py = proj.to_xy(p.lat, p.lon)
+        straight = math.hypot(px, py)
+        if not OBJECTIVE_MIN_SHARE * loop_m <= straight <= OBJECTIVE_MAX_SHARE * loop_m:
+            continue
+        d = np.hypot(nx - px, ny - py)
+        i = int(np.argmin(d))
+        if d[i] > _reach_m(p):
+            continue
+        node = nodes[i]
+        score = (
+            weight(p) + AROUND_WEIGHT * scores.get(node, 0.0) - (0.0 if p.name else UNNAMED_MALUS)
+        )
+        out.append(Target(p, node, score, math.degrees(math.atan2(px, py)) % 360.0))
+    out.sort(key=lambda t: (-t.score, t.poi.osm_id))
+    return out
+
+
+def test_spatial_index_matches_brute_force_on_real_zone():
+    from coach.parcours.graph import component_with, snap
+    from coach.parcours.osm import ForestIndex
+    from coach.parcours.zone import ZoneStore, request_bbox
+    from tests.fixtures.parcours.make_fixture import (
+        FIXTURE_DIR,
+        FIXTURE_NOW,
+        FIXTURE_START,
+        fixture_request,
+    )
+
+    class NoDownload:
+        def overpass(self, query, cancelled=None, progress=None):
+            raise AssertionError("téléchargement inattendu")
+
+        def elevation_tile(self, z, x, y):
+            raise AssertionError("téléchargement inattendu")
+
+    osm, elev = ZoneStore(FIXTURE_DIR, NoDownload(), now=lambda: FIXTURE_NOW).load(
+        request_bbox(fixture_request())
+    )
+    full = build_graph(osm, elev, ForestIndex(osm.forests))
+    start = snap(full, FIXTURE_START)
+    g = component_with(full, start)
+    reach = _reachable(g, start)
+    scores = node_scores(g)
+    assert len(osm.pois) > 20
+    found = 0
+    for loop_m in (2_000, 3_000, 5_000, 8_000, 12_000):
+        got = objective_candidates(g, start, reach, osm.pois, loop_m, scores)
+        assert got == _reference_candidates(g, start, reach, osm.pois, loop_m, scores)
+        found += len(got)
+    assert found > 10

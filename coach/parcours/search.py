@@ -61,7 +61,7 @@ KEPT_PENALTY = 1.0  # tronçon d'une proposition déjà retenue
 
 # -- boucles --
 LOOP_DIRECTIONS = 12
-LOOP_ROUNDS = 3  # tours de directions (décalés) tant que < 3 boucles conformes
+LOOP_ROUNDS = 3  # tours de directions (décalés) jusqu'au réservoir de LOOP_POOL_FACTOR × count
 LOOP_MIN_PROPOSALS = 3
 # Candidats conformes distincts visés : LOOP_POOL_FACTOR × req.count, puis on classe.
 LOOP_POOL_FACTOR = 2

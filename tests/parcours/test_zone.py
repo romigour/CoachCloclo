@@ -14,6 +14,7 @@ from coach.parcours.models import RouteRequest, ZoneUnavailable
 from coach.parcours.osm import OsmData
 from coach.parcours.poi import Poi
 from coach.parcours.zone import (
+    OSM_FORMAT,
     OSM_MAX_AGE,
     OVERPASS_URLS,
     TILE_DEG,
@@ -772,6 +773,45 @@ def test_old_local_pack_tile_redownloaded(tmp_path):
     fake = FakeDownloader()
     ZoneStore(tmp_path, fake, now=Clock(T0), packs=RecordingPacks()).load(BBOX)
     assert fake.overpass_calls == 1
+
+
+class InstallingPacks(RecordingPacks):
+    """Faux Packs : installe un pack plus récent (carreaux au format 2) à chaque appel."""
+
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+
+    def ensure_for(self, tiles, progress=None, cancelled=lambda: False, force_catalogue=False):
+        super().ensure_for(tiles, progress, cancelled, force_catalogue)
+        for i, j in tiles:
+            doc = {"format": OSM_FORMAT, "fetched_at": T0.isoformat(), "pack": "nancy-2026-12-07",
+                   "payload": {"elements": [_way(8, 45.02, 5.02)]}}
+            path = self.root / "osm" / f"{i}_{j}.json.gz"
+            path.write_bytes(gzip.compress(json.dumps(doc).encode("utf-8")))
+        return True
+
+
+def test_old_pack_tile_replaced_by_newer_pack(tmp_path):
+    # Migration : le pack plus récent remplace le carreau, sans aucun appel Overpass.
+    _write_old_tile(tmp_path, T0 - timedelta(days=1), pack="nancy-2026-12")
+    fake = FailingDownloader()
+    packs = InstallingPacks(tmp_path)
+    osm, _ = ZoneStore(tmp_path, fake, now=Clock(T0), packs=packs).load(BBOX)
+    assert packs.calls == [{"force_catalogue": True}]
+    assert fake.overpass_calls == 0
+    assert [w.id for w in osm.ways] == [8] and osm.complete is True
+
+
+def test_old_pack_tile_kept_incomplete_when_overpass_fails(tmp_path):
+    # Pas de pack plus récent et Overpass en échec : l'ancien carreau sert, marqué incomplet.
+    _write_old_tile(tmp_path, T0 - timedelta(days=1), pack="nancy-2026-12")
+    fake = FailingDownloader()
+    packs = RecordingPacks()
+    osm, _ = ZoneStore(tmp_path, fake, now=Clock(T0), packs=packs).load(BBOX)
+    assert packs.calls == [{"force_catalogue": True}]
+    assert fake.overpass_calls == 1
+    assert [w.id for w in osm.ways] == [7] and osm.complete is False
 
 
 def _poi(osm_id="n1"):

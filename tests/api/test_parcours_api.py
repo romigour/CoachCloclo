@@ -328,7 +328,7 @@ def test_send_course_to_garmin(make_client, runner, fake_garmin):
 
 
 def test_send_course_reports_points_not_sent(make_client, runner, fake_garmin):
-    from coach.garmin.port import GarminUnavailable
+    from coach.garmin.port import GarminRejected
     from coach.parcours.models import RoutePoi
 
     poi = RoutePoi(name="Mont", category="peak", label="Sommet", lat=48.001, lon=6.0, km=0.1, objective=False)
@@ -338,7 +338,7 @@ def test_send_course_reports_points_not_sent(make_client, runner, fake_garmin):
 
     def picky(course):
         if course["coursePoints"]:
-            raise GarminUnavailable("400")
+            raise GarminRejected("400")
         return original(course)
 
     fake_garmin.create_course = picky

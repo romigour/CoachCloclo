@@ -16,6 +16,7 @@ from coach.garmin.port import (
     FakeGarminClient,
     GarminAuthRequired,
     GarminRateLimited,
+    GarminRejected,
     GarminUnavailable,
     Metrics,
     NightRest,
@@ -588,6 +589,37 @@ def test_create_course_returns_course_id():
 def test_create_course_without_id_is_unavailable():
     with pytest.raises(GarminUnavailable):
         GarminClient(FakeLib({"create_course": {}})).create_course({})
+
+
+class _Response:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
+def _http_error(status: int) -> GarminConnectConnectionError:
+    """Erreur HTTP telle que la lève la bibliothèque : réponse jointe."""
+    e = GarminConnectConnectionError(f"Create course client error ({status}): API Error {status}")
+    e.response = _Response(status)
+    return e
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_create_course_client_error_is_rejected(status):
+    lib = FakeLib(error=_http_error(status))
+    with pytest.raises(GarminRejected):
+        GarminClient(lib).create_course({})
+    assert lib.calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [GarminConnectConnectionError("Connection timed out"), _http_error(500), _http_error(403)],
+    ids=["reseau", "500", "403"],
+)
+def test_create_course_other_errors_are_not_rejections(error):
+    with pytest.raises(GarminUnavailable) as e:
+        GarminClient(FakeLib(error=error)).create_course({})
+    assert not isinstance(e.value, GarminRejected)
 
 
 def test_fake_create_course():

@@ -22,6 +22,11 @@ class GarminUnavailable(Exception):
     """Garmin est injoignable ou a répondu par une erreur."""
 
 
+class GarminRejected(GarminUnavailable):
+    """Garmin a refusé la demande (statut HTTP 4xx hors 401, 403 et 429) : elle n'a pas
+    été prise en compte, la renvoyer modifiée ne crée pas de doublon."""
+
+
 class Metrics(BaseModel):
     vo2max: float | None = None
     hr_max: int | None = None

@@ -35,6 +35,7 @@ from coach.garmin.port import (  # noqa: E402
     ActivitySummary,
     GarminAuthRequired,
     GarminRateLimited,
+    GarminRejected,
     GarminUnavailable,
     LapSummary,
     Metrics,
@@ -66,6 +67,17 @@ PR_KINDS: dict[int, str] = {
 
 class _NotFound(GarminUnavailable):
     """Ressource absente (404) : une métrique non calculée vaut None."""
+
+
+# Statuts 4xx déjà traduits ailleurs (auth, quota) ou ambigus : jamais un refus de la demande.
+_NOT_REJECTED = (401, 403, 429)
+
+
+def _http_status(e: Exception) -> int | None:
+    """Statut HTTP de la réponse jointe à une erreur de la bibliothèque, sinon None
+    (coupure réseau, délai dépassé)."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
 
 
 def _num(v: Any) -> float | None:
@@ -327,6 +339,9 @@ class GarminClient:
             except GarminConnectNotFoundError as e:
                 raise _NotFound(f"Ressource Garmin introuvable : {e}") from e
             except GarminConnectConnectionError as e:
+                status = _http_status(e)
+                if status is not None and 400 <= status < 500 and status not in _NOT_REJECTED:
+                    raise GarminRejected(f"Garmin refuse la demande : {e}") from e
                 raise GarminUnavailable(f"Garmin indisponible : {e}") from e
 
     def _optional(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

@@ -802,11 +802,21 @@ def test_send_course_with_points():
 
 
 def test_send_course_retries_without_points():
-    from coach.garmin.port import GarminUnavailable
+    from coach.garmin.port import GarminRejected
 
-    garmin = _PickyGarmin(GarminUnavailable("400"))
+    garmin = _PickyGarmin(GarminRejected("400"))
     assert svc.send_course(_Runner(_gpx_with_poi()), garmin, "j", "p1", "Boucle") == (42, False)
     assert [len(c["coursePoints"]) for c in garmin.sent] == [1, 0]
+
+
+def test_send_course_connection_error_does_not_retry():
+    # Coupure ou délai dépassé : le parcours a pu être créé, un second envoi ferait doublon.
+    from coach.garmin.port import GarminUnavailable
+
+    garmin = _PickyGarmin(GarminUnavailable("Garmin indisponible : délai dépassé"))
+    with pytest.raises(GarminUnavailable):
+        svc.send_course(_Runner(_gpx_with_poi()), garmin, "j", "p1", "Boucle")
+    assert len(garmin.sent) == 1
 
 
 @pytest.mark.parametrize("error_name", ["GarminAuthRequired", "GarminRateLimited"])
@@ -821,18 +831,18 @@ def test_send_course_does_not_retry_on_auth_or_rate_limit(error_name):
 
 
 def test_send_course_without_points_does_not_retry():
-    from coach.garmin.port import GarminUnavailable
+    from coach.garmin.port import GarminRejected
 
     class Down(_PickyGarmin):
         def create_course(self, course):
             self.sent.append(course)
-            raise GarminUnavailable("400")
+            raise GarminRejected("400")
 
     garmin = Down()
     from coach.parcours.trace import to_gpx
 
     plain = to_gpx([(48.0, 6.0, 200.0), (48.001, 6.0, 210.0)], "x")
-    with pytest.raises(GarminUnavailable):
+    with pytest.raises(GarminRejected):
         svc.send_course(_Runner(plain), garmin, "j", "p1", "Boucle")
     assert len(garmin.sent) == 1
 

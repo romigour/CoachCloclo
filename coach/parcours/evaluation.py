@@ -14,6 +14,8 @@ from coach.services.parcours import generate_routes
 EVAL_STARTS: dict[str, tuple[float, float]] = {
     "nancy-centre": (48.6936, 6.1834),
     "brest-port": (48.3829, -4.4945),
+    # Hors centre, sur la côte vallonnée (Portzic) : objectifs groupés, relief marqué.
+    "brest-ouest": (48.38119, -4.54840),
 }
 EVAL_KM = (8.0, 12.0, 21.0)
 

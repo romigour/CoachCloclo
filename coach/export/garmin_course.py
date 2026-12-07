@@ -1,7 +1,18 @@
 """Trace GPX -> parcours (course) Garmin Connect, à suivre en navigation sur la montre.
 
-Champs validés par un envoi réel le 2026-12-02 : voir
+Champs du parcours validés par un envoi réel le 2026-12-02 : voir
 `docs/superpowers/specs/2026-12-02-export-parcours-montre-design.md`.
+
+Points remarquables (`coursePoints`), un par `<wpt>` du GPX à moins de
+POINT_MAX_OFF_TRACK_M de la trace :
+- champs envoyés : `name`, `coursePointType`, `lat`, `lon`, `distance` (distance cumulée
+  du point de trace le plus proche, même calcul que `geoPoints`), `elevation` (0),
+  `timestamp` (0), et à None les champs de `_POINT_NONE` ;
+- type `GENERIC` validé par un envoi réel le 2026-12-07 (point affiché sur la montre) ;
+  `SUMMIT` (catégorie sommet) envoyé mais pas encore validé ;
+- noms coupés à POINT_NAME_MAX (15) caractères, longueur conservée par Garmin ;
+- refus de Garmin (statut 4xx, `GarminRejected`) : le parcours est renvoyé une fois
+  sans points remarquables (`with_points=False`, voir `services.parcours.send_course`).
 """
 
 import gpxpy

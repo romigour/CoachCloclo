@@ -75,7 +75,7 @@ export const STEPS: { key: NonNullable<JobState["stage"]>; done: string; todo: s
   { key: "recherche", done: "Parcours trouvés", todo: "Recherche des parcours" },
 ];
 
-/** Résumé d'une demande : « Boucle de 10 km » et « plat · sans voiture ». */
+/** Résumé d'une demande : « Boucle de 10 km » et « plat · sans voiture · par un point d'intérêt ». */
 export function requestSummary(req: RouteRequest): { title: string; detail: string } {
   const title =
     req.kind === "loop" && req.distance_km != null
@@ -85,6 +85,7 @@ export function requestSummary(req: RouteRequest): { title: string; detail: stri
   const parts = [e.mode === "flat" ? "plat" : e.mode === "max" ? "dénivelé max" : `D+ ${e.d_plus_m ?? 0} m visés`];
   if (req.terrain.car_free) parts.push("sans voiture");
   if (req.terrain.forest) parts.push("forêt");
+  if (req.kind === "loop" && req.pois) parts.push("par un point d'intérêt"); // ignoré en A→B
   return { title, detail: parts.join(" · ") };
 }
 

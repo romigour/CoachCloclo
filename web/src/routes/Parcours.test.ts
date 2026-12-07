@@ -554,7 +554,7 @@ test("propositions : résumé de la demande, Modifier ramène au formulaire puis
   render(Parcours);
   await generate();
   expect(screen.getByText("Boucle de 12 km")).toBeInTheDocument();
-  expect(screen.getByText("plat · sans voiture")).toBeInTheDocument();
+  expect(screen.getByText("plat · sans voiture · par un point d'intérêt")).toBeInTheDocument();
   noGenerate();
   await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
   expect(generateButton()).toBeEnabled();

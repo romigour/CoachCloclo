@@ -1,8 +1,9 @@
 import { expect, test } from "vitest";
-import type { PathSection, RoutePoi, RouteProposal } from "./api";
+import type { PathSection, RoutePoi, RouteProposal, RouteRequest } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
-  decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, ROUTE_COLOR, UNLINKED_COLOR,
+  decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, requestSummary,
+  ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
 test("formats français", () => {
@@ -147,4 +148,15 @@ test("poiLine et poiMarkers", () => {
   expect(poiMarkers(withObjective).map((m) => m.objective)).toEqual([true, false]);
   expect(poiMarkers(withObjective)[0]).toMatchObject({ title: "Château de Fléville · Château · km 5,8", category: "castle" });
   expect(poiMarkers(undefined)).toEqual([]);
+});
+
+test("résumé de la demande : option point d'intérêt pour les boucles seulement", () => {
+  const loop: RouteRequest = {
+    kind: "loop", start: { lat: 48.7, lon: 6.2 }, distance_km: 12, elevation: { mode: "flat" },
+    terrain: { car_free: true, forest: false }, count: 5, pois: true,
+  };
+  expect(requestSummary(loop)).toEqual({ title: "Boucle de 12 km", detail: "plat · sans voiture · par un point d'intérêt" });
+  expect(requestSummary({ ...loop, pois: false }).detail).toBe("plat · sans voiture");
+  const aToB: RouteRequest = { ...loop, kind: "a_to_b", end: { lat: 48.8, lon: 6.2 }, distance_km: null };
+  expect(requestSummary(aToB)).toEqual({ title: "Aller simple", detail: "plat · sans voiture" });
 });

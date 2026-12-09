@@ -31,7 +31,7 @@
 
 <aside class="sidebar">
   <div class="brand">
-    <img class="brand-mark" src="/logo.svg" alt="" width="30" height="30" />
+    <img class="brand-mark" src="{import.meta.env.BASE_URL}logo.svg" alt="" width="30" height="30" />
     CoachCloclo
   </div>
 

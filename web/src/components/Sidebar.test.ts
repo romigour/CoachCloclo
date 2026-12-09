@@ -54,3 +54,9 @@ test("le menu Parcours reste actif sur la page des packs de cartes", () => {
   render(Sidebar, { route: "packs", status: null });
   expect(screen.getByRole("link", { name: "Parcours" })).toHaveClass("active");
 });
+
+test("logo servi sous la base du build (GitHub Pages pour le mobile)", () => {
+  show("ok");
+  const logo = document.querySelector(".brand-mark")!;
+  expect(logo.getAttribute("src")).toBe(`${import.meta.env.BASE_URL}logo.svg`);
+});

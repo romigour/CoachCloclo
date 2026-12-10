@@ -78,10 +78,14 @@
   );
 
   const done = $derived(week?.sessions.filter((s) => s.status === "done").length ?? 0);
-  const volume = $derived.by(() => {
-    const secs = week?.sessions.map((s) => totalSeconds(s.steps)) ?? [];
+  /** Durée totale prévue d'une semaine, `null` si une séance n'a pas de durée. */
+  function weekVolume(w: Week): string | null {
+    const secs = w.sessions.map((s) => totalSeconds(s.steps));
     return secs.length && secs.every((s) => s != null) ? formatDuration(secs.reduce<number>((a, b) => a + (b ?? 0), 0)) : null;
-  });
+  }
+  const volume = $derived(week ? weekVolume(week) : null);
+  // aperçu de la semaine qui suit celle d'aujourd'hui
+  const upcoming = $derived(current ? (weeks[weeks.indexOf(current) + 1] ?? null) : null);
   // km et D+ : toutes les séances de la semaine, faites ou non, comme la durée
   const needsTrail = $derived(!!week?.sessions.some(usesTrailPace));
   const estimate = $derived(
@@ -209,7 +213,7 @@
   };
 </script>
 
-<header class="page-head">
+<header class="page-head week-head">
   <div>
     <p class="eyebrow">
       {capitalize(formatDay(today))}{#if current && plan}{" · "}Semaine {current.week_index} sur {plan.weeks.length}{/if}
@@ -289,8 +293,10 @@
 
     <InjuryBanner injury={plan.open_injury ?? null} {today} onproposal={goProposal} onresumed={reload} />
 
+    <!-- sur téléphone, la séance mise en avant passe au-dessus de la semaine (voir .week-layout) -->
+    <div class="week-layout">
     {#if week}
-      <section class="stack" aria-labelledby="week-heading">
+      <section class="stack week-block" aria-labelledby="week-heading">
         <div class="week-nav">
           <div class="row">
             <button class="square" aria-label="Semaine précédente" disabled={position <= 0} onclick={() => show(weeks[position - 1])}>
@@ -349,6 +355,15 @@
             </div>
           {/each}
         </div>
+        {#if isCurrent && upcoming}
+          <a class="next-week" href="#/program">
+            <span class="what">
+              <span class="label">Semaine suivante · S{upcoming.week_index}</span>
+              <span>{upcoming.sessions.length} {upcoming.sessions.length > 1 ? "séances" : "séance"}{weekVolume(upcoming) ? ` · ${weekVolume(upcoming)}` : ""}</span>
+            </span>
+            <span class="go">Tout le programme <Icon name="next" size={16} /></span>
+          </a>
+        {/if}
       </section>
     {/if}
 
@@ -404,6 +419,7 @@
           </section>
         {/if}
       </div>
+    </div>
     </div>
 
     <EventList list={events} readError={eventsError} {today} onproposal={goProposal} onchanged={reload} />

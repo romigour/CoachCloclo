@@ -530,3 +530,13 @@ test("Week : relecture en échec, l'ancien plan reste affiché avec l'erreur", a
   expect((await screen.findAllByText("Base coupée")).length).toBeGreaterThan(0);
   expect(screen.getByRole("heading", { name: "Cette semaine" })).toBeVisible();
 });
+
+test("semaine en cours : un aperçu de la suivante mène au programme", async () => {
+  mock();
+  render(Week, { today: "2026-10-30" });
+  const link = await screen.findByRole("link", { name: /Semaine suivante · S2/ });
+  expect(link).toHaveAttribute("href", "#/program");
+  expect(link).toHaveTextContent("2 séances · 1 h 40");
+  await fireEvent.click(screen.getByRole("button", { name: "Semaine suivante" }));
+  expect(screen.queryByRole("link", { name: /Semaine suivante · S2/ })).toBeNull();
+});

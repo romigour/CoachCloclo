@@ -36,11 +36,14 @@
   </div>
 
   <nav class="nav" aria-label="Navigation principale">
-    <a href="#/week" class:active={route === "week" || route === "program" || route === "proposal"} aria-current={route === "week" ? "page" : undefined}>
-      <Icon name="calendar" /> Ma semaine
+    <a href="#/week" class:active={route === "week" || route === "proposal"} aria-current={route === "week" ? "page" : undefined}>
+      <Icon name="today" /> Ma semaine
       {#if status?.pending_proposal_id != null}
         <span class="count" aria-label="1 proposition en attente">1</span>
       {/if}
+    </a>
+    <a href="#/program" class:active={route === "program"} aria-current={route === "program" ? "page" : undefined}>
+      <Icon name="calendar" /> Programme
     </a>
     {#if status?.next_goal}
       <a href="#/race" class:active={route === "race"} aria-current={route === "race" ? "page" : undefined}>
@@ -74,7 +77,7 @@
       <div class="garmin-head">
         <span class="state">
           <span class="dot" class:ok={garmin === "ok"} class:ko={garmin !== "ok" && garmin !== "checking"}></span>
-          {GARMIN[garmin]}
+          <span class="state-label">{GARMIN[garmin]}</span>
         </span>
         {#if garmin === "ok"}
           {@const label = syncing ? "Synchronisation…" : "Synchroniser"}

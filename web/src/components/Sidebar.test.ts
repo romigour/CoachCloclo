@@ -60,3 +60,11 @@ test("logo servi sous la base du build (GitHub Pages pour le mobile)", () => {
   const logo = document.querySelector(".brand-mark")!;
   expect(logo.getAttribute("src")).toBe(`${import.meta.env.BASE_URL}logo.svg`);
 });
+
+test("le Programme a son propre lien, actif sur sa page", () => {
+  render(Sidebar, { route: "program", status });
+  const link = screen.getByRole("link", { name: "Programme" });
+  expect(link).toHaveAttribute("href", "#/program");
+  expect(link).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Ma semaine" })).not.toHaveClass("active");
+});

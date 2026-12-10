@@ -139,8 +139,35 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .dot.ok { background: var(--accent); margin: 0; }
 .dot.ko { background: var(--danger); }
 
+/* petit écran : une barre fine en haut (marque, Garmin) et les pages en onglets en bas, sous le pouce */
+@media (max-width: 899px) {
+  :root { --topbar: 52px; } /* hauteur de la barre du haut : les en-têtes collants se placent dessous */
+  .sidebar {
+    flex: 1 1 100%; position: sticky; top: 0; z-index: 30; flex-direction: row; align-items: center; gap: 8px;
+    height: 52px; padding: 0 8px 0 16px; border-right: 0; border-bottom: 1px solid var(--border);
+  }
+  .brand { padding: 0; font-size: 16px; }
+  .brand-mark { width: 26px; height: 26px; }
+  .nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; flex-direction: row; gap: 0; overflow-x: auto;
+    background: var(--surface); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .nav a {
+    position: relative; flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; min-height: 60px;
+    padding: 6px 2px; border-radius: 0; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .nav a:hover { background: transparent; }
+  .nav a.active { background: transparent; color: var(--accent); }
+  .nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; font-size: 10px; }
+  .garmin-box { margin: 0 0 0 auto; padding: 0; border: 0; gap: 0; flex-direction: row; align-items: center; }
+  .garmin-box .state-label, .garmin-box .meta { display: none; }
+  .garmin-box button.icon { width: 44px; min-height: 44px; margin: 0; border: 0; background: transparent; }
+  .garmin-box .more { font-size: 13px; padding: 0 8px; }
+}
+
 .content { flex: 999 1 560px; min-width: 0; padding: 28px 36px 48px; display: flex; flex-direction: column; gap: 22px; }
-@media (max-width: 640px) { .content { padding: 20px 16px 40px; } }
+@media (max-width: 899px) { .content { padding-bottom: calc(96px + env(safe-area-inset-bottom)); } }
+@media (max-width: 640px) { .content { padding: 12px 12px calc(88px + env(safe-area-inset-bottom)); gap: 14px; } }
 .content > * { max-width: 1240px; width: 100%; }
 .content > .modal-backdrop { max-width: none; } /* le voile couvre tout l'écran */
 
@@ -323,6 +350,63 @@ button.square { width: 44px; padding: 0; }
 .wsession .st.done { color: var(--accent); }
 .wsession .st.missed, .wsession .st.sync_error { color: var(--danger); }
 
+.week-layout { display: flex; flex-direction: column; gap: 22px; }
+.next-week {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 12px 16px;
+  border-radius: 14px; background: var(--accent-soft); color: var(--accent-strong); text-decoration: none;
+}
+.next-week:hover { color: var(--accent-strong); }
+.next-week .what { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--text); }
+.next-week .label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-strong); }
+.next-week .go { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 600; }
+
+/* petit écran : le Programme est dans les onglets */
+@media (max-width: 899px) { .page-head .head-link { display: none; } }
+
+/* téléphone : en-tête sur une ligne, la séance du jour d'abord, puis la semaine en liste, puis le bilan */
+@media (max-width: 640px) {
+  .page-head { align-items: center; gap: 8px; }
+  .page-head h1 { font-size: 22px; }
+  /* Ma semaine : la date et la semaine suffisent, le titre reste pour les lecteurs d'écran */
+  .week-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .page-head > .row { flex: 1 1 100%; flex-wrap: nowrap; gap: 8px; }
+  .page-head > .row > .goal-pill { order: -1; flex: 1 1 0; min-width: 0; justify-content: space-between; }
+  .page-head > .row > button { min-height: 40px; padding: 0 12px; font-size: 13px; }
+  .goal-pill { padding: 4px 4px 4px 10px; gap: 8px; }
+  .goal-pill .goal-what .meta { display: none; }
+  .goal-pill .goal-what { min-width: 0; }
+  .goal-pill .goal-what strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .countdown { padding: 6px 8px; font-size: 14px; }
+
+  .week-layout { gap: 14px; }
+  .week-layout .focus-row { display: contents; }
+  .week-layout .focus { order: -1; flex: none; padding: 16px; }
+  .week-layout .side { order: 1; flex: none; }
+  .week-block { gap: 8px; }
+  .week-nav .timeline { display: none; }
+  .week-title { min-width: 0; }
+  .week-title h2 { font-size: 18px; }
+
+  .week-days {
+    grid-template-columns: minmax(0, 1fr); gap: 0; padding: 4px 6px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  }
+  .wday { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 48px; padding: 2px 0; }
+  .wday + .wday { border-top: 1px solid var(--divider); }
+  .wday .d { flex: 0 0 64px; padding: 0 2px; }
+  .wday.today .d { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .wday > :not(.d) { flex: 1 1 220px; min-width: 0; }
+  .wday .rest-label { min-height: 0; padding: 0; border: 0; border-radius: 0; font-size: 14px; }
+  .wsession, .wday.today .wsession, .wsession[aria-pressed="true"] {
+    min-height: 44px; padding: 6px 8px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px 8px;
+    border: 0; border-radius: 10px; box-shadow: none; background: transparent;
+  }
+  .wsession[aria-pressed="true"] { background: var(--sunken); }
+  .wsession.past { background: transparent; }
+  .wsession .t { font-size: 14px; }
+  .wsession .foot { margin: 0; flex-direction: column; align-items: flex-end; gap: 0; font-size: 11px; }
+}
+
 /* ---- calendrier (brouillon du plan) ---- */
 
 .calendar { overflow-x: auto; padding: 0; }
@@ -473,7 +557,7 @@ a.more { font-weight: 600; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .busy::before, .garmin-box button.icon.spinning svg { animation: none; } }
 
 .modal-backdrop {
-  position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); z-index: 10;
+  position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); z-index: 40;
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
 .modal {

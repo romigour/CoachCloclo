@@ -9,6 +9,7 @@
   import ErrorBanner from "../components/ErrorBanner.svelte";
   import Icon from "../components/Icon.svelte";
   import SessionCard from "../components/SessionCard.svelte";
+  import WeekList from "../components/WeekList.svelte";
   import { READONLY } from "../lib/mode";
 
   let { version = 0, today = todayIso() }: { version?: number; today?: string } = $props();
@@ -79,6 +80,16 @@
     closeButton?.focus();
   });
 
+  // téléphone : la liste de semaines remplace le calendrier, trop large
+  const phone = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 640px)") : null;
+  let narrow = $state(phone?.matches ?? false);
+  $effect(() => {
+    if (!phone) return;
+    const onchange = () => (narrow = phone.matches);
+    phone.addEventListener("change", onchange);
+    return () => phone.removeEventListener("change", onchange);
+  });
+
   // le calendrier défile jusqu'à la semaine en cours : la page suivante repart du haut
   onMount(() => () => {
     document.documentElement.scrollTop = 0;
@@ -131,7 +142,9 @@
 
 <ErrorBanner {error} onpin={load} />
 
-{#if plan && visible}
+{#if plan && visible && narrow}
+  <WeekList {weeks} {today} {selected} races={plan.goals} onselect={open} />
+{:else if plan && visible}
   <Calendar {weeks} {today} {selected} races={plan.goals} detailed onselect={open} />
 {:else if plan}
   <p class="card">
@@ -155,13 +168,16 @@
 {/if}
 
 <style>
-  .program-head { position: sticky; top: 0; z-index: 5; padding: 10px 0; background: var(--bg); align-items: center; }
+  .program-head { position: sticky; top: var(--topbar, 0px); z-index: 5; padding: 10px 0; background: var(--bg); align-items: center; }
   .back {
     display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 16px 0 12px; border-radius: 12px;
     border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-weight: 600; text-decoration: none;
   }
   .back:hover { color: var(--text); border-color: var(--muted); }
   .program-detail { width: min(640px, 100%); max-width: 640px; max-height: 100%; overflow-y: auto; }
+  @media (max-width: 899px) {
+    .back { display: none; } /* le Programme est un onglet */
+  }
   @media (max-width: 640px) {
     .program-head h1 { font-size: 22px; }
     .program-head .goal-pill, .program-head .meta { display: none; }

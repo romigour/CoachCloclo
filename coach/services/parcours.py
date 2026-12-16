@@ -25,6 +25,7 @@ from coach.parcours.graph import (
     component_with,
     snap,
 )
+from coach.parcours.graph_cache import GraphCache, ZoneGraph
 from coach.parcours.models import (
     JobCancelled,
     LatLon,
@@ -144,6 +145,7 @@ def generate_routes(
     seed: int | None = None,
     ways: Callable[[LazyWays], None] = lambda layer: None,
     loop_search: Callable | None = None,
+    graphs: GraphCache | None = None,
 ) -> tuple[RouteResult, dict[str, str]]:
     """Propositions de parcours et leur GPX (par id de proposition).
 
@@ -153,6 +155,7 @@ def generate_routes(
     nouvelle étape. `ways` reçoit une fois la couche des chemins, dès que le graphe est
     construit, même si l'accroche ou l'isolement de la composante échoue ensuite.
     `loop_search` remplace la recherche de boucles (`find_loops`), pour l'évaluation.
+    `graphs` : graphe de la génération précédente, réutilisé si sa zone contient celle-ci.
     Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
     if store is None:
@@ -160,7 +163,7 @@ def generate_routes(
         try:
             return generate_routes(
                 req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed,
-                ways=ways, loop_search=loop_search,
+                ways=ways, loop_search=loop_search, graphs=graphs,
             )
         finally:
             own.close()
@@ -171,11 +174,34 @@ def generate_routes(
 
     _check_cancelled(cancelled)
     stage("zone")
-    osm, elevation = store.load(request_bbox(req), progress=detail, cancelled=cancelled)
+    bbox = request_bbox(req)
+    graphs = graphs if graphs is not None else GraphCache()
+    zone, token = graphs.take(bbox)
+    if zone is None:
+        osm, elevation = store.load(bbox, progress=detail, cancelled=cancelled)
+        _check_cancelled(cancelled)
+        stage("graphe")
+        full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
+        zone = ZoneGraph(bbox, full, osm.pois, osm.complete)
+    else:
+        stage("graphe")
+    try:
+        return _routes_in(zone, req, stage, cancelled, seed, ways, loop_search or find_loops)
+    finally:
+        graphs.give(zone, token)
 
-    _check_cancelled(cancelled)
-    stage("graphe")
-    full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
+
+def _routes_in(
+    zone: ZoneGraph,
+    req: RouteRequest,
+    stage: Callable[[Stage], None],
+    cancelled: Callable[[], bool],
+    seed: int | None,
+    ways: Callable[[LazyWays], None],
+    loop_search: Callable,
+) -> tuple[RouteResult, dict[str, str]]:
+    """Accroches, recherche et propositions dans une zone construite (voir `generate_routes`)."""
+    full = zone.graph
     linked: Graph | None = None
     try:
         # Accroches sur le graphe complet, avant d'isoler la composante du départ.
@@ -202,8 +228,8 @@ def generate_routes(
     stats: dict = {}
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
-        pois = osm.pois if req.pois else None
-        cands = (loop_search or find_loops)(
+        pois = zone.pois if req.pois else None
+        cands = loop_search(
             graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats
         )
     else:
@@ -218,7 +244,7 @@ def generate_routes(
     message = None if proposals else _no_proposal_message(req)
     notice = d_plus_notice(req, proposals)
     if notice is None and req.pois and req.kind == "loop":
-        if not osm.complete:
+        if not zone.complete:
             notice = NOTICE_OLD_MAPS
         elif proposals and not any(p.objective for p in proposals):
             # Des objectifs à portée, mais aucune boucle qui les rejoint n'est retenue
@@ -257,6 +283,7 @@ class ParcoursRunner:
         self._jobs: dict[str, _Job] = {}  # ordre de lancement
         # Threads pas encore terminés, y compris ceux annulés ou sortis de `_jobs`.
         self._active = 0
+        self._graphs = GraphCache()
 
     def start(self, req: RouteRequest) -> str:
         """Annule le job en cours et lance la génération ; renvoie l'id du nouveau job."""
@@ -325,6 +352,7 @@ class ParcoursRunner:
                 detail=lambda text: self._set_detail(job, text),
                 cancelled=job.cancel.is_set,
                 ways=lambda layer: self._set_ways(job, layer),
+                graphs=self._graphs,
             )
         finally:
             store.close()
@@ -400,12 +428,15 @@ class ParcoursRunner:
     @contextmanager
     def hold(self) -> Iterator[None]:
         """Compte une opération longue sur le cache (packs) : « Vider le cache » est
-        refusé tant qu'elle dure."""
+        refusé tant qu'elle dure. Les cartes peuvent changer : le graphe gardé est oublié
+        avant et après."""
         with self._lock:
             self._active += 1
+        self._graphs.forget()
         try:
             yield
         finally:
+            self._graphs.forget()
             with self._lock:
                 self._active -= 1
 
@@ -414,6 +445,7 @@ class ParcoursRunner:
         with self._lock:
             if self._active:
                 raise ParcoursError(MSG_EN_COURS)
+            self._graphs.forget()
             store = self._factory()
             try:
                 store.clear()

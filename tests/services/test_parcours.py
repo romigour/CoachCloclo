@@ -11,6 +11,7 @@ import time
 import pytest
 
 from coach.analysis.gpx import analyze_gpx
+from coach.parcours.graph_cache import GraphCache
 from coach.parcours.models import (
     ElevationGoal,
     ZoneUnavailable,
@@ -801,6 +802,152 @@ def test_cancelled_job_has_no_ways(monkeypatch):
     s = _wait(runner, a)
     assert s.status == "cancelled" and s.ways is False
     assert runner.ways(a) is None
+
+
+# -- graphe gardé entre deux générations ---------------------------------------------
+
+
+class CountingStore(SyntheticStore):
+    def __init__(self, osm: OsmData | None = None):
+        super().__init__(osm)
+        self.loads = 0
+
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        self.loads += 1
+        return super().load(bbox, progress, cancelled)
+
+
+@pytest.fixture
+def searched(monkeypatch):
+    """Recherche remplacée par une doublure qui note un tronçon du graphe et le départ."""
+    seen = []
+
+    def spy(graph, start, *a, **k):
+        seen.append((graph.edges[0], start))
+        return []
+
+    monkeypatch.setattr(svc, "find_loops", spy)
+    return seen
+
+
+def test_second_generation_reuses_the_graph(searched):
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    assert _wait(runner, runner.start(loop_req(km=20, start=pt(2000, 2000)))).status == "done"
+    # Boucle plus courte, autre départ : la zone gardée contient celle-ci.
+    job = _wait(runner, runner.start(loop_req(km=8, start=pt(1890, 2000))))
+    assert job.status == "done" and job.ways
+    assert store.loads == 1
+    assert searched[0][0] is searched[1][0]
+    assert searched[0][1] != searched[1][1]
+
+
+def test_wider_zone_is_loaded_again(searched):
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    _wait(runner, runner.start(loop_req(km=12, start=pt(2000, 2000))))
+    _wait(runner, runner.start(loop_req(km=30, start=pt(2000, 2000))))
+    assert store.loads == 2
+
+
+def test_stages_are_the_same_with_a_kept_graph(searched):
+    graphs, store = GraphCache(), CountingStore()
+    runs = []
+    for _ in range(2):
+        stages: list[str] = []
+        generate_routes(
+            loop_req(km=8, start=pt(2000, 2000)), store=store, graphs=graphs,
+            progress=stages.append,
+        )
+        runs.append(stages)
+    assert runs == [["zone", "graphe", "recherche"]] * 2 and store.loads == 1
+
+
+def test_objectives_survive_in_the_kept_zone():
+    graphs, store = GraphCache(), CountingStore(_synth_osm(with_poi=True))
+    for _ in range(2):
+        res, _ = generate_routes(_synth_req(True), store=store, graphs=graphs, seed=1)
+        assert any(p.objective for p in res.proposals)
+    assert store.loads == 1
+
+
+@pytest.mark.parametrize("error", [JobCancelled(), ParcoursError("raté")])
+def test_graph_given_back_when_search_fails(monkeypatch, error):
+    def fail(*a, **k):
+        raise error
+
+    monkeypatch.setattr(svc, "find_loops", fail)
+    graphs, store = GraphCache(), CountingStore()
+    req = loop_req(km=8, start=pt(2000, 2000))
+    for _ in range(2):
+        with pytest.raises(type(error)):
+            generate_routes(req, store=store, graphs=graphs)
+    assert store.loads == 1
+
+
+def test_concurrent_jobs_never_share_a_graph(monkeypatch):
+    seen, entered, release = [], threading.Event(), threading.Event()
+
+    def slow(graph, *a, **k):
+        seen.append(graph.edges[0])
+        if len(seen) == 2:  # 2e génération : elle a pris le graphe gardé et le retient
+            entered.set()
+            assert release.wait(10)
+        return []
+
+    monkeypatch.setattr(svc, "find_loops", slow)
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    req = loop_req(km=8, start=pt(2000, 2000))
+    _wait(runner, runner.start(req))
+    runner.start(req)
+    assert entered.wait(10)
+    third = runner.start(req)  # annule la 2e, qui calcule encore
+    assert _wait(runner, third).status == "done"
+    release.set()
+    assert seen[1] is seen[0] and seen[2] is not seen[1]
+    assert store.loads == 2
+
+
+def test_clear_cache_and_packs_forget_the_graph(searched):
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    req = loop_req(km=8, start=pt(2000, 2000))
+
+    def generate() -> int:
+        _wait(runner, runner.start(req))
+        return store.loads
+
+    assert (generate(), generate()) == (1, 1)
+    while runner.busy():
+        time.sleep(0.01)
+    runner.clear_cache()
+    assert (generate(), generate()) == (2, 2)
+    with runner.hold():
+        assert generate() == 3  # cartes peut-être remplacées à tout moment
+    assert generate() == 4
+
+
+def test_job_started_before_packs_change_does_not_keep_its_graph(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        entered.set()
+        assert release.wait(10)
+        return []
+
+    monkeypatch.setattr(svc, "find_loops", slow)
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    req = loop_req(km=8, start=pt(2000, 2000))
+    job = runner.start(req)
+    assert entered.wait(10)
+    with runner.hold():
+        pass
+    release.set()
+    _wait(runner, job)
+    _wait(runner, runner.start(req))
+    assert store.loads == 2
 
 
 def test_clear_cache_refused_while_running():

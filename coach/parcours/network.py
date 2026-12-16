@@ -44,6 +44,7 @@ LEG_SHARE = 0.35  # longueur maximale, en part de la distance demandée…
 FLAT_LEG_SHARE = 0.30
 LEG_MIN_M, LEG_MAX_M = 2500.0, 9000.0  # …bornée
 LEG_SHORTEST_M = 200.0
+HOME_SHARE = 0.45  # retour au départ, en part de la distance demandée
 DIRECT_GAIN = 0.15  # liaison directe départ ↔ point : plus courte d'au moins cette part
 # Un nœud plus loin du départ que cette part de la distance n'est sur aucune boucle.
 ZONE_SHARE = 0.55
@@ -355,7 +356,8 @@ class _Builder:
             if math.hypot(x, y) <= zone:
                 self.xy[n] = (x, y)
         self.router = _Router.of_graph(graph, self.xy, self._cost, cancelled)
-        self.back = self.router.reversed().tree(start, self.limit_m)
+        back_m = max(HOME_SHARE * self.goal_m, self.limit_m)
+        self.back = self.router.reversed().tree(start, back_m)
         self.net = Network(start, [start])
 
     def _cost(self, eid: int, fwd: bool) -> float:

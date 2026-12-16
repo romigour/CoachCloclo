@@ -1,0 +1,171 @@
+"""Enchaînement des liaisons en boucles."""
+
+import time
+from itertools import combinations
+from random import Random
+
+import pytest
+
+from coach.parcours.appeal import node_scores
+from coach.parcours.chain import chain_loops
+from coach.parcours.models import JobCancelled
+from coach.parcours.network import build_network
+from coach.parcours.objectives import diverse_order, objective_candidates
+from coach.parcours.search import _reachable, overlap, search_loops, spur_length
+from tests.parcours.factories import grid_node, make_poi
+from tests.parcours.helpers import (
+    BIG,
+    BIG_CENTER,
+    CENTER,
+    VIEW,
+    big_grid,
+    dead_end,
+    hills,
+    loop_req,
+    never,
+    nodes_of,
+)
+
+
+def run(g, start, req, pois=(), *, pool=10, seconds=30.0, cancelled=never, **kw):
+    """Réseau puis enchaînement, objectifs compris, avec la graine 1."""
+    pois = list(pois)
+    found = objective_candidates(
+        g, start, _reachable(g, start), pois, req.distance_km * 1000, node_scores(g)
+    )
+    targets = {t.node: t for t in diverse_order(found)}
+    rng = Random(1)
+    net = build_network(g, start, req, time.monotonic() + 30, never, rng, list(targets))
+    end = time.monotonic() + seconds
+    return chain_loops(g, net, req, targets, pois, rng, end, cancelled, pool=pool, **kw)
+
+
+def ups(cands):
+    return [c.d_plus_m for _, c in cands]
+
+
+def circle(g, req):
+    return search_loops(g, CENTER, req, time.monotonic() + 8, never, Random(1))
+
+
+# -- dénivelé ----------------------------------------------------------------------
+
+
+def test_target_met_on_hills():
+    g = hills(60, 1600)
+    res = run(g, CENTER, loop_req(8, d_plus=500))
+    assert len(res.conforming) >= 3
+    for path, c in res.conforming:
+        assert c.conforming and abs(c.d_plus_m - 500) <= 75
+        assert c.distance_km == pytest.approx(8, rel=0.05) and c.reused_share <= 0.10
+        assert nodes_of(g, path, CENTER)[-1] == CENTER
+
+
+def test_low_target_met_on_hills():
+    assert len(run(hills(40, 1600), CENTER, loop_req(6, d_plus=150)).conforming) >= 3
+
+
+def test_max_climbs_more_than_circle_search():
+    g, req = hills(60, 1600), loop_req(6, mode="max")
+    assert max(ups(run(g, CENTER, req).conforming)) > max(ups(circle(g, req)))
+
+
+def test_flat_stays_as_flat_as_circle_search():
+    g, req = hills(40, 1200), loop_req(6, mode="flat")
+    assert min(ups(run(g, CENTER, req).conforming)) <= min(ups(circle(g, req)))
+
+
+def test_unreachable_target_gives_near_loops():
+    res = run(hills(40, 1600), CENTER, loop_req(8, d_plus=600))
+    assert res.conforming == [] and res.near
+    assert all(not c.conforming and not c.rejected for _, c in res.near)
+    assert all(c.distance_km == pytest.approx(8, rel=0.05) for _, c in res.near)
+    gaps = [600 - up for up in ups(res.near)]
+    assert gaps == sorted(gaps) and res.near[0][1].d_plus_m >= 370
+
+
+def test_no_near_loops_when_enough_conform():
+    assert run(hills(60, 1600), CENTER, loop_req(8, d_plus=500)).near == []
+
+
+# -- variété, reproductibilité, temps ----------------------------------------------
+
+
+def test_loops_are_distinct_also_from_kept():
+    g, req = hills(60, 1600), loop_req(8, d_plus=500)
+    first = run(g, CENTER, req).conforming
+    more = run(g, CENTER, req, kept=first[:2]).conforming
+    assert more and not any(p == q for p, _ in first[:2] for q, _ in more)
+    both = first[:2] + more
+    assert all(overlap(g, a, b) <= 0.5 for (a, _), (b, _) in combinations(both, 2))
+
+
+def test_pool_counts_kept_loops():
+    g, req = hills(60, 1600), loop_req(8, d_plus=500)
+    first = run(g, CENTER, req).conforming[:2]
+    assert len(run(g, CENTER, req, pool=3, kept=first).conforming) == 1
+
+
+def test_same_seed_same_loops():
+    g, req = hills(60, 1600), loop_req(8, d_plus=500)
+    a, b = (run(g, CENTER, req).conforming for _ in range(2))
+    assert [p for p, _ in a] == [p for p, _ in b]
+
+
+def test_cancelled():
+    with pytest.raises(JobCancelled):
+        run(hills(), CENTER, loop_req(8, d_plus=500), cancelled=lambda: True)
+
+
+def test_cancelled_during_controls():
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 30
+
+    with pytest.raises(JobCancelled):
+        run(hills(), CENTER, loop_req(8, d_plus=500), cancelled=cancelled, pool=1000)
+
+
+def test_past_deadline_returns_quickly():
+    start = time.monotonic()
+    res = run(hills(), CENTER, loop_req(8, d_plus=500), seconds=-1)
+    assert res.conforming == res.near == []
+    assert time.monotonic() - start < 5
+
+
+# -- objectifs ---------------------------------------------------------------------
+
+
+def test_loop_goes_through_the_objective():
+    res = run(big_grid(), BIG_CENTER, loop_req(8), [VIEW])
+    with_view = [c for _, c in res.conforming if c.objective is not None]
+    assert [c.objective for c in with_view] == [VIEW]
+    assert [seen.poi for seen in with_view[0].pois if seen.objective] == [VIEW]
+    assert any(c.objective is None for _, c in res.conforming)
+
+
+def test_at_most_one_loop_per_objective():
+    views = [
+        make_poi("n10", "viewpoint", 3000, 5000),  # nord
+        make_poi("n11", "viewpoint", 4732, 2000),  # sud-est
+        make_poi("n12", "viewpoint", 1268, 2000),  # sud-ouest
+    ]
+    res = run(big_grid(), BIG_CENTER, loop_req(8), views)
+    names = [c.objective.osm_id for _, c in res.conforming if c.objective is not None]
+    assert sorted(names) == ["n10", "n11", "n12"]
+
+
+def test_short_way_to_the_objective_and_back():
+    g, poi = dead_end(200, stub=True)
+    start = grid_node(15, 18, BIG)
+    res = run(g, start, loop_req(8), [poi])
+    [(path, c)] = [x for x in res.conforming if x[1].objective is not None]
+    assert c.conforming and 0 < spur_length(g, path, 99) <= 300
+
+
+def test_objective_at_the_end_of_a_long_dead_end_is_dropped():
+    g, poi = dead_end(450)
+    res = run(g, grid_node(15, 18, BIG), loop_req(8), [poi])
+    assert res.conforming and all(c.objective is None for _, c in res.conforming)

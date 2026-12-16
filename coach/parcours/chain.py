@@ -1,0 +1,513 @@
+"""Enchaînement des liaisons en boucles (conception du 2026-12-15, 5.3).
+
+Une recherche en faisceau part du départ et prolonge chaque suite de liaisons en
+additionnant leurs longueurs et leurs D+, sans rien recalculer sur le graphe. Les boucles
+fermées sont ensuite triées ; seules les plus prometteuses, et assez différentes entre
+elles, sont assemblées et contrôlées par `check`.
+"""
+
+import random
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from coach.parcours.climbs import climb_name
+from coach.parcours.graph import Graph
+from coach.parcours.models import JobCancelled, RouteRequest
+from coach.parcours.network import Leg, Network
+from coach.parcours.objectives import Target
+from coach.parcours.poi import Poi
+from coach.parcours.search import (
+    LOOP_MIN_PROPOSALS,
+    LOOP_OVERLAP_MAX,
+    SPUR_MAX_M,
+    Candidate,
+    _cancel_backtracks,
+    _d_plus_tol,
+    _length,
+    control,
+    cut_lollipops,
+    overlap,
+)
+from coach.parcours.trace import DISTANCE_TOL, REUSE_MAX_LOOP, TRUNK_MAX_M, Step
+
+# -- faisceau --
+BEAM = 3000  # suites gardées à chaque tour
+BRANCH_SHARE = 1 / 12  # au plus par couple de premiers points
+OBJECTIVE_SHARE = 0.5  # au plus pour les suites qui passent par un objectif…
+PER_OBJECTIVE_SHARE = 0.2  # …dont au plus pour un même objectif
+BEAM_TIME_SHARE = 0.6
+# Marge interne sur la longueur estimée (le contrôle accepte ±5 % sur la trace).
+LENGTH_TOL = 0.045
+LENGTH_MAX = 1.08  # suite et retour, en part de la distance (allers-retours non retirés)
+TRUNK_MARGIN_M = 400.0  # reprise tolérée en cours de route, au-delà du plafond
+# Aller-retour au raccord : part admise de la liaison ajoutée (deux sens) et de la
+# précédente (un sens) ; au-delà, le point ne sert à rien et l'estimation serait fausse.
+BACKTRACK_MAX = 0.5
+# Valeur d'une suite : écart au rythme de D+ voulu, plus le coût moyen au mètre.
+TARGET_WEIGHT, TARGET_COST_WEIGHT = 3.0, 0.15
+SLOPE_WEIGHT, SLOPE_COST_WEIGHT = 20.0, 0.1  # plat et « max »
+JITTER = 0.08
+POLL = 500
+
+# -- contrôle --
+UP_RATIO = 0.93  # D+ contrôlé / somme des liaisons, avant les premières mesures
+UP_RATIO_AFTER = 3  # mesures avant de s'y fier
+SIMILAR_MAX = 0.6  # longueur commune (estimée) avec une boucle retenue
+OBJECTIVE_TIME_SHARE = 0.6
+NEAR_CHECKS = 6  # boucles hors tolérance contrôlées quand il en manque
+REDO_REUSE_MAX = 0.25  # reprise admise quand une montée est refaite
+REDO_DONE_SHARE = 0.65  # part de la montée vraiment faite deux fois, après nettoyage
+
+
+@dataclass
+class ChainResult:
+    conforming: list[Candidate] = field(default_factory=list)  # distinctes entre elles
+    # Cible : distance tenue, D+ hors tolérance, les plus proches d'abord.
+    near: list[Candidate] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Chain:
+    """Suite de liaisons depuis le départ."""
+
+    legs: tuple[Leg, ...]
+    visited: frozenset[int]
+    length: float = 0.0
+    up: float = 0.0
+    cost: float = 0.0
+    reused: float = 0.0
+    goal: int | None = None  # nœud d'objectif traversé
+
+
+@dataclass(slots=True, eq=False)
+class _Loop:
+    """Boucle fermée, estimée par les sommes de ses liaisons."""
+
+    legs: tuple[Leg, ...]
+    length: float
+    up: float
+    quality: float  # plus petit = mieux : coût au mètre et part reprise
+    goal: int | None
+    tested: bool = False
+
+
+class _Legs:
+    """Liaisons rangées par nœud de départ, longueurs et D+ en tableaux."""
+
+    def __init__(self, graph: Graph, net: Network, redo: bool, targets: dict[int, Target]):
+        self.g = graph
+        self.targets = targets
+        self.all: list[Leg] = []
+        self.slices: dict[int, tuple[int, int]] = {}
+        for n, legs in net.legs.items():
+            first = len(self.all)
+            self.all += [x for x in legs if x.b in net.home and (redo or x.after is None)]
+            self.slices[n] = (first, len(self.all))
+        self.length = np.array([x.length_m for x in self.all], dtype=float)
+        self.up = np.array([x.up_m for x in self.all], dtype=float)
+        self.cost = np.array([x.cost for x in self.all], dtype=float)
+        shortest = {n: min(x.length_m for x in legs) for n, legs in net.home.items()}
+        self.home = np.array([shortest[x.b] for x in self.all], dtype=float)
+        # Liaisons d'un nœud par première arête, pour trouver les allers-retours.
+        self._by_first: dict[int, dict[int, list[int]]] = {}
+        self._joins: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._common: dict[tuple[int, int], float] = {}
+        self._back: dict[tuple[int, int], tuple[float, float]] = {}
+
+    def backtrack(self, a: Leg, b: Leg) -> tuple[float, float]:
+        """Aller-retour entre la fin de `a` et le début de `b` : (longueur d'un sens,
+        D+ des deux sens)."""
+        key = (a.id, b.id)
+        found = self._back.get(key)
+        if found is None:
+            length = up = 0.0
+            for (e1, f1), (e2, f2) in zip(reversed(a.path), b.path):
+                if e1 != e2 or f1 == f2:
+                    break
+                e = self.g.edges[e1]
+                length += e.length_m
+                up += e.up_m + e.down_m
+            found = self._back[key] = (length, up)
+        return found
+
+    def join(self, a: Leg, b: Leg) -> tuple[float, float] | None:
+        """(longueur, D+) retirés au raccord de `a` à `b` ; None si le raccord est refusé.
+        L'aller-retour vers un objectif est gardé, s'il est court."""
+        one_way, up = self.backtrack(a, b)
+        if a.b in self.targets:
+            return (0.0, 0.0) if one_way <= SPUR_MAX_M else None
+        if 2 * one_way > BACKTRACK_MAX * b.length_m or one_way > BACKTRACK_MAX * a.length_m:
+            return None
+        return 2 * one_way, up
+
+    def joins(self, a: Leg) -> tuple[np.ndarray, np.ndarray]:
+        """Ce que chaque liaison suivante perd au raccord avec `a` (longueur, D+),
+        longueur infinie si le raccord est refusé."""
+        found = self._joins.get(a.id)
+        if found is None:
+            first, last = self.slices.get(a.b, (0, 0))
+            lengths, ups = np.zeros(last - first), np.zeros(last - first)
+            by_first = self._by_first.get(a.b)
+            if by_first is None:
+                by_first = self._by_first[a.b] = {}
+                for i in range(first, last):
+                    by_first.setdefault(self.all[i].path[0][0], []).append(i - first)
+            for k in by_first.get(a.path[-1][0], ()):
+                lost = self.join(a, self.all[first + k])
+                lengths[k], ups[k] = lost if lost is not None else (np.inf, 0.0)
+            found = self._joins[a.id] = (lengths, ups)
+        return found
+
+    def common(self, a: Leg, b: Leg) -> float:
+        """Longueur des arêtes communes à deux liaisons."""
+        key = (a.id, b.id)
+        found = self._common.get(key)
+        if found is None:
+            found = sum(self.g.edges[e].length_m for e in a.edges & b.edges)
+            self._common[key] = found
+        return found
+
+    def reused(self, chain: Sequence[Leg], new: Leg) -> float:
+        """Longueur déjà parcourue que reprend `new` après `chain`, sans l'aller-retour
+        retiré au raccord."""
+        total = sum(self.common(x, new) for x in chain)
+        if new.after is not None:  # descente et montée d'une même liaison
+            total += new.length_m - sum(self.g.edges[e].length_m for e in new.edges)
+        if chain and chain[-1].b not in self.targets:
+            total -= self.backtrack(chain[-1], new)[0]
+        return max(total, 0.0)
+
+
+class _Beam:
+    def __init__(self, net: Network, legs: _Legs, req: RouteRequest, rng: random.Random,
+                 deadline: float, cancelled: Callable[[], bool], redo: bool):
+        self.net, self.legs, self.req = net, legs, req
+        self.deadline, self.cancelled, self.redo = deadline, cancelled, redo
+        self.noise = np.random.default_rng(rng.getrandbits(64))
+        self.goal_m = req.distance_km * 1000
+        self.reuse_m = (REDO_REUSE_MAX if redo else REUSE_MAX_LOOP) * self.goal_m
+        self.loops: list[_Loop] = []
+
+    def _value(self, length: np.ndarray, up: np.ndarray, cost: np.ndarray) -> np.ndarray:
+        goal = self.req.elevation
+        if goal.mode == "target":
+            want = max((goal.d_plus_m or 0) / UP_RATIO, 1.0)
+            gap = np.abs(up - want / self.goal_m * length) / want
+            value = TARGET_WEIGHT * gap + TARGET_COST_WEIGHT * cost / length
+        else:
+            sign = 1.0 if goal.mode == "flat" else -1.0
+            value = (sign * SLOPE_WEIGHT * up + SLOPE_COST_WEIGHT * cost) / length
+        return value + JITTER * self.noise.random(len(value))
+
+    def _options(self, chains: list[_Chain]) -> Iterator[tuple[_Chain, Leg, float, float, float]]:
+        """Suites possibles d'un pas de plus (suite, liaison, longueur, D+, coût), de la
+        meilleure à la moins bonne."""
+        t = self.legs
+        spans = [t.slices.get(c.legs[-1].b if c.legs else self.net.start, (0, 0)) for c in chains]
+        counts = np.array([b - a for a, b in spans])
+        if counts.sum() == 0:
+            return
+        owner = np.repeat(np.arange(len(chains)), counts)
+        leg = np.concatenate([np.arange(a, b) for a, b in spans])
+        nothing = np.zeros(0)
+        joins = [
+            t.joins(c.legs[-1]) if c.legs else (np.zeros(n), np.zeros(n)) if n else (nothing,) * 2
+            for c, n in zip(chains, counts)
+        ]
+        length = (np.array([c.length for c in chains])[owner] + t.length[leg]
+                  - np.concatenate([j[0] for j in joins]))
+        up = (np.array([c.up for c in chains])[owner] + t.up[leg]
+              - np.concatenate([j[1] for j in joins]))
+        cost = np.array([c.cost for c in chains])[owner] + t.cost[leg]
+        # Un raccord refusé donne une longueur de −∞.
+        fits = np.flatnonzero((length > 0) & (length + t.home[leg] <= LENGTH_MAX * self.goal_m))
+        order = fits[np.argsort(self._value(length[fits], up[fits], cost[fits]), kind="stable")]
+        for k in range(0, len(order), POLL):
+            if self.cancelled():
+                raise JobCancelled()
+            part = order[k : k + POLL]
+            yield from zip(
+                (chains[i] for i in owner[part].tolist()),
+                (t.all[i] for i in leg[part].tolist()),
+                length[part].tolist(),
+                up[part].tolist(),
+                cost[part].tolist(),
+            )
+
+    def _extend(self, chains: list[_Chain]) -> list[_Chain]:
+        """Meilleures suites d'un pas de plus, en gardant de la variété."""
+        targets = self.legs.targets
+        limit = self.reuse_m + TRUNK_MARGIN_M
+        kept: list[_Chain] = []
+        branches: Counter = Counter()
+        goals: Counter = Counter()
+        with_goal = 0
+        for chain, leg, length, up, cost in self._options(chains):
+            if len(kept) >= BEAM:
+                break
+            if leg.after is not None:
+                if leg.after != chain.legs[-1].id:
+                    continue
+            elif leg.b in chain.visited:
+                continue
+            goal = chain.goal
+            if leg.b in targets and leg.after is None:
+                if goal is not None:
+                    continue
+                goal = leg.b
+            if goal is not None and (
+                with_goal >= OBJECTIVE_SHARE * BEAM
+                or goals[goal] >= PER_OBJECTIVE_SHARE * OBJECTIVE_SHARE * BEAM
+            ):
+                continue
+            if goal is None and targets and len(kept) - with_goal >= (1 - OBJECTIVE_SHARE) * BEAM:
+                continue
+            legs = (*chain.legs, leg)
+            branch = (goal is not None, *(x.b for x in legs[:2]))
+            if branches[branch] >= BRANCH_SHARE * BEAM:
+                continue
+            reused = chain.reused + self.legs.reused(chain.legs, leg)
+            if reused > limit:
+                continue
+            branches[branch] += 1
+            if goal is not None:
+                with_goal += 1
+                goals[goal] += 1
+            kept.append(_Chain(legs, chain.visited | {leg.b}, length, up, cost, reused, goal))
+        return kept
+
+    def _close(self, chain: _Chain) -> None:
+        """Boucles fermées par chaque retour au départ, si longueur et reprise conviennent."""
+        if len(chain.legs) < 2 or (self.redo and all(x.after is None for x in chain.legs)):
+            return
+        last = chain.legs[-1]
+        for home in self.net.home[last.b]:
+            lost = self.legs.join(last, home)
+            if lost is None:
+                continue
+            length = chain.length + home.length_m - lost[0]
+            if abs(length - self.goal_m) > LENGTH_TOL * self.goal_m:
+                continue
+            trunk = min(self.legs.backtrack(home, chain.legs[0])[0], TRUNK_MAX_M)
+            reused = chain.reused + self.legs.reused(chain.legs, home) - trunk
+            if reused > self.reuse_m:
+                continue
+            quality = (chain.cost + home.cost) / length + max(reused, 0.0) / self.goal_m
+            legs = (*chain.legs, home)
+            self.loops.append(
+                _Loop(legs, length, chain.up + home.up_m - lost[1], quality, chain.goal)
+            )
+
+    def run(self) -> list[_Loop]:
+        chains = [_Chain((), frozenset())]
+        while chains and time.monotonic() < self.deadline:
+            chains = self._extend(chains)
+            for chain in chains:
+                self._close(chain)
+        return self.loops
+
+
+class _Retained:
+    """Boucle retenue ; longueur partagée avec chaque liaison, calculée une fois."""
+
+    def __init__(self, graph: Graph, path: list[Step]):
+        self.g = graph
+        self.path = path
+        self.edges = {eid for eid, _ in path}
+        self.length = _length(graph, path)
+        self._shared: dict[int, float] = {}
+
+    def shared(self, leg: Leg) -> float:
+        found = self._shared.get(leg.id)
+        if found is None:
+            found = sum(self.g.edges[e].length_m for e in leg.edges & self.edges)
+            self._shared[leg.id] = found
+        return found
+
+    def similar(self, loop: _Loop) -> bool:
+        """Boucle à peu près identique, d'après ses seules liaisons."""
+        common = sum(self.shared(leg) for leg in loop.legs)
+        return common > SIMILAR_MAX * min(loop.length, self.length)
+
+
+class _Picker:
+    """Choisit, assemble et contrôle les boucles estimées par le faisceau."""
+
+    def __init__(self, graph: Graph, net: Network, req: RouteRequest, targets: dict[int, Target],
+                 pois: list[Poi], deadline: float, cancelled: Callable[[], bool], redo: bool,
+                 pool: int, kept: Sequence[Candidate]):
+        self.g, self.net, self.req, self.targets, self.pois = graph, net, req, targets, pois
+        self.deadline, self.cancelled, self.redo = deadline, cancelled, redo
+        self.goal_m = req.distance_km * 1000
+        self.d_plus = req.elevation.d_plus_m if req.elevation.mode == "target" else None
+        self.retained = [_Retained(graph, path) for path, _ in kept]
+        self.room = pool - len(kept)
+        self.ratios: list[float] = []
+        self.out = ChainResult()
+        self.goals_done = {t.node for _, c in kept for t in targets.values()
+                           if c.objective == t.poi}
+
+    def _ratio(self) -> float:
+        if len(self.ratios) < UP_RATIO_AFTER:
+            return UP_RATIO
+        return sum(self.ratios) / len(self.ratios)
+
+    def _ordered(self, loops: Iterable[_Loop]) -> list[_Loop]:
+        """Boucles à essayer, de la plus prometteuse à la moins bonne."""
+        if self.d_plus is None:
+            sign = 1 if self.req.elevation.mode == "flat" else -1
+            return sorted(loops, key=lambda x: sign * x.up)
+        ratio, tol = self._ratio(), _d_plus_tol(self.d_plus)
+        fits = [x for x in loops if abs(x.up * ratio - self.d_plus) <= tol]
+        return sorted(fits, key=lambda x: x.quality)
+
+    def _assemble(self, loop: _Loop) -> list[Step] | None:
+        path = [step for leg in loop.legs for step in leg.path]
+        path = _cancel_backtracks(self.g, path, loop.goal)
+        if self.redo:  # une montée refaite est elle-même une raquette : rien n'est coupé
+            return path if path and self._near_distance(path) else None
+        cut = cut_lollipops(self.g, path, self.net.start, loop.goal) if path else []
+        for option in (cut, path):
+            if option and self._near_distance(option):
+                return option
+        return None
+
+    def _near_distance(self, path: list[Step]) -> bool:
+        return abs(_length(self.g, path) - self.goal_m) <= LENGTH_TOL * self.goal_m
+
+    def _climbed_twice(self, path: list[Step], climb: Sequence[Step]) -> bool:
+        times = Counter(path)
+        twice = _length(self.g, [step for step in climb if times[step] >= 2])
+        return twice >= REDO_DONE_SHARE * _length(self.g, list(climb))
+
+    def _control(self, loop: _Loop, others: Sequence[_Retained] = ()) -> Candidate | None:
+        """Boucle assemblée et contrôlée ; None si elle ressemble à une autre, ou si elle
+        est rejetée."""
+        if self.cancelled():
+            raise JobCancelled()
+        path = self._assemble(loop)
+        if path is None:
+            return None
+        if any(overlap(self.g, path, r.path) > LOOP_OVERLAP_MAX for r in (*self.retained, *others)):
+            return None
+        repeats = [leg.climb for leg in loop.legs if leg.after is not None]
+        if not all(self._climbed_twice(path, climb) for climb in repeats):
+            return None
+        reuse_max = REDO_REUSE_MAX if self.redo else REUSE_MAX_LOOP
+        target = self.targets.get(loop.goal) if loop.goal is not None else None
+        c = control(self.g, path, self.net.start, self.req, target, self.pois, reuse_max)
+        if loop.up > 0:
+            self.ratios.append(c.d_plus_m / loop.up)
+        if c.rejected:
+            return None
+        if repeats:
+            c = replace(c, repeated_climbs=[(climb_name(self.g, x), 2) for x in repeats])
+        return path, c
+
+    def _keep(self, loop: _Loop, cand: Candidate) -> None:
+        self.out.conforming.append(cand)
+        self.retained.append(_Retained(self.g, cand[0]))
+        if loop.goal is not None:
+            self.goals_done.add(loop.goal)
+
+    def pick(self, loops: list[_Loop], end: float) -> None:
+        """Retient les conformes parmi `loops`, une seule par objectif."""
+        settled = len(self.ratios) >= UP_RATIO_AFTER
+        for loop in self._ordered(x for x in loops if not x.tested):
+            if len(self.out.conforming) >= self.room or time.monotonic() > end:
+                return
+            if loop.goal in self.goals_done or any(r.similar(loop) for r in self.retained):
+                continue
+            loop.tested = True
+            cand = self._control(loop)
+            if cand is not None and cand[1].conforming:
+                self._keep(loop, cand)
+            elif cand is not None:
+                self.out.near.append(cand)
+            if not settled and len(self.ratios) >= UP_RATIO_AFTER:
+                return self.pick(loops, end)  # D+ mieux estimé : l'ordre change
+
+    def pick_near(self, loops: list[_Loop]) -> None:
+        """Cible de D+ : boucles distinctes dont le D+ approche le plus la demande."""
+        if self.d_plus is None:
+            return
+        ratio = self._ratio()
+        found: list[tuple[_Retained, Candidate]] = []
+        checks = 0
+        for loop in sorted(
+            (x for x in loops if not x.tested), key=lambda x: abs(x.up * ratio - self.d_plus)
+        ):
+            if checks >= NEAR_CHECKS or time.monotonic() > self.deadline:
+                break
+            others = [r for r, _ in found]
+            if loop.goal in self.goals_done or any(
+                r.similar(loop) for r in (*self.retained, *others)
+            ):
+                continue
+            loop.tested = True
+            checks += 1
+            cand = self._control(loop, others)
+            if cand is None:
+                continue
+            if cand[1].conforming:
+                if len(self.out.conforming) < self.room:
+                    self._keep(loop, cand)
+            else:
+                found.append((_Retained(self.g, cand[0]), cand))
+        self.out.near += [cand for _, cand in found]
+
+    def result(self) -> ChainResult:
+        """`near` trié, distance tenue, sans boucle semblable à une autre."""
+        near: list[Candidate] = []
+        if self.d_plus is not None and len(self.retained) < LOOP_MIN_PROPOSALS:
+            paths = [r.path for r in self.retained]
+            for path, c in sorted(
+                self.out.near, key=lambda x: abs(x[1].d_plus_m - self.d_plus)
+            ):
+                off = abs(c.distance_km * 1000 - self.goal_m) > DISTANCE_TOL * self.goal_m
+                if off or any(overlap(self.g, path, p) > LOOP_OVERLAP_MAX for p in paths):
+                    continue
+                near.append((path, c))
+                paths.append(path)
+        return replace(self.out, near=near)
+
+
+def chain_loops(
+    graph: Graph,
+    net: Network,
+    req: RouteRequest,
+    targets: dict[int, Target],
+    pois: list[Poi],
+    rng: random.Random,
+    deadline: float,
+    cancelled: Callable[[], bool],
+    *,
+    pool: int,
+    kept: Sequence[Candidate] = (),
+    redo: bool = False,
+) -> ChainResult:
+    """Boucles conformes faites de liaisons de `net`, jusqu'à `pool` avec celles de `kept`,
+    distinctes entre elles et de `kept`.
+
+    `targets` (objectifs par nœud) : les boucles qui en contiennent un sont essayées
+    d'abord, une seule par objectif. `redo` : seulement des boucles où une montée est
+    refaite (`network.add_repeats`). Lève JobCancelled si `cancelled()` devient vrai.
+    """
+    if cancelled():
+        raise JobCancelled()
+    now = time.monotonic()
+    legs = _Legs(graph, net, redo, targets)
+    beam = _Beam(net, legs, req, rng, now + BEAM_TIME_SHARE * (deadline - now), cancelled, redo)
+    loops = beam.run()
+    picker = _Picker(graph, net, req, targets, pois, deadline, cancelled, redo, pool, kept)
+    with_goal = [x for x in loops if x.goal is not None]
+    now = time.monotonic()
+    picker.pick(with_goal, now + OBJECTIVE_TIME_SHARE * (deadline - now))
+    picker.pick([x for x in loops if x.goal is None], deadline)
+    if len(picker.retained) < LOOP_MIN_PROPOSALS:
+        picker.pick_near(loops)
+    return picker.result()

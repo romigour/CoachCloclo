@@ -82,6 +82,19 @@ class RampGrid(FlatGrid):
         return self.slope * xy(lat, lon)[0]
 
 
+class ProfileGrid(FlatGrid):
+    """Altitude donnée par un profil d'ouest en est : `alts` aux abscisses `xs` (m depuis
+    ORIGIN), interpolée entre elles et constante au-delà."""
+
+    def __init__(self, xs: list[float], alts: list[float]):
+        super().__init__(0.0)
+        self.xs, self.alts = xs, alts
+
+    def sample(self, lat: float, lon: float) -> float:
+        self._check(lat, lon)
+        return float(np.interp(xy(lat, lon)[0], self.xs, self.alts))
+
+
 def cross_osm() -> OsmData:
     """Deux ways de 400 m qui se croisent en leur milieu (nœud CENTER)."""
     return OsmData(

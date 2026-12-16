@@ -1,7 +1,7 @@
 # Page Parcours : génération par le relief, points de passage, direction et côtes
 
 Date : 2026-12-15
-Statut : relu par un constructeur, à approuver par l'athlète
+Statut : approuvé par l'athlète le 2026-12-16 ; ajusté ensuite en 4, 5.2 et 5.9 d'après de nouvelles mesures
 Maquettes (privées, version A) : <https://claude.ai/artifact/2xwyqLTHaFCnhdmxauo9hv>
 
 « Mon choix » signale une décision du rédacteur, que l'athlète n'a pas prise lui-même et peut corriger.
@@ -92,9 +92,10 @@ Enseignements à conserver :
 - **Les chemins des liaisons sont gardés en mémoire** et non recalculés : le candidat contrôlé a exactement la
   distance prévue. C'est ce qui fait passer la recherche de 20-30 s à moins de 10 s.
 - **Les allers-retours au raccord de deux liaisons et les reprises se comptent pendant l'enchaînement**, pas après.
-- **Trois demandes courtes sont moins bien servies qu'aujourd'hui** : depuis Maxéville, 6 km / 100 m (0 conforme contre
-  2) et 10 km / 250 m (1 contre 4) ; au centre, 8 km plat (1 contre 5). D'où le filet de sécurité (5.5). L'enchaînement
-  prend moins de 3 s sur les deux premières : il reste donc du temps au secours, qui en a utilisé 10 pour ces résultats.
+- **Trois demandes courtes étaient moins bien servies qu'aujourd'hui** par le premier prototype. Corrigé pendant l'écriture
+  du plan (2026-12-16) en ajoutant des points ordinaires aux sommets et aux creux, et en comptant mieux les reprises :
+  depuis Maxéville, 6 km / 100 m (4 conformes, 2 aujourd'hui) et 10 km / 250 m (4, comme aujourd'hui) ; au centre, 8 km
+  plat (8, 5 aujourd'hui). Le filet de sécurité (5.5) reste en place.
 - Refaire une montée n'apporte que 20 à 90 m de D+ : c'est bien un dernier recours.
 - **La zone chargée aujourd'hui suffit** pour une boucle simple. À 20 km / 600 m, se limiter strictement au carré
   demandé (±5 km) donne 6 / 1 / 8 conformes (Villers, centre, Maxéville), l'élargir à ±8 km donne 5 / 0 / 8.
@@ -121,10 +122,12 @@ Non mesuré : une côte imposée, les points de passage en aller simple, Brest, 
 ### 5.2 Points et liaisons
 
 - **Points** (au plus 180, mon choix) : le départ, les points de passage, le bas et le haut des 70 meilleures côtes,
-  puis des sommets et des creux du terrain pour compléter. Distance au départ ≤ 0,4 × la distance demandée.
+  40 à 80 points ordinaires bien notés (davantage quand le D+ demandé est faible), puis des sommets et des creux du
+  terrain pour compléter. Distance au départ ≤ 0,4 × la distance demandée.
 - **Meilleures côtes** : D+ d'au moins 30 m, classées par D+ puis pente, sans deux côtes quasi identiques. Avec
   « Sans voiture », 70 % au moins de la côte est sans voiture.
-- En **Plat**, les points sont les nœuds les mieux notés (`node_scores`) d'une grille régulière, sans côtes.
+- En **Plat**, les points sont les nœuds les mieux notés (`node_scores`) d'une grille régulière, sans côtes, et le
+  coût des liaisons pénalise le relief comme aujourd'hui.
 - **Liaisons** : depuis chaque point, les meilleurs chemins vers les points voisins, avec le coût actuel (classe,
   attrait, forêt), longueur limitée à 0,35 × la distance (entre 2,5 et 9 km). On garde longueur, D+, coût et chemin.
 - **Rejoindre vite le terrain** (demande de l'athlète) : la liaison du départ à la première côte et celle du retour
@@ -226,9 +229,10 @@ minimum théorique, donc sans bouton.
 
 ### 5.9 Zone gardée en mémoire
 
-Construire le graphe prend 2 à 5 s. Le dernier graphe construit est gardé (un seul, et seulement sous 200 000 nœuds),
+Construire le graphe prend 2 à 5 s. Le dernier graphe construit est gardé (un seul, et seulement sous 100 000 nœuds),
 et réutilisé si son emprise contient celle de la demande. Passer de « Découvrir » à « Boucle qui y passe » ne
-reconstruit donc rien.
+reconstruit donc rien. Il occupe environ 5 Ko par nœud (320 à 380 Mo pour Nancy) : il est rendu après 15 minutes sans
+génération. Au-delà de 100 000 nœuds, rien n'est gardé (mesuré le 2026-12-16 ; la limite était de 200 000).
 
 - Accrocher un point (`snap`) scinde des tronçons : un calcul **prend** le graphe (il n'est plus disponible) et le
   **rend** à la fin. Un calcul annulé encore en cours ne peut donc pas partager un graphe avec le suivant.

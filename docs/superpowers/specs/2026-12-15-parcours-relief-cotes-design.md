@@ -194,8 +194,9 @@ En Cible avec au moins une boucle conforme, aucun message.
 
 - Posés à l'avance, de 1 à 10 (l'athlète en veut « autant qu'on veut » ; 10 est mon plafond). Chaque point s'accroche
   au chemin le plus proche, à 300 m au plus ; sinon : « Aucun chemin praticable près du point 2 ».
-- **L'ordre est choisi par l'application** : jusqu'à 3 points, tous les ordres sont explorés ; au-delà, les 3 ordres
-  les plus courts (calcul exact sur les distances réelles entre points).
+- **L'ordre est choisi par l'application** : l'enchaînement explore tous les ordres qui tiennent dans la distance ; le
+  tour le plus court et le secours essaient les 3 ordres les plus courts (calcul exact sur les distances réelles entre
+  points).
 - **Aller-retour** : admis pour atteindre un point quand il n'y a pas d'autre accès (cul-de-sac, quelle que soit sa
   longueur), ou sur 300 m au plus dans chaque sens, comme pour un point d'intérêt. Cette portion compte dans « Repris »
   sur la fiche mais ne fait pas rejeter la boucle. `check` reçoit donc la liste des points imposés. Partout ailleurs, la
@@ -203,9 +204,14 @@ En Cible avec au moins une boucle conforme, aucun message.
 - **Distance trop courte** : avant la recherche, on calcule la boucle la plus courte **que le contrôle accepterait** :
   meilleur ordre, puis retour par d'autres chemins (les tronçons déjà pris sont pénalisés), sauf les aller-retours admis
   ci-dessus. Si elle dépasse la distance demandée de plus de 5 %, pas de recherche : « Il faut au moins 14 km pour passer
-  par tes 3 points » (arrondi au km supérieur) et un bouton « Passer à 14 km ». Au-delà de 60 km, pas de bouton :
+  par tes 3 points » et un bouton « Passer à 14 km ». Arrondi au km supérieur si cette boucle y tient à ±5 %, sinon au
+  dixième : mesuré, 4,6 km annoncés « 5 km » ne donnaient aucune boucle. Au-delà de 60 km, pas de bouton :
   « Ces points sont trop loin de ton départ pour une boucle ».
-- En **aller simple**, les points sont acceptés aussi, entre le départ et l'arrivée, dans le meilleur ordre.
+- En **aller simple**, les points sont acceptés aussi, entre le départ et l'arrivée, dans le meilleur ordre. La règle des
+  10 % y remplace l'interdiction de toute reprise, qui faisait tout rejeter pour quelques mètres à un carrefour.
+- **Secours** (mesuré le 2026-12-16) : près de la distance minimale, l'enchaînement ne trouve presque rien. Un tour par
+  les points, dosé entre le plus court et le plus agréable, puis allongé d'un point libre, prend alors le relais.
+- **Variété** : à partir de 3 points, deux propositions peuvent partager 70 % de leur longueur au lieu de 50 %.
 
 ### 5.7 Direction
 

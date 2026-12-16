@@ -6,7 +6,7 @@ import pytest
 
 from coach.parcours.appeal import NO_APPEAL_MALUS, node_scores
 from coach.parcours.graph import build_graph
-from coach.parcours.models import ElevationGoal, LatLon, RouteRequest, TerrainPrefs
+from coach.parcours.models import LatLon, RouteRequest, TerrainPrefs
 from coach.parcours import search
 from coach.parcours.osm import PROFILES, OsmData
 from coach.parcours.objectives import objective_candidates
@@ -25,7 +25,6 @@ from coach.parcours.search import (
     search_loops,
     spur_length,
 )
-from coach.parcours.trace import Check
 from coach.parcours.zone import JobCancelled
 from tests.parcours.factories import (
     FlatGrid,
@@ -41,13 +40,22 @@ from tests.parcours.factories import (
     straight_osm,
     way,
 )
+from tests.parcours.helpers import (
+    BIG,
+    BIG_CENTER,
+    CENTER,
+    VIEW,
+    big_grid,
+    dead_end,
+    loop_req,
+    mk_check,
+    never,
+    nodes_of,
+    objective_poi,
+    tiny_grid,
+)
 
-CENTER = grid_node(10, 10)
 APPEAL = 1 + NO_APPEAL_MALUS  # facteur d'attrait d'un tronçon sans attrait
-
-
-def never() -> bool:
-    return False
 
 
 def params(car_free: bool = True, **kw) -> CostParams:
@@ -60,22 +68,6 @@ def params(car_free: bool = True, **kw) -> CostParams:
     )
     base.update(kw)
     return CostParams(**base)
-
-
-def loop_req(
-    km: float, d_plus: int | None = None, mode: str | None = None, count: int = 5
-) -> RouteRequest:
-    if d_plus is not None:
-        elevation = ElevationGoal(mode="target", d_plus_m=d_plus)
-    else:
-        elevation = ElevationGoal(mode=mode or "flat")
-    return RouteRequest(
-        kind="loop",
-        start=LatLon(lat=45.0, lon=5.0),
-        distance_km=km,
-        elevation=elevation,
-        count=count,
-    )
 
 
 def a_to_b_req(car_free: bool = True) -> RouteRequest:
@@ -93,29 +85,6 @@ def grid(n: int = 20, step: float = 200, elevation=None):
 
 def hilly_grid():
     return build_graph(grid_osm(20, 200), HillGrid(amplitude=40, wavelength_m=1600))
-
-
-def tiny_grid(total_km: float = 3):
-    # Grille 3 × 3 : 12 côtés ; pas = total / 12.
-    return build_graph(grid_osm(3, total_km * 1000 / 12), FlatGrid(200))
-
-
-def mk_check(**kw) -> Check:
-    base = dict(
-        distance_km=6.0,
-        d_plus_m=100,
-        d_minus_m=100,
-        reused_share=0.0,
-        car_free_share=1.0,
-        forest_share=0.0,
-        u_turns=0,
-        forbidden=0,
-        conforming=True,
-        rejected=False,
-        issues=[],
-    )
-    base.update(kw)
-    return Check(**base)
 
 
 # -- coût ------------------------------------------------------------------------
@@ -643,10 +612,6 @@ def spur_graph():
     return build_graph(rect_osm(1000, 1000, extra=[spur]), FlatGrid(200))
 
 
-def nodes_of(g, path, start: int) -> list[int]:
-    return [start] + [g.edges[e].v if f else g.edges[e].u for e, f in path]
-
-
 def test_cut_lollipops_keeps_spur_to_objective():
     g = spur_graph()
     path = walk(g, [1, 2, 40, 2, 3, 4, 1])
@@ -672,29 +637,6 @@ def test_spur_length_measures_one_way_out_and_back():
 
 
 # -- boucles à objectif ----------------------------------------------------------------
-
-BIG = 30
-BIG_CENTER = grid_node(15, 15, BIG)  # (3000, 3000)
-VIEW = make_poi("n1", "viewpoint", 4220, 4610)  # à 2 km au nord-est, près de (4200, 4600)
-
-
-def big_grid(extra=()):
-    osm = grid_osm(BIG, 200)
-    osm.ways.extend(extra)
-    return build_graph(osm, FlatGrid(200))
-
-
-def dead_end(length_m: float, stub: bool = False):
-    """Grille 30 × 30 et sentier en cul-de-sac (nœud 99) de `length_m` vers l'est depuis le
-    bord (5800, 3000) ; belvédère au bout. `stub` : bout de sentier de 60 m au-delà
-    (nœud 98), le nœud 99 n'est plus un cul-de-sac."""
-    edge = grid_node(15, BIG - 1, BIG)
-    end = 5800 + length_m
-    ways = [way(9999, [edge, 99], [(5800, 3000), (end, 3000)])]
-    if stub:
-        ways.append(way(9998, [99, 98], [(end, 3000), (end, 3060)]))
-    return big_grid(ways), make_poi("n99", "viewpoint", end, 3000)
-
 
 def first_target(ls, pois):
     return objective_candidates(ls.g, ls.start, ls.reach, pois, ls.goal_m, ls.scores)[0]
@@ -832,10 +774,6 @@ def test_flat_band_beats_objective():
 
 
 # -- places des boucles à objectif (spec 6.6, « places ») ---------------------------
-
-
-def objective_poi(i: int):
-    return make_poi(f"n{50 + i}", "castle", 0, 0, name=f"Château {i}")
 
 
 @pytest.mark.parametrize("req", [loop_req(6, d_plus=100), loop_req(6, mode="max")])

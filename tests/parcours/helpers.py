@@ -1,0 +1,106 @@
+"""Aides communes aux tests de recherche de boucles."""
+
+from coach.parcours.graph import Graph, build_graph
+from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
+from coach.parcours.trace import Check
+from tests.parcours.factories import (
+    FlatGrid,
+    HillGrid,
+    ProfileGrid,
+    foothill_osm,
+    grid_node,
+    grid_osm,
+    make_poi,
+    way,
+)
+
+CENTER = grid_node(10, 10)
+
+
+def never() -> bool:
+    return False
+
+
+def loop_req(
+    km: float, d_plus: int | None = None, mode: str | None = None, count: int = 5
+) -> RouteRequest:
+    if d_plus is not None:
+        elevation = ElevationGoal(mode="target", d_plus_m=d_plus)
+    else:
+        elevation = ElevationGoal(mode=mode or "flat")
+    return RouteRequest(
+        kind="loop",
+        start=LatLon(lat=45.0, lon=5.0),
+        distance_km=km,
+        elevation=elevation,
+        count=count,
+    )
+
+
+def mk_check(**kw) -> Check:
+    base = dict(
+        distance_km=6.0,
+        d_plus_m=100,
+        d_minus_m=100,
+        reused_share=0.0,
+        car_free_share=1.0,
+        forest_share=0.0,
+        u_turns=0,
+        forbidden=0,
+        conforming=True,
+        rejected=False,
+        issues=[],
+    )
+    base.update(kw)
+    return Check(**base)
+
+
+def nodes_of(g, path, start: int) -> list[int]:
+    return [start] + [g.edges[e].v if f else g.edges[e].u for e, f in path]
+
+
+def objective_poi(i: int):
+    return make_poi(f"n{50 + i}", "castle", 0, 0, name=f"Château {i}")
+
+
+# -- graphes -----------------------------------------------------------------------
+
+
+def tiny_grid(total_km: float = 3) -> Graph:
+    # Grille 3 × 3 : 12 côtés ; pas = total / 12.
+    return build_graph(grid_osm(3, total_km * 1000 / 12), FlatGrid(200))
+
+
+def hills(amplitude: float = 60, wavelength_m: float = 1600) -> Graph:
+    """Grille 20 × 20 de pas 200 m sur des collines."""
+    return build_graph(grid_osm(), HillGrid(amplitude, wavelength_m))
+
+
+def foothill(trail_m: float, climb_tags: dict[str, str] | None = None) -> Graph:
+    """Côte de 48 m (2 → 3) à 2 km du départ 1, par une route ou un sentier plus long."""
+    return build_graph(
+        foothill_osm(trail_m, climb_tags), ProfileGrid([0, 2000, 2600], [0, 0, 48])
+    )
+
+
+BIG = 30
+BIG_CENTER = grid_node(15, 15, BIG)  # (3000, 3000)
+VIEW = make_poi("n1", "viewpoint", 4220, 4610)  # à 2 km au nord-est, près de (4200, 4600)
+
+
+def big_grid(extra=()) -> Graph:
+    osm = grid_osm(BIG, 200)
+    osm.ways.extend(extra)
+    return build_graph(osm, FlatGrid(200))
+
+
+def dead_end(length_m: float, stub: bool = False):
+    """Grille 30 × 30 et sentier en cul-de-sac (nœud 99) de `length_m` vers l'est depuis le
+    bord (5800, 3000) ; belvédère au bout. `stub` : bout de sentier de 60 m au-delà
+    (nœud 98), le nœud 99 n'est plus un cul-de-sac."""
+    edge = grid_node(15, BIG - 1, BIG)
+    end = 5800 + length_m
+    ways = [way(9999, [edge, 99], [(5800, 3000), (end, 3000)])]
+    if stub:
+        ways.append(way(9998, [99, 98], [(end, 3000), (end, 3060)]))
+    return big_grid(ways), make_poi("n99", "viewpoint", end, 3000)

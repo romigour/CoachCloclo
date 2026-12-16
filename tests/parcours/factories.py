@@ -146,6 +146,22 @@ def rect_osm(
     return OsmData(sides + list(extra or []), [])
 
 
+def foothill_osm(trail_m: float, climb_tags: dict[str, str] | None = None) -> OsmData:
+    """Départ 1 (0, 0), pied de côte 2 (2000, 0), sommet 3 (2600, 0) : 1 → 2 par une route
+    résidentielle de 2 km ou par un sentier (nœud 4) long de `trail_m`, puis 2 → 3 par un
+    sentier ou `climb_tags`."""
+    h = math.sqrt((trail_m / 2) ** 2 - 1000**2)
+    return OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (2000, 0)], {"highway": "residential"}),
+            way(2, [1, 4], [(0, 0), (1000, h)]),
+            way(3, [4, 2], [(1000, h), (2000, 0)]),
+            way(4, [2, 3], [(2000, 0), (2600, 0)], climb_tags),
+        ],
+        [],
+    )
+
+
 # -- grilles pour la recherche ---------------------------------------------------
 
 

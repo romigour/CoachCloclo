@@ -49,7 +49,7 @@ TRUNK_MARGIN_M = 400.0  # reprise tolérée en cours de route, au-delà du plafo
 BACKTRACK_MAX = 0.5
 # Valeur d'une suite : écart au rythme de D+ voulu, retour au départ compris, plus le coût
 # moyen au mètre.
-TARGET_WEIGHT, TARGET_COST_WEIGHT = 3.0, 0.15
+TARGET_WEIGHT, TARGET_COST_WEIGHT = 2.0, 0.15
 SLOPE_WEIGHT, SLOPE_COST_WEIGHT = 20.0, 0.1  # plat et « max »
 # Part de hasard, pour la variété : sans elle, les suites gardées se ressemblent.
 TARGET_JITTER, SLOPE_JITTER = 0.2, 0.08
@@ -207,8 +207,10 @@ class _Beam:
         if goal.mode == "target":
             want = max((goal.d_plus_m or 0) / UP_RATIO, 1.0)
             # Retour compris : un retour plat se rattrape pendant qu'on est dans les côtes.
-            done = length + self.legs.home[leg]
-            gap = np.abs(up + self.legs.home_up[leg] - want / self.goal_m * done) / want
+            # En proportion du D+ dû à ce stade : un retard compté en mètres ferait préférer
+            # les suites courtes, et rien ne se bouclerait à temps si la demande est trop haute.
+            due = want / self.goal_m * (length + self.legs.home[leg])
+            gap = np.abs(up + self.legs.home_up[leg] - due) / due
             return TARGET_WEIGHT * gap + TARGET_COST_WEIGHT * cost / length + TARGET_JITTER * noise
         sign = 1.0 if goal.mode == "flat" else -1.0
         value = (sign * SLOPE_WEIGHT * up + SLOPE_COST_WEIGHT * cost) / length

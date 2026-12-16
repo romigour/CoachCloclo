@@ -107,6 +107,17 @@ def test_unreachable_target_gives_near_loops():
     assert gaps == sorted(gaps) and res.near[0][1].d_plus_m >= 370
 
 
+@pytest.mark.parametrize("target", [900, 1500])
+def test_out_of_reach_target_climbs_like_max(monkeypatch, target):
+    """Demande impossible : « au mieux » doit approcher ce que trouve le mode « max », même
+    quand la recherche ne garde que peu de suites (comme en ville)."""
+    monkeypatch.setattr(chain, "BEAM", 100)
+    g, start = far_hills(2000), grid_node(10, 0)
+    best = max(ups(run(g, start, loop_req(10, mode="max")).conforming))
+    near = ups(run(g, start, loop_req(10, d_plus=target)).near)
+    assert near and max(near) >= 0.9 * best
+
+
 def test_no_near_loops_when_enough_conform():
     assert run(hills(60, 1600), CENTER, loop_req(8, d_plus=500)).near == []
 

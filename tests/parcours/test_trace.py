@@ -6,7 +6,7 @@ from coach.analysis.gpx import analyze_gpx
 from coach.parcours.graph import build_graph
 from coach.parcours.osm import OsmData
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
-from coach.parcours.models import RoutePoi
+from coach.parcours.models import RepeatedClimb, RoutePoi
 from coach.parcours.trace import (
     NAME_MAX,
     Check,
@@ -133,6 +133,13 @@ def test_reuse_beyond_trunk_counts_fully():
     c = check(g, [(4, True), *SQUARE, *SQUARE, (4, False)], loop_req(km=8.8))
     assert c.reused_share == pytest.approx(4000 / 8800, rel=1e-3)
     assert c.rejected and c.issues == ["45 % du parcours repris"]
+
+
+def test_reuse_max_can_be_raised():
+    g, path = lollipop(2000)  # 1 500 m repris au-delà du tronc, sur 8 000
+    assert check(g, path, loop_req(km=8)).rejected
+    c = check(g, path, loop_req(km=8), reuse_max=0.25)
+    assert c.conforming and c.reused_share == pytest.approx(1500 / 8000, rel=1e-3)
 
 
 def test_reuse_share_issue_string():
@@ -437,6 +444,15 @@ def test_a_to_b_ignores_d_plus_target():
     c = check(g, path[:2], a_to_b_req(d_plus=50))
     assert c.d_plus_m > 80
     assert c.conforming and c.issues == []
+
+
+def test_proposal_carries_repeated_climbs():
+    c = check(square(), SQUARE, loop_req(km=4))
+    p, _ = to_proposal(square(), SQUARE, c, "p1", "loop")
+    assert p.repeated_climbs == []
+    c.repeated_climbs = [("Chemin d'Abron", 2)]
+    p, _ = to_proposal(square(), SQUARE, c, "p1", "loop")
+    assert p.repeated_climbs == [RepeatedClimb(name="Chemin d'Abron", times=2)]
 
 
 def test_proposal_default_name_is_the_track_name():

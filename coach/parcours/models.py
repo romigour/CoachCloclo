@@ -104,6 +104,13 @@ class RoutePoi(BaseModel):
     objective: bool
 
 
+class RepeatedClimb(BaseModel):
+    """Montée faite plusieurs fois sur une proposition."""
+
+    name: str
+    times: int
+
+
 class RouteProposal(BaseModel):
     id: str
     name: str  # nom par défaut du parcours (celui de la trace GPX)
@@ -121,6 +128,7 @@ class RouteProposal(BaseModel):
     pois: list[RoutePoi] = []  # objectif compris, dans l'ordre du parcours
     water_share: float = 0.0
     park_share: float = 0.0
+    repeated_climbs: list[RepeatedClimb] = []
     # Mesures internes pour l'évaluation, hors de l'API.
     appeal: float = Field(default=0.0, exclude=True)
     zigzags_per_km: float = Field(default=0.0, exclude=True)

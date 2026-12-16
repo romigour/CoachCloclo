@@ -16,7 +16,13 @@ from coach.parcours.geo import LocalProjection
 from coach.parcours.appeal import edge_appeal
 from coach.parcours.graph import Graph, Point3
 from coach.parcours.interest import zigzags_per_km
-from coach.parcours.models import RouteKind, RoutePoi, RouteProposal, RouteRequest
+from coach.parcours.models import (
+    RepeatedClimb,
+    RouteKind,
+    RoutePoi,
+    RouteProposal,
+    RouteRequest,
+)
 from coach.parcours.poi import CATEGORIES, Poi, PoiSeen, label
 
 Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
@@ -124,6 +130,8 @@ class Check:
     zigzags_per_km: float = 0.0
     objective: Poi | None = None  # rempli par la recherche
     pois: list[PoiSeen] = field(default_factory=list)  # idem
+    # Montées faites plusieurs fois (nom, nombre de fois) ; rempli par la recherche.
+    repeated_climbs: list[tuple[str, int]] = field(default_factory=list)
 
 
 def _round_half_up(x: float) -> int:
@@ -196,12 +204,17 @@ def _u_turns(graph: Graph, path: list[Step], objective_node: int | None = None) 
 
 
 def check(
-    graph: Graph, path: list[Step], req: RouteRequest, objective_node: int | None = None
+    graph: Graph,
+    path: list[Step],
+    req: RouteRequest,
+    objective_node: int | None = None,
+    reuse_max: float = REUSE_MAX_LOOP,
 ) -> Check:
     """Mesure le chemin et le confronte aux tolérances de la demande.
 
     `objective_node` : nœud d'approche de l'objectif, où le demi-tour est admis ; la
-    reprise de l'aller-retour reste comptée dans `reused_share`.
+    reprise de l'aller-retour reste comptée dans `reused_share`. `reuse_max` : part
+    reprise admise sur une boucle (plus haute quand une montée y est refaite).
     """
     summary = analyze_gpx(to_gpx(points_of(graph, path), GPX_NAME).encode())
     d_plus = summary.d_plus_m or 0
@@ -256,7 +269,7 @@ def check(
             gap = f" ({_gap(d_plus, target)})" if target > 0 else ""
             issues.append(f"D+ {d_plus} m pour {target} m demandés{gap}")
 
-    reuse_bad = reused_share > REUSE_MAX_LOOP if loop else reused_share > 0
+    reuse_bad = reused_share > reuse_max if loop else reused_share > 0
     if reuse_bad:
         issues.append(
             f"{_round_half_up(reused_share * 100)} % du parcours repris"
@@ -373,5 +386,6 @@ def to_proposal(
         park_share=round(check.park_share, 3),
         appeal=round(check.appeal_share, 3),
         zigzags_per_km=round(check.zigzags_per_km, 3),
+        repeated_climbs=[RepeatedClimb(name=n, times=k) for n, k in check.repeated_climbs],
     )
     return proposal, gpx_text

@@ -838,6 +838,24 @@ def objective_poi(i: int):
     return make_poi(f"n{50 + i}", "castle", 0, 0, name=f"Château {i}")
 
 
+@pytest.mark.parametrize("req", [loop_req(6, d_plus=100), loop_req(6, mode="max")])
+def test_repeated_climb_ranks_between_conforming_and_off_tolerance(req):
+    twice = ([(0, True)], mk_check(repeated_climbs=[("X", 2)], appeal_share=0.9))
+    plain = ([(1, True)], mk_check(appeal_share=0.1))
+    off = ([(2, True)], mk_check(conforming=False, issues=["x"]))
+    assert rank([twice, off, plain], req) == [plain, twice, off]
+
+
+def test_repeated_climb_with_objective_is_not_ahead():
+    twice = ([(0, True)], mk_check(repeated_climbs=[("X", 2)], objective=objective_poi(0)))
+    plain = ([(1, True)], mk_check())
+    req = loop_req(6, d_plus=100)
+    assert rank([twice, plain], req) == [plain, twice]
+    # Une seule place : elle va à la boucle sans montée refaite.
+    one = loop_req(6, d_plus=100, count=1)
+    assert search._select(rank([twice, plain], one), one) == [plain]
+
+
 def test_objective_loops_take_places_but_stay_behind_flatter_ones():
     # Plat : sept boucles plates (D+ 20 à 26 m) et trois à objectif plus vallonnées.
     plains = [([(i, True)], mk_check(d_plus_m=20 + i)) for i in range(7)]

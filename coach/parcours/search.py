@@ -35,6 +35,7 @@ from coach.parcours.trace import (
     D_PLUS_SMALL_TARGET,
     D_PLUS_SMALL_TOL_M,
     D_PLUS_TOL,
+    REUSE_MAX_LOOP,
     Check,
     Step,
     check,
@@ -317,6 +318,7 @@ def _rank_key(
 
     `best` : meilleur D+ (min en plat, max en « max ») des candidats conformes, pour les
     paliers ; None sans référence (un seul candidat à comparer : palier 0).
+    Une boucle qui refait une montée passe après les conformes qui n'en refont pas.
     `ahead` : le candidat est déjà en avance sur l'objectif (voir `rank`).
     """
     asked = req.distance_km
@@ -326,32 +328,36 @@ def _rank_key(
     if goal.mode == "target" and req.kind == "a_to_b":
         # Cible de D+ ignorée en A→B (neutre) : conformité puis intérêt.
         return (not c.conforming, interest)
+    repeated = bool(c.repeated_climbs)
     if goal.mode == "target":
         target = goal.d_plus_m or 0
         if c.conforming:
-            return (False, 0, not ahead, interest)
+            return (False, repeated, 0, not ahead, interest)
         # Hors tolérance : l'écart total départage déjà ; inutile d'ajouter dist_gap.
         metric = dist_gap + abs(c.d_plus_m - target) / max(target, 1)
-        return (True, metric, not ahead, interest)
+        return (True, repeated, metric, not ahead, interest)
     # Plat / max : paliers de D+ autour du meilleur, puis l'intérêt. Un candidat non
     # conforme ne l'est que par sa distance : le plus proche de la demande d'abord.
     band = 0
     if best is not None:
         width = max(D_PLUS_BAND_M, D_PLUS_BAND_SHARE * abs(best))
         band = int(abs(c.d_plus_m - best) // width)
-    return (not c.conforming, 0.0 if c.conforming else dist_gap, band, not ahead, interest)
+    gap = 0.0 if c.conforming else dist_gap
+    return (not c.conforming, repeated, gap, band, not ahead, interest)
 
 
 def _ahead_rule(kept: list[Candidate], req: RouteRequest) -> Callable[[Check], bool]:
     """Règle « boucle à objectif classée devant les boucles sans objectif » sur les
     candidats non rejetés `kept`, garde sans voiture comprise : référence = meilleure
     part sans voiture des conformes sans objectif ; sans une telle boucle, ou sans
-    l'option, la garde laisse passer."""
+    l'option, la garde laisse passer. Jamais pour une boucle qui refait une montée."""
     plain = [x[1].car_free_share for x in kept if x[1].conforming and x[1].objective is None]
     floor = max(plain) - CAR_FREE_GUARD if req.terrain.car_free and plain else None
 
     def ahead(c: Check) -> bool:
-        return c.objective is not None and (floor is None or c.car_free_share >= floor - _EPS)
+        if c.objective is None or c.repeated_climbs:
+            return False
+        return floor is None or c.car_free_share >= floor - _EPS
 
     return ahead
 
@@ -618,6 +624,30 @@ def cut_lollipops(
         out = shorter
 
 
+def control(
+    graph: Graph,
+    path: list[Step],
+    start: int,
+    req: RouteRequest,
+    target: Target | None,
+    pois: list[Poi],
+    reuse_max: float = REUSE_MAX_LOOP,
+) -> Check:
+    """`check` du chemin d'une boucle. Objectif encore sur le chemin : demi-tour admis à
+    son nœud d'approche et objectif noté (perdu au nettoyage : boucle sans objectif).
+    Points d'intérêt vus si des points sont donnés."""
+    reached = None
+    if target is not None and target.node in _nodes(graph, path, start):
+        reached = target
+    node = reached.node if reached is not None else None
+    c = check(graph, path, req, objective_node=node, reuse_max=reuse_max)
+    if reached is not None:
+        c = replace(c, objective=reached.poi)
+    if pois and not c.rejected:
+        c = replace(c, pois=pois_seen(graph, path, pois, c.objective))
+    return c
+
+
 class _LoopSearch:
     def __init__(
         self,
@@ -768,18 +798,7 @@ class _LoopSearch:
         return None if best is None else (best[1], best[2], best[3])
 
     def _control(self, path: list[Step], target: Target | None) -> Check:
-        """`check` du chemin. Objectif encore sur le chemin : demi-tour admis à son nœud
-        d'approche et objectif noté (perdu au nettoyage : boucle sans objectif). Points
-        d'intérêt vus si des points sont donnés."""
-        reached = None
-        if target is not None and target.node in _nodes(self.g, path, self.start):
-            reached = target
-        c = check(self.g, path, self.req, objective_node=reached.node if reached else None)
-        if reached is not None:
-            c = replace(c, objective=reached.poi)
-        if self.pois and not c.rejected:
-            c = replace(c, pois=pois_seen(self.g, path, self.pois, c.objective))
-        return c
+        return control(self.g, path, self.start, self.req, target, self.pois)
 
     def _tune(
         self,

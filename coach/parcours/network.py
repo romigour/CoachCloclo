@@ -521,7 +521,11 @@ class _Builder:
         return True
 
     def build(self, targets: Sequence[int]) -> Network:
+        if time.monotonic() > self.deadline:
+            return self.net
         climbs = self._choose(targets)
+        if time.monotonic() > self.deadline:
+            return self.net
         self._homes(climbs)
         self.small = self.router.contracted(set(self.net.points))
         self.ahead = [math.hypot(*self.xy[n]) for n in self.small.ids]  # retour à vol d'oiseau
@@ -543,7 +547,8 @@ def build_network(
     targets: Sequence[int] = (),
 ) -> Network:
     """Points autour du départ et liaisons entre eux. À l'échéance, les points restants
-    n'ont pas de liaison vers les autres, seulement un retour au départ.
+    n'ont pas de liaison vers les autres, seulement un retour au départ. Échéance passée
+    avant les liaisons : réseau vide.
 
     `targets` : nœuds à garder parmi les points (objectifs), s'ils sont à portée.
     Lève JobCancelled si `cancelled()` devient vrai.

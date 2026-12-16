@@ -63,6 +63,9 @@ UP_RATIO_AFTER = 3  # mesures avant de s'y fier
 TARGET_GAP_WEIGHT = 3.0
 SIMILAR_MAX = 0.6  # longueur commune (estimée) avec une boucle retenue
 OBJECTIVE_TIME_SHARE = 0.6
+# Moins de LOOP_MIN_PROPOSALS boucles et aucune nouvelle pendant ce temps : on s'arrête,
+# pour laisser à la recherche en cercle le temps de faire mieux.
+PICK_STALL_S = 1.5
 NEAR_CHECKS = 6  # boucles hors tolérance contrôlées quand il en manque
 REDO_REUSE_MAX = 0.25  # reprise admise quand une montée est refaite
 REDO_DONE_SHARE = 0.65  # part de la montée vraiment faite deux fois, après nettoyage
@@ -468,9 +471,14 @@ class _Picker:
                 done[i] = True
             else:
                 known[i] = cand[1].d_plus_m
-        while len(self.out.conforming) < self.room and time.monotonic() <= end:
+        last = time.monotonic()  # dernière boucle retenue
+        while len(self.out.conforming) < self.room:
             # Le rapport s'affine à chaque contrôle, donc l'ordre change.
             scores = np.where(done, np.inf, self._scores(up, quality, known))
+            now = time.monotonic()
+            stalled = len(self.retained) < LOOP_MIN_PROPOSALS and now - last > PICK_STALL_S
+            if now > end or stalled:  # reste à retenir les boucles déjà contrôlées
+                scores[np.isnan(known)] = np.inf
             i = int(np.argmin(scores))
             if scores[i] == np.inf:
                 break
@@ -488,6 +496,7 @@ class _Picker:
                 continue
             if cand[1].conforming:
                 self._keep(loop, cand)
+                last = time.monotonic()
             else:
                 self.out.near.append(cand)
         self.out.near += [

@@ -216,6 +216,17 @@ def test_repeats_stop_at_the_deadline_and_when_cancelled():
 # -- temps et annulation -----------------------------------------------------------
 
 
+def test_past_deadline_during_preparation_gives_an_empty_network(monkeypatch):
+    """Zone trop longue à préparer : on rend la main aussitôt, sans liaisons."""
+
+    def unexpected(self, keep):
+        raise AssertionError("préparation poursuivie après l'échéance")
+
+    monkeypatch.setattr(network._Router, "contracted", unexpected)
+    net = net_of(hills(), CENTER, loop_req(6, d_plus=100), seconds=-1)
+    assert net.legs == {} and net.home == {}
+
+
 def test_past_deadline_gives_fewer_legs_and_no_error():
     g = hills()
     net = net_of(g, CENTER, loop_req(6, d_plus=150), seconds=-1)

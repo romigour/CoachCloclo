@@ -23,6 +23,7 @@ from coach.parcours.search import (
     LOOP_OVERLAP_MAX,
     LOOP_POOL_FACTOR,
     OBJECTIVE_TRIES_FACTOR,
+    SEARCH_BUDGET_S,
     Candidate,
     _reachable,
     _select,
@@ -36,7 +37,11 @@ SEARCH_LIMIT_S = 11.5
 # Parts de ce temps au bout desquelles chaque étape s'arrête ; la dernière prend le reste.
 NETWORK_UNTIL = 0.5
 CIRCLE_UNTIL = 10 / 12  # enchaînement, puis cercle : 2 s restent aux montées refaites
+FLAT_CIRCLE_UNTIL = 11 / 12  # en Plat, aucune montée refaite
 STEP_MIN_S = 0.5  # un recours ne commence pas avec moins de temps
+# Au-delà (boucle de 40 km et plus en ville dense), préparer les liaisons prendrait presque
+# tout le temps : la recherche en cercle est seule, comme avant.
+RELIEF_MAX_NODES = 100_000
 
 
 def _targets(
@@ -81,6 +86,9 @@ def find_loops(
     begin = time.monotonic()
     total = deadline - begin
     stats = stats if stats is not None else {}
+    if len(graph.nodes) > RELIEF_MAX_NODES:
+        until = min(deadline, begin + SEARCH_BUDGET_S)
+        return search_loops(graph, start, req, until, cancelled, rng, pois, stats=stats)
     pois = pois or []
     mode = req.elevation.mode
     wanted = min(LOOP_MIN_PROPOSALS, req.count)
@@ -97,6 +105,8 @@ def find_loops(
     def lacking(end: float) -> bool:
         return len(good) < wanted and end - time.monotonic() > STEP_MIN_S
 
+    if mode == "flat":
+        until = begin + FLAT_CIRCLE_UNTIL * total
     if lacking(until):
         circle = search_loops(graph, start, req, until, cancelled, rng, pois)
         _add_distinct(graph, good, (x for x in circle if x[1].conforming))

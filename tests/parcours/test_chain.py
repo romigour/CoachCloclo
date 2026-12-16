@@ -162,6 +162,42 @@ def test_cancelled_during_controls():
         run(hills(), CENTER, loop_req(8, d_plus=500), cancelled=cancelled, pool=1000)
 
 
+def test_fruitless_controls_stop_early(monkeypatch):
+    """Boucles toutes refusées : on rend la main à la recherche en cercle."""
+    monkeypatch.setattr(chain, "PICK_STALL_S", 0.3)
+
+    def refuse(self, loop, others=()):
+        time.sleep(0.01)
+
+    monkeypatch.setattr(chain._Picker, "_control", refuse)
+    g, req = hills(40, 1200), loop_req(6, mode="flat")
+    net = build_network(g, CENTER, req, time.monotonic() + 30, never, Random(1))
+    begin = time.monotonic()
+    res = chain_loops(g, net, req, {}, [], Random(1), begin + 30, never, pool=10)
+    assert res.conforming == [] and time.monotonic() - begin < 6
+
+
+def test_loops_already_controlled_are_kept_at_the_deadline(monkeypatch):
+    """Échéance passée pendant les premiers contrôles : leurs boucles conformes restent."""
+    g, req = hills(60, 1600), loop_req(8, d_plus=500)
+    real, good = chain._Picker._control, []
+
+    def slow(self, loop, others=()):
+        cand = real(self, loop, others)
+        time.sleep(1)
+        if cand is not None and cand[1].conforming:
+            good.append(cand)
+        return cand
+
+    monkeypatch.setattr(chain._Picker, "_control", slow)
+    monkeypatch.setattr(chain, "BEAM", 300)
+    monkeypatch.setattr(chain, "BEAM_TIME_SHARE", 0.5)
+    net = build_network(g, CENTER, req, time.monotonic() + 30, never, Random(1))
+    end = time.monotonic() + 2
+    res = chain_loops(g, net, req, {}, [], Random(1), end, never, pool=10)
+    assert good and len(res.conforming) == len(good)
+
+
 def test_past_deadline_returns_quickly():
     start = time.monotonic()
     res = run(hills(), CENTER, loop_req(8, d_plus=500), seconds=-1)

@@ -131,6 +131,23 @@ def test_off_tolerance_places(monkeypatch):
     assert [c.conforming for _, c in out] == [True, False]
 
 
+def test_very_large_zone_uses_the_circle_alone(monkeypatch):
+    """Préparer les liaisons d'une zone de 30 km dense prend plus que tout le temps admis."""
+    monkeypatch.setattr(relief, "RELIEF_MAX_NODES", 100)  # la grille en a 400
+    steps = Steps(monkeypatch, circle=2)
+    begin = time.monotonic()
+    calls, out = steps_run(steps, loop_req(6, d_plus=100))
+    assert calls == ["circle"] and len(out) == 2
+    assert steps.deadlines["circle"] - begin == pytest.approx(10, abs=0.2)  # comme avant
+
+
+def test_flat_gives_the_rest_of_the_time_to_the_circle(monkeypatch):
+    steps = Steps(monkeypatch)
+    end = time.monotonic() + 12
+    find_loops(hills(), CENTER, loop_req(6), end, never, Random(1))
+    assert end - 1.1 <= steps.deadlines["circle"] < end
+
+
 # -- résultats ---------------------------------------------------------------------
 
 

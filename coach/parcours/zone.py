@@ -28,8 +28,8 @@ import numpy as np
 
 from coach.config import data_dir
 from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tiles_for_bbox
-from coach.parcours.geo import R_TERRE_M
-from coach.parcours.models import JobCancelled, RouteRequest, ZoneUnavailable
+from coach.parcours.geo import BEARINGS, R_TERRE_M
+from coach.parcours.models import JobCancelled, LatLon, RouteRequest, ZoneUnavailable
 from coach.parcours.osm import SATURE, OsmData, OsmWay, overpass_query, parse_overpass
 from coach.parcours.poi import Poi
 from coach.version import app_version
@@ -43,6 +43,8 @@ OSM_FORMAT = 2
 LOOP_SIDE_MIN_KM = 6.0
 LOOP_SIDE_MAX_KM = 30.0
 A_TO_B_MARGIN_KM = 2.0
+VIA_MARGIN_KM = 2.0  # autour des points de passage d'une boucle
+DIRECTION_REACH = 0.4  # emprise du côté choisi, en part de la distance
 
 # Serveurs Overpass essayés dans cet ordre à chaque tour.
 OVERPASS_URLS = (
@@ -108,14 +110,36 @@ def request_bbox(req: RouteRequest) -> Bbox:
         side = min(max(req.distance_km / 2, LOOP_SIDE_MIN_KM), LOOP_SIDE_MAX_KM)
         lat, lon = req.start.lat, req.start.lon
         dlat, dlon = dlat_km(side / 2), dlon_km(side / 2, lat)
-        return lat - dlat, lon - dlon, lat + dlat, lon + dlon
-    a, b = req.start, req.end
-    south, north = min(a.lat, b.lat), max(a.lat, b.lat)
-    west, east = min(a.lon, b.lon), max(a.lon, b.lon)
-    dlat = dlat_km(A_TO_B_MARGIN_KM)
+        box = (lat - dlat, lon - dlon, lat + dlat, lon + dlon)
+        if req.direction is not None:
+            box = _union(box, _ahead(req.start, req.direction, req.distance_km))
+        if req.via:
+            box = _union(box, _around([req.start, *req.via], VIA_MARGIN_KM))
+        return box
+    return _around([req.start, req.end, *req.via], A_TO_B_MARGIN_KM)
+
+
+def _around(places: list[LatLon], margin_km: float) -> Bbox:
+    """Rectangle qui contient les points, élargi de `margin_km`."""
+    south, north = min(p.lat for p in places), max(p.lat for p in places)
+    west, east = min(p.lon for p in places), max(p.lon for p in places)
+    dlat = dlat_km(margin_km)
     # Marge en longitude calculée à la latitude la plus éloignée de l'équateur (la plus large).
-    dlon = dlon_km(A_TO_B_MARGIN_KM, max(abs(south), abs(north)) + dlat)
+    dlon = dlon_km(margin_km, max(abs(south), abs(north)) + dlat)
     return south - dlat, west - dlon, north + dlat, east + dlon
+
+
+def _ahead(start: LatLon, direction: str, distance_km: float) -> Bbox:
+    """Rectangle entre le départ et le point le plus loin utile du côté choisi."""
+    bearing = math.radians(BEARINGS[direction])
+    reach = DIRECTION_REACH * distance_km
+    lat = start.lat + dlat_km(reach * math.cos(bearing))
+    lon = start.lon + dlon_km(reach * math.sin(bearing), start.lat)
+    return min(lat, start.lat), min(lon, start.lon), max(lat, start.lat), max(lon, start.lon)
+
+
+def _union(a: Bbox, b: Bbox) -> Bbox:
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
 def _indice(v: float) -> int:

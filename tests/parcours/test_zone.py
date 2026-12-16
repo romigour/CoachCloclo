@@ -9,8 +9,8 @@ import pytest
 from PIL import Image
 
 from coach.parcours.elevation import tiles_for_bbox
-from coach.parcours.geo import haversine_m
-from coach.parcours.models import RouteRequest, ZoneUnavailable
+from coach.parcours.geo import LocalProjection, haversine_m
+from coach.parcours.models import LatLon, RouteRequest, ZoneUnavailable
 from coach.parcours.osm import OsmData
 from coach.parcours.poi import Poi
 from coach.parcours.zone import (
@@ -126,6 +126,49 @@ def test_request_bbox_a_to_b_margin_2km():
     assert haversine_m((n, 5.0), (45.1, 5.0)) == pytest.approx(2000, rel=0.02)
     assert haversine_m((45.1, w), (45.1, 4.9)) >= 1990
     assert haversine_m((45.0, e), (45.0, 5.0)) >= 1990
+
+
+def _sides_km(bbox, start=(45.0, 5.0)):
+    """Distances (nord, est, sud, ouest) du départ aux bords de l'emprise."""
+    s, w, n, e = bbox
+    lat, lon = start
+    return tuple(
+        round(haversine_m(start, p) / 1000, 2) for p in ((n, lon), (lat, e), (s, lon), (lat, w))
+    )
+
+
+def _at(east_km, north_km):
+    lat, lon = LocalProjection((45.0, 5.0)).to_latlon(east_km * 1000, north_km * 1000)
+    return {"lat": lat, "lon": lon}
+
+
+def test_bbox_contains_vias_with_two_km_margin():
+    req = loop(6).model_copy(update={"via": [LatLon(**_at(6, 0))]})
+    assert _sides_km(request_bbox(req)) == pytest.approx((3, 8, 3, 3), abs=0.03)
+
+
+def test_bbox_is_unchanged_by_a_via_already_inside():
+    req = loop(24).model_copy(update={"via": [LatLon(**_at(3, -3))]})
+    assert request_bbox(req) == request_bbox(loop(24))
+
+
+@pytest.mark.parametrize(
+    "direction, sides",
+    [("e", (5, 8, 5, 5)), ("s", (5, 5, 8, 5)), ("ne", (5.66, 5.66, 5, 5)), ("so", (5, 5, 5.66, 5.66))],
+)
+def test_direction_extends_the_chosen_side(direction, sides):
+    req = loop(20).model_copy(update={"direction": direction})
+    assert _sides_km(request_bbox(req)) == pytest.approx(sides, abs=0.03)
+
+
+def test_direction_never_shrinks_a_small_zone():
+    req = loop(4).model_copy(update={"direction": "n"})  # 0,4 × 4 km < 3 km
+    assert request_bbox(req) == request_bbox(loop(4))
+
+
+def test_a_to_b_bbox_contains_vias():
+    req = RouteRequest(kind="a_to_b", start=_at(0, 0), end=_at(4, 0), via=[_at(2, 5)])
+    assert _sides_km(request_bbox(req)) == pytest.approx((7, 6, 2, 2), abs=0.03)
 
 
 def test_carreaux_cover_bbox():

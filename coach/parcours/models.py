@@ -6,12 +6,14 @@ from pydantic import BaseModel, Field, model_validator
 
 from coach.analysis.gpx import ProfilePoint
 from coach.parcours.geo import haversine_m
+from coach.parcours.orders import best_orders
 from coach.services import CoachError
 
 DISTANCE_MIN_KM = 3.0
 DISTANCE_MAX_KM = 60.0
 # Rapport entre la distance réelle d'un A→B et la distance à vol d'oiseau.
 FACTEUR_DETOUR = 1.5
+VIA_MAX = 10  # points de passage d'une demande
 
 
 class JobCancelled(Exception):
@@ -48,6 +50,20 @@ class TerrainPrefs(BaseModel):
 
 
 RouteKind = Literal["loop", "a_to_b"]
+Direction = Literal["n", "ne", "e", "se", "s", "so", "o", "no"]
+
+
+def crow_tour_km(start: LatLon, via: list[LatLon], end: LatLon | None) -> float:
+    """Plus court tour à vol d'oiseau du départ à l'arrivée (au départ si elle est nulle)
+    par tous les points : aucun chemin ne peut faire moins."""
+    places = [start, *via, end if end is not None else start]
+    dist = {
+        (i, j): haversine_m((a.lat, a.lon), (b.lat, b.lon))
+        for i, a in enumerate(places)
+        for j, b in enumerate(places)
+    }
+    last = 0 if end is None else len(places) - 1
+    return best_orders(dist, 0, range(1, len(via) + 1), last)[0][0] / 1000
 
 
 class RouteRequest(BaseModel):
@@ -59,6 +75,9 @@ class RouteRequest(BaseModel):
     terrain: TerrainPrefs = TerrainPrefs()
     count: int = Field(default=5, ge=1, le=5)
     pois: bool = False  # boucle construite autour d'un point d'intérêt (ignoré en A→B)
+    # Points imposés : toutes les propositions y passent, dans l'ordre le plus commode.
+    via: list[LatLon] = Field(default=[], max_length=VIA_MAX)
+    direction: Direction | None = None  # côté où part la boucle
 
     @model_validator(mode="after")
     def _coherence(self):
@@ -72,9 +91,9 @@ class RouteRequest(BaseModel):
         else:
             if self.end is None:
                 raise ValueError("L'arrivée est requise pour un trajet A→B.")
-            vol_oiseau_km = haversine_m(
-                (self.start.lat, self.start.lon), (self.end.lat, self.end.lon)
-            ) / 1000
+            if self.direction is not None:
+                raise ValueError("Une direction ne vaut que pour une boucle.")
+            vol_oiseau_km = crow_tour_km(self.start, self.via, self.end)
             if vol_oiseau_km * FACTEUR_DETOUR > DISTANCE_MAX_KM:
                 raise ValueError(
                     f"Le trajet est trop long : au plus {DISTANCE_MAX_KM:g} km "
@@ -138,3 +157,5 @@ class RouteResult(BaseModel):
     proposals: list[RouteProposal]
     message: str | None = None
     notice: str | None = None  # remarque affichée avec les propositions (D+, points d'intérêt)
+    # Distance trop courte pour les points de passage : celle qu'il faut au moins demander.
+    min_distance_km: float | None = None

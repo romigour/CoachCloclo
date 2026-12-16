@@ -1,8 +1,16 @@
-"""Outils géométriques : distances, projection locale, rééchantillonnage."""
+"""Outils géométriques : distances, projection locale, rééchantillonnage, côté choisi."""
 
 import math
+from dataclasses import dataclass
 
 R_TERRE_M = 6_371_000.0
+
+# Caps (degrés, 0 = nord, sens horaire) des huit directions.
+BEARINGS: dict[str, float] = {
+    "n": 0.0, "ne": 45.0, "e": 90.0, "se": 135.0, "s": 180.0, "so": 225.0, "o": 270.0, "no": 315.0,
+}
+SECTOR_HALF_DEG = 60.0  # écart admis de chaque côté de la direction
+SECTOR_FREE_SHARE = 0.06  # autour du départ, en part de la distance : tous les côtés sont admis
 
 
 def haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -55,3 +63,25 @@ def resample(
         cumul += seg
     out.append(points[-1])
     return out
+
+
+@dataclass(frozen=True)
+class Sector:
+    """Côté choisi pour une boucle, vu du départ."""
+
+    bearing_deg: float
+    free_m: float  # rayon autour du départ où tous les côtés sont admis
+
+    def holds(self, x: float, y: float) -> bool:
+        """Point à `x` m à l'est et `y` m au nord du départ, admis de ce côté ?"""
+        if math.hypot(x, y) <= self.free_m:
+            return True
+        gap = (math.degrees(math.atan2(x, y)) - self.bearing_deg + 180) % 360 - 180
+        return abs(gap) <= SECTOR_HALF_DEG
+
+
+def sector_of(direction: str | None, distance_km: float) -> Sector | None:
+    """Côté d'une demande de boucle ; None si la direction importe peu."""
+    if direction is None:
+        return None
+    return Sector(BEARINGS[direction], SECTOR_FREE_SHARE * distance_km * 1000)

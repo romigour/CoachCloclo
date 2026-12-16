@@ -5,6 +5,7 @@ from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
 from coach.parcours.trace import Check
 from tests.parcours.factories import (
     FlatGrid,
+    FarHills,
     HillGrid,
     ProfileGrid,
     foothill_osm,
@@ -75,6 +76,11 @@ def tiny_grid(total_km: float = 3) -> Graph:
 def hills(amplitude: float = 60, wavelength_m: float = 1600) -> Graph:
     """Grille 20 × 20 de pas 200 m sur des collines."""
     return build_graph(grid_osm(), HillGrid(amplitude, wavelength_m))
+
+
+def far_hills(edge_m: float = 1600, amplitude: float = 60) -> Graph:
+    """Plaine autour du bord ouest de la grille, collines à partir de `edge_m`."""
+    return build_graph(grid_osm(), FarHills(edge_m, amplitude, 1600))
 
 
 def foothill(trail_m: float, climb_tags: dict[str, str] | None = None) -> Graph:

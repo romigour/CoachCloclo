@@ -3,9 +3,11 @@
 import time
 from itertools import combinations
 from random import Random
+from statistics import median
 
 import pytest
 
+from coach.parcours import chain
 from coach.parcours.appeal import node_scores
 from coach.parcours.chain import chain_loops
 from coach.parcours.models import JobCancelled
@@ -20,6 +22,7 @@ from tests.parcours.helpers import (
     VIEW,
     big_grid,
     dead_end,
+    far_hills,
     hills,
     loop_req,
     never,
@@ -60,6 +63,25 @@ def test_target_met_on_hills():
         assert c.conforming and abs(c.d_plus_m - 500) <= 75
         assert c.distance_km == pytest.approx(8, rel=0.05) and c.reused_share <= 0.10
         assert nodes_of(g, path, CENTER)[-1] == CENTER
+
+
+@pytest.mark.parametrize(("height", "km", "target"), [(60, 8, 500), (60, 8, 400), (40, 8, 300)])
+def test_loops_come_close_to_the_target(height, km, target):
+    """La tolérance n'est pas la cible : les boucles entourent le D+ demandé."""
+    found = ups(run(hills(height, 1600), CENTER, loop_req(km, d_plus=target), pool=5).conforming)
+    assert len(found) == 5
+    assert median(abs(up - target) for up in found) <= 0.04 * target
+
+
+@pytest.mark.parametrize(("beam", "km", "target"), [(200, 8, 250), (100, 10, 450)])
+def test_flat_way_home_is_counted(monkeypatch, beam, km, target):
+    """Départ en plaine, collines à 2 km : le retour plat est prévu dès les montées, même
+    quand la recherche ne garde que peu de suites (comme en ville)."""
+    monkeypatch.setattr(chain, "BEAM", beam)
+    res = run(far_hills(2000), grid_node(10, 0), loop_req(km, d_plus=target), pool=5)
+    found = ups(res.conforming)
+    assert len(found) >= 2
+    assert median(abs(up - target) for up in found) <= 0.05 * target
 
 
 def test_low_target_met_on_hills():

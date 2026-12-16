@@ -9,7 +9,7 @@ elles, sont assemblées et contrôlées par `check`.
 import random
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -35,8 +35,8 @@ from coach.parcours.search import (
 from coach.parcours.trace import DISTANCE_TOL, REUSE_MAX_LOOP, TRUNK_MAX_M, Step
 
 # -- faisceau --
-BEAM = 3000  # suites gardées à chaque tour
-BRANCH_SHARE = 1 / 12  # au plus par couple de premiers points
+BEAM = 6000  # suites gardées à chaque tour
+BRANCH_SHARE = 1 / 24  # au plus par couple de premiers points
 OBJECTIVE_SHARE = 0.5  # au plus pour les suites qui passent par un objectif…
 PER_OBJECTIVE_SHARE = 0.2  # …dont au plus pour un même objectif
 BEAM_TIME_SHARE = 0.6
@@ -47,15 +47,20 @@ TRUNK_MARGIN_M = 400.0  # reprise tolérée en cours de route, au-delà du plafo
 # Aller-retour au raccord : part admise de la liaison ajoutée (deux sens) et de la
 # précédente (un sens) ; au-delà, le point ne sert à rien et l'estimation serait fausse.
 BACKTRACK_MAX = 0.5
-# Valeur d'une suite : écart au rythme de D+ voulu, plus le coût moyen au mètre.
+# Valeur d'une suite : écart au rythme de D+ voulu, retour au départ compris, plus le coût
+# moyen au mètre.
 TARGET_WEIGHT, TARGET_COST_WEIGHT = 3.0, 0.15
 SLOPE_WEIGHT, SLOPE_COST_WEIGHT = 20.0, 0.1  # plat et « max »
-JITTER = 0.08
+# Part de hasard, pour la variété : sans elle, les suites gardées se ressemblent.
+TARGET_JITTER, SLOPE_JITTER = 0.2, 0.08
 POLL = 500
 
 # -- contrôle --
 UP_RATIO = 0.93  # D+ contrôlé / somme des liaisons, avant les premières mesures
 UP_RATIO_AFTER = 3  # mesures avant de s'y fier
+# Écart au D+ demandé, dans la tolérance : 1 % d'écart vaut 0,03 de coût au mètre (les
+# boucles d'une même demande s'étalent sur 0,2 à 0,3).
+TARGET_GAP_WEIGHT = 3.0
 SIMILAR_MAX = 0.6  # longueur commune (estimée) avec une boucle retenue
 OBJECTIVE_TIME_SHARE = 0.6
 NEAR_CHECKS = 6  # boucles hors tolérance contrôlées quand il en manque
@@ -110,8 +115,9 @@ class _Legs:
         self.length = np.array([x.length_m for x in self.all], dtype=float)
         self.up = np.array([x.up_m for x in self.all], dtype=float)
         self.cost = np.array([x.cost for x in self.all], dtype=float)
-        shortest = {n: min(x.length_m for x in legs) for n, legs in net.home.items()}
-        self.home = np.array([shortest[x.b] for x in self.all], dtype=float)
+        shortest = {n: min(legs, key=lambda x: x.length_m) for n, legs in net.home.items()}
+        self.home = np.array([shortest[x.b].length_m for x in self.all], dtype=float)
+        self.home_up = np.array([shortest[x.b].up_m for x in self.all], dtype=float)
         # Liaisons d'un nœud par première arête, pour trouver les allers-retours.
         self._by_first: dict[int, dict[int, list[int]]] = {}
         self._joins: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -192,16 +198,21 @@ class _Beam:
         self.reuse_m = (REDO_REUSE_MAX if redo else REUSE_MAX_LOOP) * self.goal_m
         self.loops: list[_Loop] = []
 
-    def _value(self, length: np.ndarray, up: np.ndarray, cost: np.ndarray) -> np.ndarray:
+    def _value(
+        self, leg: np.ndarray, length: np.ndarray, up: np.ndarray, cost: np.ndarray
+    ) -> np.ndarray:
+        """Valeur des suites qui finissent par les liaisons `leg`, plus petite = mieux."""
         goal = self.req.elevation
+        noise = self.noise.random(len(leg))
         if goal.mode == "target":
             want = max((goal.d_plus_m or 0) / UP_RATIO, 1.0)
-            gap = np.abs(up - want / self.goal_m * length) / want
-            value = TARGET_WEIGHT * gap + TARGET_COST_WEIGHT * cost / length
-        else:
-            sign = 1.0 if goal.mode == "flat" else -1.0
-            value = (sign * SLOPE_WEIGHT * up + SLOPE_COST_WEIGHT * cost) / length
-        return value + JITTER * self.noise.random(len(value))
+            # Retour compris : un retour plat se rattrape pendant qu'on est dans les côtes.
+            done = length + self.legs.home[leg]
+            gap = np.abs(up + self.legs.home_up[leg] - want / self.goal_m * done) / want
+            return TARGET_WEIGHT * gap + TARGET_COST_WEIGHT * cost / length + TARGET_JITTER * noise
+        sign = 1.0 if goal.mode == "flat" else -1.0
+        value = (sign * SLOPE_WEIGHT * up + SLOPE_COST_WEIGHT * cost) / length
+        return value + SLOPE_JITTER * noise
 
     def _options(self, chains: list[_Chain]) -> Iterator[tuple[_Chain, Leg, float, float, float]]:
         """Suites possibles d'un pas de plus (suite, liaison, longueur, D+, coût), de la
@@ -225,7 +236,8 @@ class _Beam:
         cost = np.array([c.cost for c in chains])[owner] + t.cost[leg]
         # Un raccord refusé donne une longueur de −∞.
         fits = np.flatnonzero((length > 0) & (length + t.home[leg] <= LENGTH_MAX * self.goal_m))
-        order = fits[np.argsort(self._value(length[fits], up[fits], cost[fits]), kind="stable")]
+        value = self._value(leg[fits], length[fits], up[fits], cost[fits])
+        order = fits[np.argsort(value, kind="stable")]
         for k in range(0, len(order), POLL):
             if self.cancelled():
                 raise JobCancelled()
@@ -356,14 +368,14 @@ class _Picker:
             return UP_RATIO
         return sum(self.ratios) / len(self.ratios)
 
-    def _ordered(self, loops: Iterable[_Loop]) -> list[_Loop]:
-        """Boucles à essayer, de la plus prometteuse à la moins bonne."""
+    def _scores(self, up: np.ndarray, quality: np.ndarray, known: np.ndarray) -> np.ndarray:
+        """Note de chaque boucle, plus petite = mieux, infinie si son D+ sort de la
+        tolérance. `known` : D+ contrôlé, NaN s'il n'est qu'estimé."""
         if self.d_plus is None:
-            sign = 1 if self.req.elevation.mode == "flat" else -1
-            return sorted(loops, key=lambda x: sign * x.up)
-        ratio, tol = self._ratio(), _d_plus_tol(self.d_plus)
-        fits = [x for x in loops if abs(x.up * ratio - self.d_plus) <= tol]
-        return sorted(fits, key=lambda x: x.quality)
+            return up if self.req.elevation.mode == "flat" else -up
+        gap = np.abs(np.where(np.isnan(known), up * self._ratio(), known) - self.d_plus)
+        score = quality + TARGET_GAP_WEIGHT / max(self.d_plus, 1) * gap
+        return np.where(gap <= _d_plus_tol(self.d_plus), score, np.inf)
 
     def _assemble(self, loop: _Loop) -> list[Step] | None:
         path = [step for leg in loop.legs for step in leg.path]
@@ -414,22 +426,72 @@ class _Picker:
         if loop.goal is not None:
             self.goals_done.add(loop.goal)
 
+    def _skip(self, loop: _Loop, others: Sequence[_Retained] = ()) -> bool:
+        """Objectif déjà pris, ou boucle à peu près identique à une autre."""
+        return loop.goal in self.goals_done or any(
+            r.similar(loop) for r in (*self.retained, *others)
+        )
+
+    def _probe(self, loops: list[_Loop], scores: np.ndarray, end: float) -> dict[int, Candidate | None]:
+        """Cible de D+ : premières boucles contrôlées sans être retenues, pour savoir ce
+        que valent les D+ estimés avant de choisir (par rang dans `loops`)."""
+        probes: dict[int, Candidate | None] = {}
+        seen: list[_Retained] = []
+        if self.d_plus is None:
+            return probes
+        for i in np.argsort(scores, kind="stable").tolist():
+            if len(self.ratios) >= UP_RATIO_AFTER or time.monotonic() > end:
+                break
+            if scores[i] == np.inf:
+                break
+            if self._skip(loops[i], seen):
+                continue
+            loops[i].tested = True
+            cand = probes[i] = self._control(loops[i])
+            if cand is not None:
+                seen.append(_Retained(self.g, cand[0]))
+        return probes
+
     def pick(self, loops: list[_Loop], end: float) -> None:
         """Retient les conformes parmi `loops`, une seule par objectif."""
-        settled = len(self.ratios) >= UP_RATIO_AFTER
-        for loop in self._ordered(x for x in loops if not x.tested):
-            if len(self.out.conforming) >= self.room or time.monotonic() > end:
-                return
-            if loop.goal in self.goals_done or any(r.similar(loop) for r in self.retained):
+        if not loops:
+            return
+        up = np.array([x.up for x in loops], dtype=float)
+        quality = np.array([x.quality for x in loops], dtype=float)
+        known = np.full(len(loops), np.nan)
+        done = np.zeros(len(loops), dtype=bool)
+        probes = self._probe(loops, self._scores(up, quality, known), end)
+        for i, cand in probes.items():
+            if cand is None:
+                done[i] = True
+            else:
+                known[i] = cand[1].d_plus_m
+        while len(self.out.conforming) < self.room and time.monotonic() <= end:
+            # Le rapport s'affine à chaque contrôle, donc l'ordre change.
+            scores = np.where(done, np.inf, self._scores(up, quality, known))
+            i = int(np.argmin(scores))
+            if scores[i] == np.inf:
+                break
+            done[i] = True
+            loop = loops[i]
+            if self._skip(loop):
                 continue
-            loop.tested = True
-            cand = self._control(loop)
-            if cand is not None and cand[1].conforming:
+            cand = probes.get(i)
+            if cand is None:
+                loop.tested = True
+                cand = self._control(loop)
+            elif any(overlap(self.g, cand[0], r.path) > LOOP_OVERLAP_MAX for r in self.retained):
+                continue
+            if cand is None:
+                continue
+            if cand[1].conforming:
                 self._keep(loop, cand)
-            elif cand is not None:
+            else:
                 self.out.near.append(cand)
-            if not settled and len(self.ratios) >= UP_RATIO_AFTER:
-                return self.pick(loops, end)  # D+ mieux estimé : l'ordre change
+        self.out.near += [
+            cand for i, cand in probes.items()
+            if cand is not None and not done[i] and not cand[1].conforming
+        ]
 
     def pick_near(self, loops: list[_Loop]) -> None:
         """Cible de D+ : boucles distinctes dont le D+ approche le plus la demande."""
@@ -444,9 +506,7 @@ class _Picker:
             if checks >= NEAR_CHECKS or time.monotonic() > self.deadline:
                 break
             others = [r for r, _ in found]
-            if loop.goal in self.goals_done or any(
-                r.similar(loop) for r in (*self.retained, *others)
-            ):
+            if self._skip(loop, others):
                 continue
             loop.tested = True
             checks += 1

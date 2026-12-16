@@ -184,6 +184,19 @@ def one_hill_osm() -> OsmData:
 # -- grilles pour la recherche ---------------------------------------------------
 
 
+class FarHills(FlatGrid):
+    """Plaine à l'ouest de `edge_m`, collines (comme HillGrid) à l'est."""
+
+    def __init__(self, edge_m: float, amplitude: float, wavelength_m: float):
+        super().__init__(300.0)
+        self.edge_m = edge_m
+        self.hills = HillGrid(amplitude, wavelength_m)
+
+    def sample(self, lat: float, lon: float) -> float:
+        self._check(lat, lon)
+        return self.hills.sample(lat, lon) if xy(lat, lon)[0] >= self.edge_m else self.alt
+
+
 class HillGrid(FlatGrid):
     """Collines : alt = base + amplitude × sin(2πx/λ) × sin(2πy/λ) (x, y en m)."""
 

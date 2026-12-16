@@ -19,7 +19,7 @@ import math
 import random
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -36,10 +36,13 @@ from coach.parcours.trace import (
     D_PLUS_SMALL_TOL_M,
     D_PLUS_TOL,
     REUSE_MAX_LOOP,
+    SPUR_MAX_M,
     Check,
     Step,
     check,
+    spur_edges,
 )
+from coach.parcours.via import Vias
 from coach.parcours.models import JobCancelled
 
 SEARCH_BUDGET_S = 10.0
@@ -89,7 +92,6 @@ LOLLIPOP_MAX_M = 800.0
 LOLLIPOP_FOREST_MAX = 0.5
 
 # -- boucles à objectif (spec 6.6) --
-SPUR_MAX_M = 300.0  # aller-retour admis (dans chaque sens) pour atteindre l'objectif
 # Points libres projetés sur l'axe départ–objectif à OBJECTIVE_FREE_ALONG × D (D :
 # distance départ–objectif), écartés de l'axe de l'angle w vu du départ ; w est ajusté
 # par dichotomie (plus large = boucle plus longue).
@@ -542,18 +544,24 @@ def _nodes(graph: Graph, path: list[Step], start: int) -> list[int]:
     return [start] + [_end(graph, s) for s in path]
 
 
+def visits_all(graph: Graph, path: list[Step], start: int, vias: Vias | None) -> bool:
+    """Le chemin passe-t-il par tous les points imposés ?"""
+    return vias is None or set(vias.nodes) <= set(_nodes(graph, path, start))
+
+
 def _cancel_backtracks(
-    graph: Graph, path: list[Step], keep: int | None = None
+    graph: Graph, path: list[Step], keep: Collection[int] = ()
 ) -> list[Step]:
     """Retire les allers-retours (même arête prise dans un sens puis dans l'autre),
-    par exemple vers un point de passage, sauf celui qui fait demi-tour en `keep`."""
+    par exemple vers un point de passage, sauf ceux qui font demi-tour à un nœud de
+    `keep`."""
     stack: list[Step] = []
     for step in path:
         if (
             stack
             and stack[-1][0] == step[0]
             and stack[-1][1] != step[1]
-            and _end(graph, stack[-1]) != keep
+            and _end(graph, stack[-1]) not in keep
         ):
             stack.pop()
         else:
@@ -565,21 +573,10 @@ def spur_length(graph: Graph, path: list[Step], node: int) -> float:
     """Longueur (dans un sens) de l'aller-retour qui fait demi-tour en `node`, 0 s'il n'y
     en a pas."""
     best = 0.0
-    n = len(path)
-    for i in range(n - 1):
-        a, b = path[i], path[i + 1]
-        if a[0] != b[0] or a[1] == b[1] or _end(graph, a) != node:
+    for i, step in enumerate(path):
+        if _end(graph, step) != node:
             continue
-        length, k = 0.0, 0
-        while (
-            i - k >= 0
-            and i + 1 + k < n
-            and path[i - k][0] == path[i + 1 + k][0]
-            and path[i - k][1] != path[i + 1 + k][1]
-        ):
-            length += graph.edges[path[i - k][0]].length_m
-            k += 1
-        best = max(best, length)
+        best = max(best, sum(graph.edges[e].length_m for e in spur_edges(path, i)))
     return best
 
 
@@ -590,15 +587,15 @@ def _short_urban(graph: Graph, seg: list[Step]) -> bool:
 
 
 def cut_lollipops(
-    graph: Graph, path: list[Step], start: int, keep: int | None = None
+    graph: Graph, path: list[Step], start: int, keep: Collection[int] = ()
 ) -> list[Step]:
     """Retire les raquettes courtes hors forêt et les allers-retours qu'elles laissent.
 
     Une raquette est un morceau du chemin qui revient sur un nœud déjà passé (tour de
     parking, de pâté de maisons). Le retour final au départ n'en est pas une, et rien
     n'est coupé si le chemin restant serait vide : `path` est alors rendu tel quel.
-    `keep` (nœud d'approche d'un objectif) : ni l'aller-retour qui y fait demi-tour, ni
-    une raquette qui le contient ne sont retirés.
+    `keep` (nœud d'approche d'un objectif, points imposés) : ni l'aller-retour qui y fait
+    demi-tour, ni une raquette qui en contient un ne sont retirés.
     """
     out = _cancel_backtracks(graph, path, keep)
     while True:
@@ -610,7 +607,7 @@ def cut_lollipops(
             if (
                 j is not None
                 and not (j == 0 and i == len(nodes) - 1)
-                and (keep is None or keep not in nodes[j + 1 : i])
+                and not any(k in nodes[j + 1 : i] for k in keep)
                 and _short_urban(graph, out[j:i])
             ):
                 cut = (j, i)
@@ -632,6 +629,7 @@ def control(
     target: Target | None,
     pois: list[Poi],
     reuse_max: float = REUSE_MAX_LOOP,
+    vias: Vias | None = None,
 ) -> Check:
     """`check` du chemin d'une boucle. Objectif encore sur le chemin : demi-tour admis à
     son nœud d'approche et objectif noté (perdu au nettoyage : boucle sans objectif).
@@ -640,7 +638,7 @@ def control(
     if target is not None and target.node in _nodes(graph, path, start):
         reached = target
     node = reached.node if reached is not None else None
-    c = check(graph, path, req, objective_node=node, reuse_max=reuse_max)
+    c = check(graph, path, req, objective_node=node, reuse_max=reuse_max, vias=vias)
     if reached is not None:
         c = replace(c, objective=reached.poi)
     if pois and not c.rejected:
@@ -717,10 +715,10 @@ class _LoopSearch:
         return self._wp_cache[key]
 
     def _join(
-        self, seq: list[int], p: CostParams, keep: int | None = None
+        self, seq: list[int], p: CostParams, keep: Collection[int] = ()
     ) -> list[Step] | None:
         """Relie les nœuds de `seq` par A* (reprises pénalisées), puis coupe les raquettes ;
-        `keep` : nœud d'approche de l'objectif, protégé de la coupe."""
+        `keep` : nœuds protégés de la coupe (approche de l'objectif)."""
         used = dict(p.used)
         params = replace(p, used=used)
         steps: list[Step] = []
@@ -754,7 +752,7 @@ class _LoopSearch:
         seq = [self.start, *before, target.node, self._waypoint(b + w, r), self.start]
         if any(n is None for n in seq):
             return None
-        return self._join(seq, p, keep=target.node)
+        return self._join(seq, p, keep=(target.node,))
 
     def _fit(
         self,

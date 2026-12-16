@@ -6,7 +6,7 @@ demi-tour, tronçon interdit) ou simplement hors tolérance (distance, D+).
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
 import gpxpy.gpx
@@ -24,6 +24,7 @@ from coach.parcours.models import (
     RouteRequest,
 )
 from coach.parcours.poi import CATEGORIES, Poi, PoiSeen, label
+from coach.parcours.via import Vias
 
 Step = tuple[int, bool]  # (id d'arête, True : sens u → v)
 
@@ -34,6 +35,8 @@ GPX_NAME = "Parcours CoachCloclo"
 NAME_MAX = 60
 TRUNK_MAX_M = 500.0
 REUSE_MAX_LOOP = 0.10
+# Aller-retour admis (dans chaque sens) pour atteindre un objectif ou un point imposé.
+SPUR_MAX_M = 300.0
 DISTANCE_TOL = 0.05
 D_PLUS_TOL = 0.15
 D_PLUS_SMALL_TARGET = 200
@@ -153,15 +156,17 @@ def _gap(obtained: float, requested: float) -> str:
     return f"{pct:+d} %"
 
 
-def _trunk_length(graph: Graph, path: list[Step]) -> float:
-    """Longueur du tronc de départ : premiers pas réempruntés à rebours par les derniers."""
+def _trunk_length(graph: Graph, path: list[Step], skip: Collection[int] = ()) -> float:
+    """Longueur du tronc de départ : premiers pas réempruntés à rebours par les derniers,
+    sans compter les tronçons de `skip`."""
     n = len(path)
     length = 0.0
     for i in range(n // 2):
         (e1, s1), (e2, s2) = path[i], path[n - 1 - i]
         if e1 != e2 or s1 == s2:
             break
-        length += graph.edge(e1).length_m
+        if e1 not in skip:
+            length += graph.edge(e1).length_m
     return length
 
 
@@ -193,14 +198,43 @@ def _beyond(gap: float, tol: float) -> bool:
     return abs(gap) > tol * (1 + _EPS)
 
 
-def _u_turns(graph: Graph, path: list[Step], objective_node: int | None = None) -> int:
+def spur_edges(path: list[Step], i: int) -> list[int]:
+    """Tronçons de l'aller-retour dont le demi-tour suit le pas `i`, du demi-tour vers sa
+    base ; vide s'il n'y en a pas."""
+    out: list[int] = []
+    for a, b in zip(reversed(path[: i + 1]), path[i + 1 :]):
+        if a[0] != b[0] or a[1] == b[1]:
+            break
+        out.append(a[0])
+    return out
+
+
+def _u_turns(graph: Graph, path: list[Step], allowed: Collection[int] = ()) -> int:
     """Demi-tours (arête reprise aussitôt à rebours) hors cul-de-sac ; un seul demi-tour
-    est admis en `objective_node` (aller-retour vers l'objectif de la boucle)."""
+    est admis à chaque nœud de `allowed` (aller-retour vers un objectif ou un point)."""
     ends = [_end_node(graph, a) for a, b in zip(path, path[1:]) if a[0] == b[0] and a[1] != b[1]]
     turns = [n for n in ends if graph.degree(n) > 1]
-    if objective_node in turns:
-        turns.remove(objective_node)
+    for node in allowed:
+        if node in turns:
+            turns.remove(node)
     return len(turns)
+
+
+def _via_spurs(graph: Graph, path: list[Step], vias: Vias) -> tuple[set[int], set[int]]:
+    """Points imposés où l'aller-retour est admis, et tronçons qu'il est permis d'y
+    reprendre une fois : `SPUR_MAX_M` au plus, sans compter ceux sans autre accès."""
+    turns: set[int] = set()
+    free = set(vias.forced)
+    for i, step in enumerate(path):
+        node = _end_node(graph, step)
+        if node not in vias.nodes or node in turns:
+            continue
+        spur = spur_edges(path, i)
+        length = sum(graph.edge(e).length_m for e in spur if e not in vias.forced)
+        if spur and length <= SPUR_MAX_M:
+            turns.add(node)
+            free.update(spur)
+    return turns, free
 
 
 def check(
@@ -209,12 +243,15 @@ def check(
     req: RouteRequest,
     objective_node: int | None = None,
     reuse_max: float = REUSE_MAX_LOOP,
+    vias: Vias | None = None,
 ) -> Check:
     """Mesure le chemin et le confronte aux tolérances de la demande.
 
     `objective_node` : nœud d'approche de l'objectif, où le demi-tour est admis ; la
     reprise de l'aller-retour reste comptée dans `reused_share`. `reuse_max` : part
     reprise admise sur une boucle (plus haute quand une montée y est refaite).
+    `vias` : points imposés ; l'aller-retour qu'ils demandent est compté dans
+    `reused_share`, mais ne fait pas rejeter le parcours.
     """
     summary = analyze_gpx(to_gpx(points_of(graph, path), GPX_NAME).encode())
     d_plus = summary.d_plus_m or 0
@@ -231,9 +268,19 @@ def check(
         if seen[e.id]:
             reused_m += e.length_m
         seen[e.id] += 1
+    turns_ok: set[int] = set() if objective_node is None else {objective_node}
+    avoidable_m = reused_m  # reprise qu'aucun point imposé ne justifie
+    if vias is not None:
+        at_vias, free = _via_spurs(graph, path, vias)
+        turns_ok |= at_vias
+        avoidable_m -= sum(graph.edge(e).length_m for e in free if seen[e] > 1)
+        if loop:
+            avoidable_m -= min(_trunk_length(graph, path, free), TRUNK_MAX_M)
     if loop:
         reused_m -= min(_trunk_length(graph, path), TRUNK_MAX_M)
     reused_m = max(reused_m, 0.0)
+    if vias is None:
+        avoidable_m = reused_m
 
     def share(m: float) -> float:
         return m / total if total > 0 else 0.0
@@ -244,7 +291,7 @@ def check(
     appeal_share = share(sum(e.length_m * edge_appeal(e) for e in edges))
     water_share = share(sum(e.length_m * e.water_share for e in edges))
     park_share = share(sum(e.length_m * e.park_share for e in edges))
-    u_turns = _u_turns(graph, path, objective_node)
+    u_turns = _u_turns(graph, path, turns_ok)
     breaks = _breaks(graph, path, loop)
     # Un saut en ligne droite ne doit jamais passer pour un parcours : rejet.
     forbidden = sum(1 for e in edges if e.cls is None) + backwards + breaks
@@ -269,7 +316,10 @@ def check(
             gap = f" ({_gap(d_plus, target)})" if target > 0 else ""
             issues.append(f"D+ {d_plus} m pour {target} m demandés{gap}")
 
-    reuse_bad = reused_share > reuse_max if loop else reused_share > 0
+    if not loop:
+        # Par des points imposés, quelques mètres repris à un carrefour ne gênent pas.
+        reuse_max = 0.0 if vias is None else REUSE_MAX_LOOP
+    reuse_bad = share(max(avoidable_m, 0.0)) > reuse_max
     if reuse_bad:
         issues.append(
             f"{_round_half_up(reused_share * 100)} % du parcours repris"

@@ -384,10 +384,11 @@ class _Picker:
 
     def _assemble(self, loop: _Loop) -> list[Step] | None:
         path = [step for leg in loop.legs for step in leg.path]
-        path = _cancel_backtracks(self.g, path, loop.goal)
+        keep = () if loop.goal is None else (loop.goal,)
+        path = _cancel_backtracks(self.g, path, keep)
         if self.redo:  # une montée refaite est elle-même une raquette : rien n'est coupé
             return path if path and self._near_distance(path) else None
-        cut = cut_lollipops(self.g, path, self.net.start, loop.goal) if path else []
+        cut = cut_lollipops(self.g, path, self.net.start, keep) if path else []
         for option in (cut, path):
             if option and self._near_distance(option):
                 return option

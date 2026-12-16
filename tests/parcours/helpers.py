@@ -61,6 +61,34 @@ def nodes_of(g, path, start: int) -> list[int]:
     return [start] + [g.edges[e].v if f else g.edges[e].u for e, f in path]
 
 
+def step(g, a: int, b: int):
+    """Pas du nœud `a` au nœud voisin `b`."""
+    for e in g.edges:
+        if (e.u, e.v) == (a, b):
+            return (e.id, True)
+        if (e.u, e.v) == (b, a):
+            return (e.id, False)
+    raise AssertionError(f"pas d'arête {a}-{b}")
+
+
+def walk(g, nodes: list[int]):
+    return [step(g, a, b) for a, b in zip(nodes, nodes[1:])]
+
+
+def _through(a: int, b: int) -> range:
+    return range(a, b + 1) if b >= a else range(a, b - 1, -1)
+
+
+def big_row(i: int, j1: int, j2: int) -> list[int]:
+    """Nœuds de la rangée `i` de la grande grille, de la colonne `j1` à `j2` comprises."""
+    return [grid_node(i, j, BIG) for j in _through(j1, j2)]
+
+
+def big_column(j: int, i1: int, i2: int) -> list[int]:
+    """Nœuds de la colonne `j` de la grande grille, de la rangée `i1` à `i2` comprises."""
+    return [grid_node(i, j, BIG) for i in _through(i1, i2)]
+
+
 def objective_poi(i: int):
     return make_poi(f"n{50 + i}", "castle", 0, 0, name=f"Château {i}")
 

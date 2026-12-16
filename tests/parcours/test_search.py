@@ -52,6 +52,8 @@ from tests.parcours.helpers import (
     never,
     nodes_of,
     objective_poi,
+    step,
+    walk,
     tiny_grid,
 )
 
@@ -552,19 +554,6 @@ def pocket_graph(c: float, second: bool = False):
     return build_graph(rect_osm(1000, 1000, extra=extra), FlatGrid(200))
 
 
-def step(g, a: int, b: int):
-    for e in g.edges:
-        if (e.u, e.v) == (a, b):
-            return (e.id, True)
-        if (e.u, e.v) == (b, a):
-            return (e.id, False)
-    raise AssertionError(f"pas d'arête {a}-{b}")
-
-
-def walk(g, nodes: list[int]):
-    return [step(g, a, b) for a, b in zip(nodes, nodes[1:])]
-
-
 OUTER = [1, 2, 3, 4, 1]
 POCKET = [1, 2, 20, 21, 22, 23, 20, 2, 3, 4, 1]
 
@@ -616,16 +605,27 @@ def test_cut_lollipops_keeps_spur_to_objective():
     g = spur_graph()
     path = walk(g, [1, 2, 40, 2, 3, 4, 1])
     assert cut_lollipops(g, path, 1) == walk(g, OUTER)  # sans objectif : retiré
-    kept = cut_lollipops(g, path, 1, keep=40)
+    kept = cut_lollipops(g, path, 1, keep={40})
     assert kept == path and 40 in nodes_of(g, kept, 1)
 
 
 def test_cut_lollipops_keeps_pocket_holding_objective():
     g = pocket_graph(100)
     path = walk(g, POCKET)
-    assert cut_lollipops(g, path, 1, keep=22) == path
+    assert cut_lollipops(g, path, 1, keep={22}) == path
     # Objectif hors de la poche : elle est coupée comme avant.
-    assert cut_lollipops(g, path, 1, keep=3) == walk(g, OUTER)
+    assert cut_lollipops(g, path, 1, keep={3}) == walk(g, OUTER)
+
+
+def test_cut_lollipops_keeps_every_protected_node():
+    spurs = [
+        way(40, [2, 40], [(1000, 0), (1200, 0)]),
+        way(41, [3, 41], [(1000, 1000), (1200, 1000)]),
+    ]
+    g = build_graph(rect_osm(1000, 1000, extra=spurs), FlatGrid(200))
+    path = walk(g, [1, 2, 40, 2, 3, 41, 3, 4, 1])
+    assert cut_lollipops(g, path, 1, keep={40, 41}) == path
+    assert cut_lollipops(g, path, 1, keep={41}) == walk(g, [1, 2, 3, 41, 3, 4, 1])
 
 
 def test_spur_length_measures_one_way_out_and_back():
@@ -857,7 +857,7 @@ def test_stats_count_no_target_without_pois():
 def test_objective_lost_in_cleanup_becomes_plain_loop(monkeypatch):
     real = search.cut_lollipops
 
-    def ignore_keep(graph, path, start, keep=None):  # coupe l'aller-retour vers l'objectif
+    def ignore_keep(graph, path, start, keep=()):  # coupe l'aller-retour vers l'objectif
         return real(graph, path, start)
 
     monkeypatch.setattr(search, "cut_lollipops", ignore_keep)

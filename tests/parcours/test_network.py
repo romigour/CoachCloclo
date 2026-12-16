@@ -8,19 +8,26 @@ import pytest
 
 from coach.parcours import network, search
 from coach.parcours.climbs import detect_climbs
+from coach.parcours.geo import LocalProjection, Sector
 from coach.parcours.graph import build_graph
 from coach.parcours.models import JobCancelled, TerrainPrefs
 from coach.parcours.network import MAX_POINTS, add_repeats, build_network
 from coach.parcours.osm import OsmData
+from coach.parcours.via import find_vias
 from tests.parcours.factories import FlatGrid, ProfileGrid, grid_node, way
 from tests.parcours.helpers import (
+    BIG,
+    BIG_CENTER,
     CENTER,
+    big_grid,
+    dead_end,
     foothill,
     hills,
     loop_req,
     never,
     nodes_of,
     one_hill,
+    step,
 )
 
 
@@ -269,3 +276,96 @@ def test_garbage_collector_is_back_on_even_after_an_error():
     with pytest.raises(JobCancelled):
         build_network(g, CENTER, req, time.monotonic() + 9, polls(2), Random(1))
     assert gc.isenabled()
+
+
+# -- points imposés et côté choisi ---------------------------------------------------
+
+
+def node(i: int, j: int) -> int:
+    return grid_node(i, j, BIG)
+
+
+def size(net):
+    return len(net.points), sum(map(len, net.legs.values())), sum(map(len, net.home.values()))
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_network_is_unchanged_without_via_nor_side(seed):
+    """Valeurs relevées sur la version 1.12.0."""
+
+    def build(req):
+        return build_network(hills(), CENTER, req, time.monotonic() + 60, never, Random(seed))
+
+    assert size(build(loop_req(6, d_plus=200))) == (68, 2489, 71)
+    assert size(build(loop_req(6))) == (149, 12922, 172)
+
+
+def test_vias_are_points_even_very_close_to_the_start():
+    g = big_grid([way(9999, [node(15, 15), 99], [(3000, 3000), (3080, 3060)]),
+                  way(9998, [99, node(16, 15)], [(3080, 3060), (3000, 3200)])])
+    vias = find_vias(g, BIG_CENTER, [99])
+    net = net_of(g, BIG_CENTER, loop_req(8), vias=vias)
+    assert 99 in net.points and net.vias is vias
+    assert any(leg.b == 99 for leg in net.legs[BIG_CENTER])  # 100 m
+    assert len(net.legs[99]) > 20
+
+
+def test_far_via_has_a_way_home():
+    """Plus loin que la limite de retour des points ordinaires (0,45 × la distance)."""
+    g, _ = dead_end(600)
+    vias = find_vias(g, BIG_CENTER, [99])  # à 3,4 km
+    net = net_of(g, BIG_CENTER, loop_req(7), vias=vias)
+    assert net.home[99][0].length_m == pytest.approx(3400, rel=0.01)
+    assert all(net.home[n][0].length_m <= 0.45 * 7000 for n in net.points[1:] if n != 99)
+
+
+def test_way_to_each_via():
+    vias = find_vias(big_grid(), BIG_CENTER, [node(15, 20), node(20, 15)])
+    net = net_of(big_grid(), BIG_CENTER, loop_req(8), vias=vias)
+    to = net.to_via[node(15, 20)]
+    assert to[BIG_CENTER] == pytest.approx(1000, rel=0.01) and to[node(15, 20)] == 0
+    assert to[node(20, 15)] == pytest.approx(2000, rel=0.01)
+    assert set(to) == set(net.points)
+
+
+def test_sector_limits_points_but_not_vias():
+    g, sector = big_grid(), Sector(90, 500)
+    vias = find_vias(g, BIG_CENTER, [node(15, 8)])  # à l'ouest
+    net = net_of(g, BIG_CENTER, loop_req(8), vias=vias, sector=sector)
+    project = LocalProjection(g.nodes[BIG_CENTER])
+    outside = [n for n in net.points if not sector.holds(*project.to_xy(*g.nodes[n]))]
+    assert outside == [node(15, 8)] and len(net.points) > 30 and net.sector == sector
+
+
+def two_ways_in():
+    """Nœud 99 hors de la grille : sentier de 500 m, ou route de 900 m un peu plus bas."""
+    return big_grid([
+        way(9999, [node(15, 29), 99], [(5800, 3000), (6300, 3000)]),
+        way(9998, [99, 98, node(13, 29)], [(6300, 3000), (6300, 2600), (5800, 2600)],
+            {"highway": "residential"}),
+    ])
+
+
+def test_second_way_out_of_a_badly_served_via():
+    g = two_ways_in()
+    path_edge, _ = step(g, node(15, 29), 99)
+    vias = find_vias(g, BIG_CENTER, [99])
+    assert not vias.forced
+    net = net_of(g, BIG_CENTER, loop_req(9), vias=vias)
+    by_path = [leg for leg in net.legs[99] if path_edge in leg.edges]
+    by_road = [leg for leg in net.legs[99] if path_edge not in leg.edges]
+    assert len(by_path) > 10 and len(by_road) > 10
+    assert any(path_edge not in leg.edges for leg in net.home[99])
+    # Dans l'autre sens aussi, et toujours mesurées et continues.
+    back = [leg for legs in net.legs.values() for leg in legs
+            if leg.b == 99 and path_edge not in leg.edges]
+    assert len(back) > 10
+    for leg in (*by_road, *back, *net.home[99]):
+        assert nodes_of(g, leg.path, leg.a)[-1] == leg.b
+        assert leg.length_m == pytest.approx(sum(g.edges[e].length_m for e, _ in leg.path))
+
+
+def test_no_second_way_at_the_end_of_a_dead_end():
+    g, _ = dead_end(600)
+    net = net_of(g, BIG_CENTER, loop_req(9), vias=find_vias(g, BIG_CENTER, [99]))
+    assert len(net.home[99]) == 1

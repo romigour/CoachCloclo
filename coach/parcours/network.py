@@ -11,6 +11,7 @@ import heapq
 import math
 import random
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -20,7 +21,7 @@ import numpy as np
 
 from coach.parcours.appeal import is_car_free_class, node_scores
 from coach.parcours.climbs import Climb, detect_climbs
-from coach.parcours.geo import LocalProjection
+from coach.parcours.geo import LocalProjection, Sector
 from coach.parcours.graph import Graph
 from coach.parcours.models import JobCancelled, RouteRequest
 from coach.parcours.osm import PROFILES
@@ -36,7 +37,8 @@ from coach.parcours.search import (
     _reachable,
     _up,
 )
-from coach.parcours.trace import Step
+from coach.parcours.trace import SPUR_MAX_M, Step
+from coach.parcours.via import Vias
 
 # -- points --
 MAX_POINTS = 180  # cible de D+ et « max », départ non compris
@@ -67,6 +69,13 @@ ZONE_SHARE = 0.55
 # de la distance (au-delà de 1, pour les allers-retours retirés aux raccords).
 ROUND_TRIP_MAX = 1.08
 CONTRACT_DEGREE = 4  # voisins au plus d'un nœud retiré du calcul des liaisons
+# -- points imposés --
+VIA_REACH = 1.0  # chemins cherchés vers un point imposé, en part de la distance demandée
+# Point mal desservi : presque toutes ses liaisons partent par le même chemin, trop long
+# pour un aller-retour. On lui en cherche d'autres, qui l'évitent.
+STEM_SHARE = 0.8
+STEM_PENALTY = 20.0  # poids des tronçons à éviter : même une route passe avant
+SECOND_LIMIT = 1.3  # ces liaisons peuvent être plus longues que les autres
 # -- montées refaites --
 REPEAT_MAX = 60
 REPEAT_MIN_UP_M = 40.0
@@ -103,6 +112,10 @@ class Network:
     points: list[int]  # départ compris
     legs: dict[int, list[Leg]] = field(default_factory=dict)  # sans les retours au départ
     home: dict[int, list[Leg]] = field(default_factory=dict)  # 1 ou 2 retours par nœud
+    vias: Vias | None = None  # points imposés : toute boucle doit y passer
+    sector: Sector | None = None  # côté choisi
+    # Point imposé → longueur du meilleur chemin vers lui, depuis chaque point.
+    to_via: dict[int, dict[int, float]] = field(default_factory=dict)
     _count: int = 0
 
     def new_leg(self, a: int, b: int, length_m: float, up_m: float, cost: float,
@@ -405,7 +418,8 @@ def _gc_paused() -> Iterator[None]:
 
 class _Builder:
     def __init__(self, graph: Graph, start: int, req: RouteRequest, deadline: float,
-                 cancelled: Callable[[], bool], rng: random.Random):
+                 cancelled: Callable[[], bool], rng: random.Random,
+                 vias: Vias | None = None, sector: Sector | None = None):
         self.g, self.start, self.req = graph, start, req
         self.deadline, self.cancelled, self.rng = deadline, cancelled, rng
         self.flat = req.elevation.mode == "flat"
@@ -423,9 +437,10 @@ class _Builder:
             if math.hypot(x, y) <= zone:
                 self.xy[n] = (x, y)
         self.router = _Router.of_graph(graph, self.xy, self._cost, cancelled)
-        back_m = max(HOME_SHARE * self.goal_m, self.limit_m)
-        self.back = self.router.reversed().tree(start, back_m)
-        self.net = Network(start, [start])
+        self.back_m = max(HOME_SHARE * self.goal_m, self.limit_m)
+        reach = self.back_m if vias is None else VIA_REACH * self.goal_m
+        self.back = self.router.reversed().tree(start, reach)
+        self.net = Network(start, [start], vias=vias, sector=sector)
 
     def _cost(self, eid: int, fwd: bool) -> float:
         return _base_cost(self.g, eid, fwd, self.params)
@@ -438,12 +453,18 @@ class _Builder:
             if n != self.start and self.back.length[i] is not None
         }
         near = {n for n in returns if math.hypot(*self.xy[n]) <= reach} | {self.start}
+        vias, sector = self.net.vias, self.net.sector
+        if vias is not None:  # retours cherchés plus loin, pour les points imposés seulement
+            near = {n for n in near if self.back.length[self.router.pos[n]] <= self.back_m}
+        if sector is not None:
+            near = {n for n in near if sector.holds(*self.xy[n])}
+        must = [n for n in vias.nodes if n in returns] if vias is not None else []
         picker = _Points(self.g, self.req, near, self.xy, self.rng)
         count = _regular_count(self.req)
         climbs: list[Climb] = []
         if not self.flat:
             climbs = picker.climbs(detect_climbs(self.g, self.cancelled), MAX_POINTS - count)
-        chosen = dict.fromkeys([self.start, *(n for n in targets if n in returns)])
+        chosen = dict.fromkeys([self.start, *must, *(n for n in targets if n in returns)])
         chosen.update(dict.fromkeys(n for c in climbs for n in (c.bottom, c.top)))
         chosen.update(dict.fromkeys(picker.regular(count)))
         if not self.flat:
@@ -515,10 +536,72 @@ class _Builder:
                 continue
             i = self.small.pos[m]
             length = tree.length[i]
-            if length is None or length < LEG_SHORTEST_M:
+            if length is None or (length < LEG_SHORTEST_M and not self._imposed(n, m)):
                 continue
             self._add(self.net.new_leg(n, m, length, tree.up[i], tree.cost[i], tree.path(i)))
         return True
+
+    def _imposed(self, *nodes: int) -> bool:
+        vias = self.net.vias
+        return vias is not None and any(n in vias.nodes for n in nodes)
+
+    def _ways_to_vias(self) -> None:
+        arriving = self.small.reversed()
+        for v in self.net.vias.nodes:
+            if v not in self.net.home:
+                continue
+            length = arriving.tree(v, VIA_REACH * self.goal_m).length
+            self.net.to_via[v] = {
+                n: m for n in self.net.points if (m := length[arriving.pos[n]]) is not None
+            }
+
+    def _avoidable_m(self, steps: Iterable[Step]) -> float:
+        """Longueur des tronçons, sans ceux qu'un point imposé oblige à prendre."""
+        forced = self.net.vias.forced
+        return sum(self.g.edges[eid].length_m for eid, _ in steps if eid not in forced)
+
+    def _stem(self, legs: Sequence[Leg]) -> list[Step]:
+        """Premiers pas communs à presque toutes les liaisons d'un point."""
+        stem: list[Step] = []
+        while legs:
+            following = Counter(
+                leg.path[len(stem)]
+                for leg in legs
+                if len(leg.path) > len(stem) and leg.path[: len(stem)] == tuple(stem)
+            )
+            step, count = following.most_common(1)[0] if following else (None, 0)
+            if count < STEM_SHARE * len(legs):
+                break
+            stem.append(step)
+        return stem
+
+    def _second_way(self, v: int) -> None:
+        """Point imposé au bout d'un bon chemin unique : liaisons par un autre accès, dans
+        les deux sens, sans quoi toute boucle y ferait un trop long demi-tour."""
+        stem = self._stem(self.net.legs.get(v, []) + self.net.home[v])
+        if self._avoidable_m(stem) <= SPUR_MAX_M:
+            return
+        avoid = {eid for eid, _ in stem if eid not in self.net.vias.forced}
+        # Sur tout le graphe : le réseau contracté n'a gardé que le meilleur chemin.
+        away = self.router.weighed(
+            lambda eid: self._per_m(eid) * (STEM_PENALTY if eid in avoid else 1.0)
+        )
+        tree = away.tree(v, VIA_REACH * self.goal_m)
+        for m in self.net.points:
+            length = tree.length[away.pos[m]]
+            if m == v or length is None:
+                continue
+            if m != self.start and length > SECOND_LIMIT * self.limit_m:
+                continue
+            path = tree.path(away.pos[m])
+            if self._avoidable_m(s for s in path if s[0] in avoid) > SPUR_MAX_M:
+                continue
+            self._add_path(v, m, length, path)
+            if not any(self.g.edges[eid].oneway for eid, _ in path):
+                self._add_path(m, v, length, [(eid, not fwd) for eid, fwd in reversed(path)])
+
+    def _per_m(self, eid: int) -> float:
+        return self._cost(eid, True) / max(self.g.edges[eid].length_m, 1e-9)
 
     def build(self, targets: Sequence[int]) -> Network:
         if time.monotonic() > self.deadline:
@@ -531,9 +614,13 @@ class _Builder:
         self.ahead = [math.hypot(*self.xy[n]) for n in self.small.ids]  # retour à vol d'oiseau
         self._legs_from(self.start, climbs)
         self._direct()
+        if self.net.vias is not None:
+            self._ways_to_vias()
         for n in self.net.points[1:]:
             if time.monotonic() > self.deadline or not self._legs_from(n, climbs):
                 break
+            if self._imposed(n):
+                self._second_way(n)
         return self.net
 
 
@@ -545,18 +632,23 @@ def build_network(
     cancelled: Callable[[], bool],
     rng: random.Random,
     targets: Sequence[int] = (),
+    *,
+    vias: Vias | None = None,
+    sector: Sector | None = None,
 ) -> Network:
     """Points autour du départ et liaisons entre eux. À l'échéance, les points restants
     n'ont pas de liaison vers les autres, seulement un retour au départ. Échéance passée
     avant les liaisons : réseau vide.
 
     `targets` : nœuds à garder parmi les points (objectifs), s'ils sont à portée.
+    `vias` : points imposés, toujours gardés. `sector` : côté où prendre les autres points.
     Lève JobCancelled si `cancelled()` devient vrai.
     """
     if cancelled():
         raise JobCancelled()
     with _gc_paused():
-        return _Builder(graph, start, req, deadline, cancelled, rng).build(targets)
+        builder = _Builder(graph, start, req, deadline, cancelled, rng, vias, sector)
+        return builder.build(targets)
 
 
 def add_repeats(

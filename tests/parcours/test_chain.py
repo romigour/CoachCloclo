@@ -1,5 +1,6 @@
 """Enchaînement des liaisons en boucles."""
 
+import math
 import time
 from itertools import combinations
 from random import Random
@@ -10,6 +11,7 @@ import pytest
 from coach.parcours import chain
 from coach.parcours.appeal import node_scores
 from coach.parcours.chain import chain_loops
+from coach.parcours.geo import LocalProjection, Sector
 from coach.parcours.models import JobCancelled
 from coach.parcours.network import add_repeats, build_network
 from coach.parcours.objectives import diverse_order, objective_candidates
@@ -20,7 +22,8 @@ from coach.parcours.search import (
     search_loops,
     spur_length,
 )
-from tests.parcours.factories import grid_node, make_poi
+from coach.parcours.via import find_vias
+from tests.parcours.factories import grid_node, make_poi, way
 from tests.parcours.helpers import (
     BIG,
     BIG_CENTER,
@@ -309,3 +312,89 @@ def test_redo_gives_only_loops_with_a_repeated_climb():
     for _, c in res.conforming:
         assert c.repeated_climbs and all(times == 2 for _, times in c.repeated_climbs)
         assert c.reused_share <= 0.25
+
+
+# -- points imposés et côté choisi ---------------------------------------------------
+
+
+def node(i: int, j: int) -> int:
+    return grid_node(i, j, BIG)
+
+
+def run_with(g, start, req, via=(), sector=None, *, pool=5, seed=1, **kw):
+    vias = find_vias(g, start, via)
+    rng = Random(seed)
+    net = build_network(g, start, req, time.monotonic() + 30, never, rng, vias=vias, sector=sector)
+    return chain_loops(g, net, req, {}, [], rng, time.monotonic() + 30, never, pool=pool, **kw)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_chain_is_unchanged_without_via_nor_side(seed):
+    """Valeurs relevées sur la version 1.12.0."""
+    res = run_with(hills(), CENTER, loop_req(6, d_plus=200), pool=10, seed=seed)
+    assert [(c.distance_km, c.d_plus_m) for _, c in res.conforming] == [
+        (6.01, 205), (6.01, 188), (6.01, 223), (6.01, 230)
+    ]
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [[(6, 10)], [(6, 10), (10, 15), (13, 8)], [(13, 8), (6, 10), (10, 15)]],
+)
+def test_every_loop_visits_every_via(cells):
+    g, via = hills(), [grid_node(i, j) for i, j in cells]
+    res = run_with(g, CENTER, loop_req(8, d_plus=350), via)
+    assert len(res.conforming) >= 3
+    for path, c in res.conforming + res.near:
+        assert set(via) <= set(nodes_of(g, path, CENTER)) and not c.rejected
+
+
+def test_via_passed_in_the_middle_of_a_leg_counts():
+    """Deux points sur le même chemin : le second est vu en allant au premier."""
+    g, via = big_grid(), [node(15, 22), node(15, 20)]
+    res = run_with(g, BIG_CENTER, loop_req(8), via)
+    assert len(res.conforming) >= 3
+
+
+def test_dead_end_via_gives_loops():
+    g, _ = dead_end(600)
+    res = run_with(g, BIG_CENTER, loop_req(10), [99])
+    assert len(res.conforming) >= 2
+    for path, c in res.conforming:
+        assert 99 in nodes_of(g, path, BIG_CENTER) and c.reused_share >= 0.05
+
+
+def test_badly_served_via_gives_loops():
+    """Un seul bon chemin vers le point : la boucle revient par l'autre accès."""
+    g = big_grid([
+        way(9999, [node(15, 29), 99], [(5800, 3000), (6300, 3000)]),
+        way(9998, [99, 98, node(13, 29)], [(6300, 3000), (6300, 2600), (5800, 2600)],
+            {"highway": "residential"}),
+    ])
+    assert len(run_with(g, BIG_CENTER, loop_req(9), [99]).conforming) >= 2
+
+
+def test_loops_of_three_vias_may_look_more_alike():
+    g, via = big_grid(), [node(15, 20), node(19, 18), node(18, 13)]
+    res = run_with(g, BIG_CENTER, loop_req(6), via)
+    assert len(res.conforming) >= 3
+    worst = max(overlap(g, a, b) for (a, _), (b, _) in combinations(res.conforming, 2))
+    assert worst <= 0.7
+
+
+@pytest.mark.parametrize("bearing", [0, 90, 180, 270])
+def test_farthest_node_is_on_the_chosen_side(bearing):
+    g, sector = big_grid(), Sector(bearing, 500)
+    res = run_with(g, BIG_CENTER, loop_req(8), sector=sector)
+    assert len(res.conforming) >= 3
+    project = LocalProjection(g.nodes[BIG_CENTER])
+    for path, _ in res.conforming:
+        x, y = max((project.to_xy(*g.nodes[n]) for n in nodes_of(g, path, BIG_CENTER)),
+                   key=lambda p: math.hypot(*p))
+        assert sector.holds(x, y)
+
+
+def test_via_too_far_gives_nothing():
+    g = big_grid()
+    res = run_with(g, BIG_CENTER, loop_req(3), [node(15, 25)])  # 2 km à l'aller
+    assert res.conforming == [] and res.near == []

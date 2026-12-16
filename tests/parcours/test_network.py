@@ -1,5 +1,6 @@
 """Points de passage et liaisons entre les côtes."""
 
+import gc
 import time
 from random import Random
 
@@ -17,6 +18,12 @@ from tests.parcours.helpers import CENTER, foothill, hills, loop_req, never, nod
 
 def net_of(g, start, req, seconds: float = 30, **kw):
     return build_network(g, start, req, time.monotonic() + seconds, never, Random(1), **kw)
+
+
+def polls(n: int):
+    """Annulation à la n-ième consultation."""
+    calls = iter(range(1, 10**9))
+    return lambda: next(calls) >= n
 
 
 def all_legs(net):
@@ -194,3 +201,12 @@ def test_contraction_keeps_the_best_paths():
                 path = a.path(i)
                 assert nodes_of(g, path, n)[-1] == m
                 assert a.length[i] == pytest.approx(search._length(g, path))
+
+
+def test_garbage_collector_is_back_on_even_after_an_error():
+    g, req = hills(), loop_req(4, d_plus=150)
+    net_of(g, CENTER, req)
+    assert gc.isenabled()
+    with pytest.raises(JobCancelled):
+        build_network(g, CENTER, req, time.monotonic() + 9, polls(2), Random(1))
+    assert gc.isenabled()

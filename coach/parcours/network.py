@@ -6,13 +6,17 @@ des sommets et des creux. Une liaison est un chemin tout prêt d'un point à un 
 sa longueur, son D+ et son coût : l'enchaînement (`chain.py`) n'a plus qu'à les additionner.
 """
 
+import gc
 import heapq
 import math
 import random
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
+
+import numpy as np
 
 from coach.parcours.appeal import is_car_free_class, node_scores
 from coach.parcours.climbs import Climb, detect_climbs
@@ -113,10 +117,24 @@ class _Tree:
         return [step for steps in (parts if back else reversed(parts)) for step in steps]
 
 
+class _Weighed:
+    """Arcs d'un routeur avec un autre coût, calculé quand on les lit."""
+
+    def __init__(self, leaving: Sequence[list[_Arc]], weight: Callable[[int], float]):
+        self._leaving, self._weight = leaving, weight
+
+    def __getitem__(self, i: int) -> list[_Arc]:
+        weight = self._weight
+        return [
+            (j, length * weight(steps[0][0]), length, up, steps)
+            for j, _, length, up, steps in self._leaving[i]
+        ]
+
+
 class _Router:
     """Dijkstra depuis beaucoup de nœuds d'un même graphe, arcs préparés une fois."""
 
-    def __init__(self, ids: list[int], leaving: list[list[_Arc]], cancelled: Callable[[], bool]):
+    def __init__(self, ids: list[int], leaving: Sequence[list[_Arc]], cancelled: Callable[[], bool]):
         self.ids = ids
         self.pos = {n: i for i, n in enumerate(ids)}
         self.leaving = leaving
@@ -146,6 +164,14 @@ class _Router:
                     arcs.append((j, c, e.length_m, up, ((eid, fwd),)))
             leaving.append(arcs)
         return cls(ids, leaving, cancelled)
+
+    def weighed(self, weight: Callable[[int], float]) -> "_Router":
+        """Mêmes arcs, un tronçon chacun, au coût longueur × `weight(id d'arête)`, calculé à
+        la demande : pour un seul arbre, c'est plus rapide que de tout préparer."""
+        router = _Router.__new__(_Router)
+        router.ids, router.pos, router.cancelled = self.ids, self.pos, self.cancelled
+        router.leaving = _Weighed(self.leaving, weight)
+        return router
 
     def reversed(self) -> "_Router":
         """Routeur des mêmes arcs pris à l'envers : ses arbres mènent *vers* leur racine."""
@@ -300,10 +326,17 @@ class _Points:
 
     def regular(self, count: int) -> list[int]:
         """Nœud le mieux noté de chaque case d'une grille d'au plus `count` cases."""
+        if not self.good:
+            return []
         scores = node_scores(self.g)
+        xy = np.array([self.xy[n] for n in self.good])
         size = CELL_M
-        while len(cells := self._cells(size)) > count:
+        while True:
+            cells = np.floor(xy / size).astype(np.int64)
+            if len(np.unique(cells[:, 0] * 1_000_003 + cells[:, 1])) <= count:
+                break
             size *= CELL_GROWTH
+        cells = self._cells(size)
         return [max(nodes, key=lambda n: (scores.get(n, 0.0), n)) for nodes in cells.values()]
 
     def extrema(self) -> list[int]:
@@ -331,6 +364,20 @@ def _regular_count(req: RouteRequest) -> int:
         return FLAT_POINTS
     gentle = goal.mode == "target" and (goal.d_plus_m or 0) <= GENTLE_M_PER_KM * req.distance_km
     return REGULAR_POINTS_GENTLE if gentle else REGULAR_POINTS_STEEP
+
+
+@contextmanager
+def _gc_paused() -> Iterator[None]:
+    """Suspend le ramasse-miettes cyclique : des centaines de milliers d'arcs sont créés
+    d'un coup, sans cycle, et chaque passage reparcourrait tout le graphe (1 à 2 s perdues
+    sur une ville)."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 # -- réseau --------------------------------------------------------------------------
@@ -408,13 +455,8 @@ class _Builder:
     def _direct(self) -> None:
         """Seconde liaison départ ↔ point, par le chemin le plus court en profil « doux »
         (routes calmes admises), quand elle fait gagner au moins DIRECT_GAIN."""
-        profile = PROFILES["soft"]
-
-        def cost(eid: int, fwd: bool) -> float:
-            e = self.g.edges[eid]
-            return e.length_m * profile.get(e.cls, math.inf)
-
-        soft = _Router.of_graph(self.g, self.xy, cost, self.cancelled)
+        profile, edges = PROFILES["soft"], self.g.edges
+        soft = self.router.weighed(lambda eid: profile[edges[eid].cls])
         tree = soft.tree(self.start, self.limit_m)
         normal = {leg.b: leg.length_m for leg in self.net.legs.get(self.start, [])}
         for n in self.net.points[1:]:
@@ -488,4 +530,5 @@ def build_network(
     """
     if cancelled():
         raise JobCancelled()
-    return _Builder(graph, start, req, deadline, cancelled, rng).build(targets)
+    with _gc_paused():
+        return _Builder(graph, start, req, deadline, cancelled, rng).build(targets)

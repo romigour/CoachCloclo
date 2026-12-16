@@ -137,4 +137,4 @@ class RouteProposal(BaseModel):
 class RouteResult(BaseModel):
     proposals: list[RouteProposal]
     message: str | None = None
-    notice: str | None = None  # remarque affichée avec les propositions (points d'intérêt)
+    notice: str | None = None  # remarque affichée avec les propositions (D+, points d'intérêt)

@@ -152,6 +152,17 @@ test("avis du résultat affiché au-dessus des fiches", async () => {
   expect(notice.compareDocumentPosition(cards()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+test("D+ hors d'atteinte : avis et montée refaite visibles", async () => {
+  const twice = { ...prop("p1"), repeated_climbs: [{ name: "Chemin d'Abron", times: 2 }] };
+  states = [done([twice, prop("p2")], null, "800 m visés : 640 m au mieux depuis ce départ")];
+  render(Parcours);
+  await generate();
+  const notice = screen.getByText("800 m visés : 640 m au mieux depuis ce départ");
+  expect(notice.compareDocumentPosition(cards()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(cards()[0]).toHaveTextContent("Montée de Chemin d'Abron faite 2 fois");
+  expect(cards()[1]).not.toHaveTextContent("faite 2 fois");
+});
+
 test("sans avis : aucun paragraphe d'avis", async () => {
   render(Parcours);
   await generate();

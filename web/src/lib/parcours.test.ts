@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { PathSection, RoutePoi, RouteProposal, RouteRequest } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
-  decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, requestSummary,
+  decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, repeatLine, requestSummary,
   ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
@@ -140,6 +140,17 @@ test("natureLine : eau et parcs en km, segments nuls omis", () => {
   expect(natureLine({ ...plain, water_share: 0.254, park_share: 0.2 })).toBe("au bord de l'eau 3,1 km · parcs 2,4 km");
   expect(natureLine({ ...plain, water_share: 0, park_share: 0.2 })).toBe("parcs 2,4 km");
   expect(natureLine({ ...plain, water_share: 0.002, park_share: 0 })).toBe("");
+});
+
+test("repeatLine : montées faites plusieurs fois, nommées selon la côte", () => {
+  const twice = (...names: string[]) => repeatLine({ ...plain, repeated_climbs: names.map((name) => ({ name, times: 2 })) });
+  expect(twice("Chemin d'Abron")).toBe("Montée de Chemin d'Abron faite 2 fois");
+  expect(twice("Près de Rue des Lilas")).toBe("Montée près de Rue des Lilas faite 2 fois");
+  expect(twice("Côte de 450 m")).toBe("Côte de 450 m faite 2 fois");
+  expect(twice("Chemin d'Abron", "Côte de 450 m")).toBe("Montée de Chemin d'Abron faite 2 fois · Côte de 450 m faite 2 fois");
+  // Résultat gardé d'une version précédente : champ absent.
+  expect(repeatLine(plain)).toBe("");
+  expect(twice()).toBe("");
 });
 
 test("poiLine et poiMarkers", () => {

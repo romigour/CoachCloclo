@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RouteProposal } from "../../lib/api";
-  import { fmtKm, fmtShare, natureLine, poiLine, proposalTitle } from "../../lib/parcours";
+  import { fmtKm, fmtShare, natureLine, poiLine, proposalTitle, repeatLine } from "../../lib/parcours";
   import Icon from "../Icon.svelte";
 
   let {
@@ -20,6 +20,7 @@
 
   const nature = $derived(natureLine(proposal));
   const pois = $derived(poiLine(proposal));
+  const repeats = $derived(repeatLine(proposal));
 
   const shares = $derived([
     { label: "Sans voiture", value: proposal.car_free_share, muted: false },
@@ -55,6 +56,7 @@
       </span>
     {/each}
   </span>
+  {#if repeats}<span class="sub">{repeats}</span>{/if}
   {#if nature}<span class="sub">{nature}</span>{/if}
   {#if pois}<span class="sub">{pois}</span>{/if}
   {#if poisAsked && !proposal.objective}<span class="sub">sans objectif</span>{/if}

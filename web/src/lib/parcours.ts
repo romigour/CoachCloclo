@@ -124,6 +124,13 @@ export function natureLine(p: RouteProposal): string {
   return parts.join(" · ");
 }
 
+/** « Montée de Chemin d'Abron faite 2 fois » ; le nom peut aussi être « Près de <voie> » ou « Côte de N m ». */
+export function repeatLine(p: RouteProposal): string {
+  const climb = (name: string) =>
+    name.startsWith("Côte de ") ? name : name.startsWith("Près de ") ? `Montée p${name.slice(1)}` : `Montée de ${name}`;
+  return (p.repeated_climbs ?? []).map((x) => `${climb(x.name)} faite ${x.times} fois`).join(" · ");
+}
+
 /** « ★ Château (km 5,8) · Belvédère (km 8,2) » : l'objectif d'abord, puis les autres dans l'ordre du tracé. */
 export function poiLine(p: RouteProposal): string {
   const pois = p.pois ?? [];

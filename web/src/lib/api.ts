@@ -629,6 +629,8 @@ export type RouteProposal = {
   pois: RoutePoi[];
   water_share: number;
   park_share: number;
+  /** Montées faites plusieurs fois (absent d'un résultat gardé d'une version précédente). */
+  repeated_climbs?: { name: string; times: number }[];
   conforming: boolean;
   issues: string[];
   /** Points (lat, lon). */
@@ -638,7 +640,7 @@ export type RouteProposal = {
 export type RouteResult = {
   proposals: RouteProposal[];
   message: string | null;
-  /** Avis sur les points d'intérêt (aucun à portée, cartes anciennes) ; nul sinon. */
+  /** Avis au-dessus des propositions (D+ hors d'atteinte, points d'intérêt) ; nul sinon. */
   notice: string | null;
 };
 export type JobState = {

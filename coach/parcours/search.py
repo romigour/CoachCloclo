@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from coach.parcours.appeal import appeal_factor, is_car_free_class, node_scores
-from coach.parcours.geo import haversine_m
+from coach.parcours.geo import LocalProjection, Sector, haversine_m
 from coach.parcours.interest import interest_score
 from coach.parcours.graph import SAMPLE_STEP_M, SNAP_MAX_M, Graph
 from coach.parcours.models import RouteRequest
@@ -547,6 +547,23 @@ def _nodes(graph: Graph, path: list[Step], start: int) -> list[int]:
 def visits_all(graph: Graph, path: list[Step], start: int, vias: Vias | None) -> bool:
     """Le chemin passe-t-il par tous les points imposés ?"""
     return vias is None or set(vias.nodes) <= set(_nodes(graph, path, start))
+
+
+def keeps_side(
+    graph: Graph, path: list[Step], start: int, sector: Sector | None, vias: Vias | None = None
+) -> bool:
+    """Le point de la boucle le plus loin du départ est-il du côté choisi ? Un point imposé
+    hors de ce côté l'emporte sur la direction : la boucle est alors admise."""
+    if sector is None:
+        return True
+    project = LocalProjection(graph.nodes[start])
+
+    def at(node: int) -> tuple[float, float]:
+        return project.to_xy(*graph.nodes[node])
+
+    if vias is not None and not all(sector.holds(*at(n)) for n in vias.nodes):
+        return True
+    return sector.holds(*max(map(at, _nodes(graph, path, start)), key=lambda p: math.hypot(*p)))
 
 
 def _cancel_backtracks(

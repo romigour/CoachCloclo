@@ -156,11 +156,19 @@ def parcours_calage(fichiers: list[Path] = typer.Argument(..., help="Traces GPX 
 def parcours_eval(
     depart: list[str] = typer.Option([], "--depart", help="Départ à évaluer (défaut : tous)"),
     km: list[float] = typer.Option([], "--km", help="Distance de la boucle (défaut : 8, 12 et 21)"),
+    relief: bool = typer.Option(
+        False, "--relief", help="Comparer la génération par le relief à la recherche en cercle (40 min environ)"
+    ),
 ):
     """Mesure les boucles générées avec et sans l'option points d'intérêt."""
     from coach.parcours.evaluation import EVAL_KM, EVAL_STARTS, evaluate, to_table
     from coach.parcours.zone import default_store
 
+    if relief:
+        if depart or km:
+            raise typer.BadParameter("--relief ne se combine pas avec --depart ni --km")
+        _parcours_eval_relief()
+        return
     inconnus = [d for d in depart if d not in EVAL_STARTS]
     if inconnus:
         typer.echo(f"Départ inconnu : {', '.join(inconnus)}. Choix : {', '.join(EVAL_STARTS)}")
@@ -175,6 +183,27 @@ def parcours_eval(
         typer.echo("Aucune proposition générée.")
         raise typer.Exit(1)
     typer.echo(to_table(rows))
+
+
+def _parcours_eval_relief() -> None:
+    """Résultats par cas au fil de l'eau, puis verdict ; code 1 si un critère bloquant manque."""
+    from coach.parcours import evaluation, zone
+
+    store = zone.default_store()
+    try:
+        results = evaluation.evaluate_relief(
+            store,
+            warn=lambda m: typer.echo(f"Attention : {m}", err=True),
+            done=lambda r: typer.echo(evaluation.relief_line(r), err=True),
+        )
+    finally:
+        store.close()
+    criteria = evaluation.verdict(results)
+    typer.echo(evaluation.relief_table(results))
+    typer.echo("")
+    typer.echo(evaluation.verdict_table(criteria))
+    if any(c.blocking and not c.ok for c in criteria):
+        raise typer.Exit(1)
 
 
 @app.command("parcours-pack")

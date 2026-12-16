@@ -200,6 +200,30 @@ def test_parcours_pack_check_catalogue(monkeypatch, code):
         assert "Catalogue publié illisible" in res.output
 
 
+@pytest.mark.parametrize(("blocking", "code"), [(False, 0), (True, 1)])
+def test_parcours_eval_relief(monkeypatch, blocking, code):
+    """Code 1 seulement si un critère bloquant manque."""
+    from coach.parcours import evaluation, zone
+
+    closed = []
+    store = type("Store", (), {"close": lambda self: closed.append(True)})()
+    case = evaluation.EvalCase("villers", 20, 600)
+    result = evaluation.CaseResult(case, "relief", False, 4, 0, [600] * 4, None, 8.0)
+    missed = evaluation.Criterion("Critère manqué", blocking, False, "2 au lieu de 3")
+    monkeypatch.setattr(zone, "default_store", lambda: store)
+    monkeypatch.setattr(evaluation, "evaluate_relief", lambda s, **k: [result])
+    monkeypatch.setattr(evaluation, "verdict", lambda results: [missed])
+    res = CliRunner().invoke(cli.app, ["parcours-eval", "--relief"])
+    assert res.exit_code == code and closed == [True]
+    assert "villers" in res.output and "Critère manqué" in res.output
+    assert "2 au lieu de 3" in res.output
+
+
+def test_parcours_eval_relief_exclusif():
+    res = CliRunner().invoke(cli.app, ["parcours-eval", "--relief", "--km", "8"])
+    assert res.exit_code == 2
+
+
 def test_parcours_pack_spec_exclusif():
     res = CliRunner().invoke(cli.app, ["parcours-pack", "nancy", "--spec", "x.toml"])
     assert res.exit_code != 0

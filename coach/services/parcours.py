@@ -25,10 +25,18 @@ from coach.parcours.graph import (
     component_with,
     snap,
 )
-from coach.parcours.models import JobCancelled, LatLon, ParcoursError, RouteRequest, RouteResult
+from coach.parcours.models import (
+    JobCancelled,
+    LatLon,
+    ParcoursError,
+    RouteProposal,
+    RouteRequest,
+    RouteResult,
+)
 from coach.parcours.osm import ForestIndex
-from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b, search_loops
-from coach.parcours.trace import gpx_filename, to_proposal
+from coach.parcours.relief import SEARCH_LIMIT_S, find_loops
+from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b
+from coach.parcours.trace import DISTANCE_TOL, _beyond, gpx_filename, to_proposal
 from coach.parcours.ways import LazyWays, WaysLayer
 from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
 from coach.services import CoachError
@@ -81,6 +89,26 @@ def _no_proposal_message(req: RouteRequest) -> str:
     return msg
 
 
+def d_plus_notice(req: RouteRequest, proposals: list[RouteProposal]) -> str | None:
+    """« 800 m visés : 640 m au mieux depuis ce départ » quand aucune boucle n'atteint la
+    cible de D+ : le D+ le plus proche parmi celles qui tiennent la distance."""
+    target = req.elevation.d_plus_m
+    if req.kind != "loop" or req.elevation.mode != "target" or target is None:
+        return None
+    if any(p.conforming for p in proposals):
+        return None
+    asked = req.distance_km
+    ups = [
+        p.d_plus_m
+        for p in proposals
+        if not _beyond(p.distance_km - asked, DISTANCE_TOL * asked)
+    ]
+    if not ups:
+        return None  # c'est la distance qui manque, pas le D+
+    best = min(ups, key=lambda up: abs(up - target))
+    return f"{target} m visés : {best} m au mieux depuis ce départ"
+
+
 def _check_cancelled(cancelled: Callable[[], bool]) -> None:
     if cancelled():
         raise JobCancelled()
@@ -115,6 +143,7 @@ def generate_routes(
     cancelled: Callable[[], bool] = lambda: False,
     seed: int | None = None,
     ways: Callable[[LazyWays], None] = lambda layer: None,
+    loop_search: Callable | None = None,
 ) -> tuple[RouteResult, dict[str, str]]:
     """Propositions de parcours et leur GPX (par id de proposition).
 
@@ -123,6 +152,7 @@ def generate_routes(
     du téléchargement (« Téléchargement des chemins (2/6) »), puis None à chaque
     nouvelle étape. `ways` reçoit une fois la couche des chemins, dès que le graphe est
     construit, même si l'accroche ou l'isolement de la composante échoue ensuite.
+    `loop_search` remplace la recherche de boucles (`find_loops`), pour l'évaluation.
     Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
     if store is None:
@@ -130,7 +160,7 @@ def generate_routes(
         try:
             return generate_routes(
                 req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed,
-                ways=ways,
+                ways=ways, loop_search=loop_search,
             )
         finally:
             own.close()
@@ -168,12 +198,12 @@ def generate_routes(
 
     _check_cancelled(cancelled)
     stage("recherche")
-    deadline = time.monotonic() + SEARCH_BUDGET_S
+    deadline = time.monotonic() + (SEARCH_LIMIT_S if end is None else SEARCH_BUDGET_S)
     stats: dict = {}
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
         pois = osm.pois if req.pois else None
-        cands = search_loops(
+        cands = (loop_search or find_loops)(
             graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats
         )
     else:
@@ -186,8 +216,8 @@ def generate_routes(
         proposals.append(proposal)
         gpx[proposal.id] = text
     message = None if proposals else _no_proposal_message(req)
-    notice = None
-    if req.pois and req.kind == "loop":
+    notice = d_plus_notice(req, proposals)
+    if notice is None and req.pois and req.kind == "loop":
         if not osm.complete:
             notice = NOTICE_OLD_MAPS
         elif proposals and not any(p.objective for p in proposals):

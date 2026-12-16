@@ -328,14 +328,14 @@ def _rank_key(
     if goal.mode == "target" and req.kind == "a_to_b":
         # Cible de D+ ignorée en A→B (neutre) : conformité puis intérêt.
         return (not c.conforming, interest)
-    repeated = bool(c.repeated_climbs)
+    repeated = c.conforming and bool(c.repeated_climbs)
     if goal.mode == "target":
         target = goal.d_plus_m or 0
         if c.conforming:
             return (False, repeated, 0, not ahead, interest)
         # Hors tolérance : l'écart total départage déjà ; inutile d'ajouter dist_gap.
         metric = dist_gap + abs(c.d_plus_m - target) / max(target, 1)
-        return (True, repeated, metric, not ahead, interest)
+        return (True, False, metric, not ahead, interest)
     # Plat / max : paliers de D+ autour du meilleur, puis l'intérêt. Un candidat non
     # conforme ne l'est que par sa distance : le plus proche de la demande d'abord.
     band = 0

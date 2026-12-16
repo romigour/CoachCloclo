@@ -784,6 +784,13 @@ def test_repeated_climb_ranks_between_conforming_and_off_tolerance(req):
     assert rank([twice, off, plain], req) == [plain, twice, off]
 
 
+def test_off_tolerance_loops_rank_by_closeness_first():
+    near = ([(0, True)], mk_check(conforming=False, issues=["x"], d_plus_m=240,
+                                  repeated_climbs=[("X", 2)]))
+    far = ([(1, True)], mk_check(conforming=False, issues=["x"], d_plus_m=150))
+    assert rank([far, near], loop_req(6, d_plus=300)) == [near, far]
+
+
 def test_repeated_climb_with_objective_is_not_ahead():
     twice = ([(0, True)], mk_check(repeated_climbs=[("X", 2)], objective=objective_poi(0)))
     plain = ([(1, True)], mk_check())

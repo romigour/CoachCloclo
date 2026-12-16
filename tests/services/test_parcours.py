@@ -16,6 +16,7 @@ from coach.parcours.models import (
     ZoneUnavailable,
     LatLon,
     ParcoursError,
+    RouteProposal,
     RouteRequest,
     TerrainPrefs,
 )
@@ -24,9 +25,9 @@ from coach.parcours.zone import JobCancelled, ZoneStore
 from coach.services import CoachError
 from coach.parcours import ways as ways_mod
 from coach.services import parcours as svc
-from coach.services.parcours import JobState, ParcoursRunner, generate_routes
+from coach.services.parcours import JobState, ParcoursRunner, d_plus_notice, generate_routes
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
-from tests.parcours.factories import FlatGrid, grid_node, grid_osm, make_poi, pt, way
+from tests.parcours.factories import FlatGrid, HillGrid, grid_node, grid_osm, make_poi, pt, way
 
 # Hors de la fixture : aucun chemin de la zone synthétique à moins de 300 m.
 FAR_POINT = pt(-2000, -2000)
@@ -186,11 +187,20 @@ def test_no_objective_in_range_gives_notice():
     assert res.message is None
 
 
-def test_objectives_in_range_but_none_kept_gives_second_notice(monkeypatch):
-    from coach.parcours import search
+def _objectives_never_kept(monkeypatch) -> None:
+    """Un objectif à portée, mais aucune boucle qui le rejoint n'est retenue."""
+    real = svc.find_loops
 
-    # Un objectif à portée, mais aucune boucle qui le rejoint n'est retenue.
-    monkeypatch.setattr(search._LoopSearch, "objective", lambda self, target: None)
+    def without_objective(graph, start, req, deadline, cancelled, rng, pois=None, stats=None):
+        out = real(graph, start, req, deadline, cancelled, rng)
+        stats["objective_targets"] = 1
+        return out
+
+    monkeypatch.setattr(svc, "find_loops", without_objective)
+
+
+def test_objectives_in_range_but_none_kept_gives_second_notice(monkeypatch):
+    _objectives_never_kept(monkeypatch)
     store = SyntheticStore(_synth_osm(with_poi=True))
     res, _ = generate_routes(_synth_req(True), store=store, seed=1)
     assert res.proposals and not any(p.objective for p in res.proposals)
@@ -198,16 +208,14 @@ def test_objectives_in_range_but_none_kept_gives_second_notice(monkeypatch):
 
 
 def test_old_maps_notice_wins_over_objective_notices(monkeypatch):
-    from coach.parcours import search
-
-    monkeypatch.setattr(search._LoopSearch, "objective", lambda self, target: None)
+    _objectives_never_kept(monkeypatch)
     store = SyntheticStore(_synth_osm(complete=False, with_poi=True))
     res, _ = generate_routes(_synth_req(True), store=store, seed=1)
     assert res.notice == NOTICE_OLD_MAPS
 
 
 def test_no_notice_without_proposal(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     res, _ = generate_routes(_synth_req(True), store=SyntheticStore(_synth_osm()), seed=1)
     assert not res.proposals and res.notice is None
 
@@ -247,6 +255,87 @@ def test_old_maps_keep_available_pois():
 
 
 # -- generate_routes sur données réelles -------------------------------------------
+
+
+# -- D+ hors d'atteinte --------------------------------------------------------------
+
+
+def _target_req(km: float, d_plus: int) -> RouteRequest:
+    req = loop_req(km=km, start=pt(2000, 2000))
+    return req.model_copy(update={"elevation": ElevationGoal(mode="target", d_plus_m=d_plus)})
+
+
+def _prop(d_plus: int, km: float = 20.0, conforming: bool = False) -> RouteProposal:
+    return RouteProposal(
+        id="p", name="n", distance_km=km, d_plus_m=d_plus, d_minus_m=d_plus, car_free_share=1,
+        reused_share=0, forest_share=0, conforming=conforming, issues=[], geometry=[], profile=[],
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "ups", "expected"),
+    [
+        (800, [590, 640], "800 m visés : 640 m au mieux depuis ce départ"),
+        # Trop de relief pour la demande : le plus proche, pas le plus haut.
+        (50, [180, 130], "50 m visés : 130 m au mieux depuis ce départ"),
+        (800, [], None),
+    ],
+)
+def test_d_plus_notice(target, ups, expected):
+    assert d_plus_notice(_target_req(20, target), [_prop(u) for u in ups]) == expected
+
+
+def test_no_d_plus_notice_when_one_conforms():
+    assert d_plus_notice(_target_req(20, 800), [_prop(700, conforming=True), _prop(500)]) is None
+
+
+def test_no_d_plus_notice_when_distance_is_the_problem():
+    assert d_plus_notice(_target_req(20, 800), [_prop(640, km=15)]) is None
+    # La boucle trop courte ne compte pas, même si son D+ est plus proche.
+    assert "590 m au mieux" in d_plus_notice(
+        _target_req(20, 800), [_prop(700, km=15), _prop(590)]
+    )
+
+
+def test_d_plus_notice_counts_a_loop_right_at_the_distance_limit():
+    assert "640 m au mieux" in d_plus_notice(_target_req(8, 800), [_prop(640, km=8.4)])
+
+
+def test_no_d_plus_notice_in_flat():
+    assert d_plus_notice(loop_req(km=20), [_prop(640)]) is None
+
+
+class HillyStore(SyntheticStore):
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        return self.osm, HillGrid(40, 1600)
+
+
+def test_unreachable_target_gives_proposals_and_notice():
+    res, gpx = generate_routes(_target_req(8, 600), store=HillyStore(), seed=1)
+    assert 1 <= len(res.proposals) <= 3 and len(gpx) == len(res.proposals)
+    assert not any(p.conforming for p in res.proposals)
+    best = max(p.d_plus_m for p in res.proposals)
+    assert res.notice == f"600 m visés : {best} m au mieux depuis ce départ"
+    assert res.message is None
+
+
+def test_d_plus_notice_wins_over_objective_notice():
+    req = _target_req(8, 600).model_copy(update={"pois": True})
+    res, _ = generate_routes(req, store=HillyStore(_synth_osm()), seed=1)
+    assert "au mieux depuis ce départ" in res.notice
+
+
+def test_loop_search_can_be_replaced():
+    calls = []
+
+    def search(graph, start, req, deadline, cancelled, rng, pois=None, stats=None):
+        calls.append(req.distance_km)
+        return []
+
+    res, _ = generate_routes(
+        loop_req(km=5, start=pt(0, 0)), store=SyntheticStore(), loop_search=search
+    )
+    assert calls == [5] and res.proposals == []
 
 
 def test_generate_loop_end_to_end_on_fixture(fixture_store):
@@ -337,7 +426,7 @@ def test_start_on_islet_moves_to_larger_component(monkeypatch):
         seen["nodes"] = len(graph.nodes)
         return []
 
-    monkeypatch.setattr(svc, "search_loops", spy)
+    monkeypatch.setattr(svc, "find_loops", spy)
     # Départ à 20 m de l'îlot, à 220 m de la grille.
     generate_routes(loop_req(km=5, start=pt(-20, 1000)), store=SyntheticStore(_islet_osm(200)))
     assert seen["nodes"] == 400  # la grille, pas l'îlot
@@ -359,7 +448,7 @@ def test_large_enough_component_is_kept(monkeypatch):
         seen["start"] = start
         return []
 
-    monkeypatch.setattr(svc, "search_loops", spy)
+    monkeypatch.setattr(svc, "find_loops", spy)
     # La grille (152 km) suffit : le départ reste au nœud où il est accroché.
     generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore())
     assert seen["start"] == 10_000  # coin (0, 0) de la grille
@@ -368,7 +457,7 @@ def test_large_enough_component_is_kept(monkeypatch):
 def test_default_store_is_used_and_closed(monkeypatch):
     store = SyntheticStore()
     monkeypatch.setattr(svc, "default_store", lambda: store)
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     res, _ = generate_routes(loop_req(km=5, start=pt(0, 0)))
     assert res.message and store.closed == 1
 
@@ -406,7 +495,7 @@ def test_build_graph_receives_cancellation(monkeypatch):
         return real(*a, cancelled=cancelled, **k)
 
     monkeypatch.setattr(svc, "build_graph", spy)
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     flag = lambda: False  # noqa: E731
     generate_routes(loop_req(km=5, start=pt(0, 0)), store=SyntheticStore(), cancelled=flag)
     assert seen["cancelled"] is flag
@@ -446,7 +535,7 @@ def test_end_not_connected_to_start():
     ],
 )
 def test_no_loop_message(monkeypatch, km, car_free, message):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     res, gpx = generate_routes(loop_req(km=km, start=pt(0, 0), car_free=car_free), store=SyntheticStore())
     assert res.proposals == [] and gpx == {}
     assert res.message == message
@@ -463,7 +552,7 @@ def test_no_a_to_b_message(monkeypatch):
 
 
 def test_ways_reported_on_success(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     got = []
     generate_routes(loop_req(km=5, start=pt(1800, 1800)), store=SyntheticStore(), ways=got.append)
     assert len(got) == 1
@@ -472,7 +561,7 @@ def test_ways_reported_on_success(monkeypatch):
 
 
 def test_ways_cropped_to_request_zone(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     # Boucle de 5 km au centre de la grille : carré de 6 km, élargi de 500 m (jusqu'à x = 5,4 km) ;
     # la voie à x = 7 km en sort.
     osm = OsmData(grid_osm().ways + [way(900, [9001, 9002], [(7000, 1900), (7200, 1900)])], [])
@@ -483,7 +572,7 @@ def test_ways_cropped_to_request_zone(monkeypatch):
 
 def test_layer_not_built_during_generation(monkeypatch):
     """La couche n'est construite qu'à la demande : son échec ne touche pas la génération."""
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
 
     def boom(*a, **k):
         raise RuntimeError("simplification impossible")
@@ -497,7 +586,7 @@ def test_layer_not_built_during_generation(monkeypatch):
 
 
 def test_runner_ways_none_when_build_fails(monkeypatch, caplog):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     monkeypatch.setattr(ways_mod, "simplify_line", lambda *a, **k: 1 / 0)
     runner = ParcoursRunner(lambda: SyntheticStore())
     jid = runner.start(loop_req(km=5, start=pt(1800, 1800)))
@@ -507,7 +596,7 @@ def test_runner_ways_none_when_build_fails(monkeypatch, caplog):
 
 
 def test_layer_built_once(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     calls = []
     real = ways_mod.simplify_line
     monkeypatch.setattr(ways_mod, "simplify_line", lambda pts: calls.append(1) or real(pts))
@@ -546,7 +635,7 @@ def test_ways_reported_when_end_not_connected():
 
 
 def test_ways_after_leaving_islet(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     got = []
     generate_routes(
         loop_req(km=5, start=pt(-20, 1000)), store=SyntheticStore(_islet_osm(200)), ways=got.append
@@ -663,7 +752,7 @@ def test_gpx_kept_only_for_last_job(fixture_store):
 
 
 def test_job_keeps_ways(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     runner = ParcoursRunner(lambda: SyntheticStore())
     jid = runner.start(loop_req(km=5, start=pt(1800, 1800)))
     s = _wait(runner, jid)
@@ -689,7 +778,7 @@ def test_job_error_before_graph_has_no_ways():
 
 
 def test_ways_kept_only_for_last_job(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     runner = ParcoursRunner(lambda: SyntheticStore())
     first = runner.start(loop_req(km=5, start=pt(0, 0)))
     _wait(runner, first)
@@ -701,7 +790,7 @@ def test_ways_kept_only_for_last_job(monkeypatch):
 
 
 def test_cancelled_job_has_no_ways(monkeypatch):
-    monkeypatch.setattr(svc, "search_loops", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
     slow = SlowStore()
     runner = ParcoursRunner(lambda: slow)
     req = loop_req(km=5, start=pt(0, 0))

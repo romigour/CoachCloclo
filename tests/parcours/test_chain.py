@@ -9,7 +9,7 @@ import pytest
 from coach.parcours.appeal import node_scores
 from coach.parcours.chain import chain_loops
 from coach.parcours.models import JobCancelled
-from coach.parcours.network import build_network
+from coach.parcours.network import add_repeats, build_network
 from coach.parcours.objectives import diverse_order, objective_candidates
 from coach.parcours.search import _reachable, overlap, search_loops, spur_length
 from tests.parcours.factories import grid_node, make_poi
@@ -24,6 +24,7 @@ from tests.parcours.helpers import (
     loop_req,
     never,
     nodes_of,
+    one_hill,
 )
 
 
@@ -169,3 +170,40 @@ def test_objective_at_the_end_of_a_long_dead_end_is_dropped():
     g, poi = dead_end(450)
     res = run(g, grid_node(15, 18, BIG), loop_req(8), [poi])
     assert res.conforming and all(c.objective is None for _, c in res.conforming)
+
+
+# -- montées refaites ----------------------------------------------------------------
+
+
+def one_hill_run(redo: bool):
+    g, req, rng = one_hill(), loop_req(10.5, d_plus=200), Random(1)
+    end = time.monotonic() + 30
+    net = build_network(g, 1, req, end, never, rng)
+    assert add_repeats(g, net, req, end, never) >= 1
+    return chain_loops(g, net, req, {}, [], rng, end, never, pool=5, redo=redo)
+
+
+def test_hill_climbed_twice_meets_target():
+    res = one_hill_run(redo=True)
+    assert res.conforming
+    _, c = res.conforming[0]
+    assert c.repeated_climbs == [("Chemin du Mont", 2)]
+    assert 0.10 < c.reused_share <= 0.25 and abs(c.d_plus_m - 200) <= 30
+
+
+def test_without_repeat_the_target_is_out_of_reach():
+    res = one_hill_run(redo=False)
+    assert res.conforming == []
+    assert all(c.repeated_climbs == [] for _, c in res.near)
+
+
+def test_redo_gives_only_loops_with_a_repeated_climb():
+    g, req, rng = hills(60, 1600), loop_req(8, d_plus=500), Random(1)
+    end = time.monotonic() + 30
+    net = build_network(g, CENTER, req, end, never, rng)
+    add_repeats(g, net, req, end, never)
+    res = chain_loops(g, net, req, {}, [], rng, end, never, pool=5, redo=True)
+    assert res.conforming
+    for _, c in res.conforming:
+        assert c.repeated_climbs and all(times == 2 for _, times in c.repeated_climbs)
+        assert c.reused_share <= 0.25

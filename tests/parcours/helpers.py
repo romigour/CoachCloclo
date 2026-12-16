@@ -11,6 +11,7 @@ from tests.parcours.factories import (
     grid_node,
     grid_osm,
     make_poi,
+    one_hill_osm,
     way,
 )
 
@@ -81,6 +82,10 @@ def foothill(trail_m: float, climb_tags: dict[str, str] | None = None) -> Graph:
     return build_graph(
         foothill_osm(trail_m, climb_tags), ProfileGrid([0, 2000, 2600], [0, 0, 48])
     )
+
+
+def one_hill() -> Graph:
+    return build_graph(one_hill_osm(), ProfileGrid([-2000, 0, 1000], [0, 0, 100]))
 
 
 BIG = 30

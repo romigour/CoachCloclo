@@ -13,7 +13,7 @@ import random
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 import numpy as np
@@ -24,7 +24,18 @@ from coach.parcours.geo import LocalProjection
 from coach.parcours.graph import Graph
 from coach.parcours.models import JobCancelled, RouteRequest
 from coach.parcours.osm import PROFILES
-from coach.parcours.search import _base_cost, _fixed_relief, _params, _reachable
+from coach.parcours.search import (
+    LOOP_REUSE_PENALTY,
+    _astar,
+    _base_cost,
+    _cancel_backtracks,
+    _Costs,
+    _fixed_relief,
+    _length,
+    _params,
+    _reachable,
+    _up,
+)
 from coach.parcours.trace import Step
 
 # -- points --
@@ -56,6 +67,15 @@ ZONE_SHARE = 0.55
 # de la distance (au-delà de 1, pour les allers-retours retirés aux raccords).
 ROUND_TRIP_MAX = 1.08
 CONTRACT_DEGREE = 4  # voisins au plus d'un nœud retiré du calcul des liaisons
+# -- montées refaites --
+REPEAT_MAX = 60
+REPEAT_MIN_UP_M = 40.0
+REPEAT_MIN_GRADE = 0.05
+REPEAT_MAX_M = 2500.0
+REPEAT_FULL_UP_M = 120.0  # D+ au-delà duquel une montée plus haute ne vaut pas mieux
+REPEAT_SAME_MAX = 0.35  # part de la montée reprise par la descente
+REPEAT_LONGER_MAX = 2.5  # descente, en longueurs de montée
+
 # Le calcul des liaisons consulte l'échéance et l'annulation toutes les POLL extractions.
 POLL = 2048
 
@@ -532,3 +552,54 @@ def build_network(
         raise JobCancelled()
     with _gc_paused():
         return _Builder(graph, start, req, deadline, cancelled, rng).build(targets)
+
+
+def add_repeats(
+    graph: Graph,
+    net: Network,
+    req: RouteRequest,
+    deadline: float,
+    cancelled: Callable[[], bool],
+) -> int:
+    """Ajoute des liaisons qui refont une montée : depuis le haut, redescendre par un autre
+    chemin, puis remonter par le même. Chacune ne peut que suivre sa montée (`after`), qui
+    est donc faite deux fois au plus. Rend le nombre de liaisons ajoutées.
+    """
+
+    def rise(leg: Leg) -> float:  # dénivelé net : un chemin en dents de scie n'est pas une côte
+        return leg.up_m - sum(graph.edge_down(eid, fwd) for eid, fwd in leg.path)
+
+    hills = [
+        (up, leg)
+        for legs in net.legs.values()
+        for leg in legs
+        if leg.after is None and leg.length_m <= REPEAT_MAX_M and leg.up_m >= REPEAT_MIN_UP_M
+        if (up := rise(leg)) >= max(REPEAT_MIN_UP_M, REPEAT_MIN_GRADE * leg.length_m)
+    ]
+    hills.sort(key=lambda x: (-x[0] / x[1].length_m * min(x[0], REPEAT_FULL_UP_M), x[1].id))
+    params = _params(req, "neutral", 0.0, {})
+    costs = _Costs(graph)
+    tops: set[int] = set()
+    for _, hill in hills:
+        if len(tops) >= REPEAT_MAX or time.monotonic() > deadline:
+            break
+        if cancelled():
+            raise JobCancelled()
+        if hill.b in tops:
+            continue
+        avoid = replace(params, used=dict.fromkeys(hill.edges, LOOP_REUSE_PENALTY))
+        down = _astar(graph, hill.b, hill.a, avoid, costs, deadline, cancelled)
+        if down is None or _length(graph, down) > REPEAT_LONGER_MAX * hill.length_m:
+            continue
+        same = sum(graph.edges[eid].length_m for eid, _ in down if eid in hill.edges)
+        if same > REPEAT_SAME_MAX * hill.length_m:
+            continue
+        path = _cancel_backtracks(graph, [*down, *hill.path])
+        cost = sum(_base_cost(graph, eid, fwd, params) for eid, fwd in path)
+        leg = net.new_leg(
+            hill.b, hill.b, _length(graph, path), _up(graph, path), cost, path,
+            after=hill.id, climb=hill.path,
+        )
+        net.legs.setdefault(hill.b, []).append(leg)
+        tops.add(hill.b)
+    return len(tops)

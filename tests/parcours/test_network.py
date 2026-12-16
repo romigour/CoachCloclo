@@ -10,10 +10,18 @@ from coach.parcours import network, search
 from coach.parcours.climbs import detect_climbs
 from coach.parcours.graph import build_graph
 from coach.parcours.models import JobCancelled, TerrainPrefs
-from coach.parcours.network import MAX_POINTS, build_network
+from coach.parcours.network import MAX_POINTS, add_repeats, build_network
 from coach.parcours.osm import OsmData
 from tests.parcours.factories import FlatGrid, ProfileGrid, grid_node, way
-from tests.parcours.helpers import CENTER, foothill, hills, loop_req, never, nodes_of
+from tests.parcours.helpers import (
+    CENTER,
+    foothill,
+    hills,
+    loop_req,
+    never,
+    nodes_of,
+    one_hill,
+)
 
 
 def net_of(g, start, req, seconds: float = 30, **kw):
@@ -164,6 +172,45 @@ def test_same_seed_same_network():
     a, b = (net_of(g, CENTER, loop_req(6, d_plus=150)) for _ in range(2))
     assert a.points == b.points
     assert [leg.path for leg in all_legs(a)] == [leg.path for leg in all_legs(b)]
+
+
+# -- montées refaites ----------------------------------------------------------------
+
+
+def repeats(g, net, req, seconds: float = 30) -> int:
+    return add_repeats(g, net, req, time.monotonic() + seconds, never)
+
+
+def test_repeat_goes_down_another_way():
+    g, req = one_hill(), loop_req(10.5, d_plus=200)
+    net = net_of(g, 1, req)
+    assert repeats(g, net, req) >= 1
+    climb = next(leg for leg in net.legs[1] if leg.b == 2)
+    again = next(leg for leg in net.legs[2] if leg.after == climb.id)
+    assert (again.a, again.b) == (2, 2) and again.climb == climb.path
+    assert again.up_m == pytest.approx(100, rel=0.05)
+    assert again.length_m == pytest.approx(2281, rel=0.01)  # descente 1 281 m, montée 1 000 m
+    assert nodes_of(g, again.path, 2)[-1] == 2
+
+
+def test_no_repeat_without_another_way_down():
+    g, req = foothill(2800), loop_req(10, d_plus=100)  # la côte 2 → 3 est un cul-de-sac
+    assert repeats(g, net_of(g, 1, req), req) == 0
+
+
+def test_repeats_stop_at_the_deadline_and_when_cancelled():
+    g, req = hills(), loop_req(8, d_plus=600)
+    net = net_of(g, CENTER, req)
+    assert repeats(g, net, req, seconds=-1) == 0
+    with pytest.raises(JobCancelled):
+        add_repeats(g, net, req, time.monotonic() + 30, lambda: True)
+    n = repeats(g, net, req)
+    again = [leg for leg in all_legs(net) if leg.after is not None]
+    assert n == len(again) > 0
+    assert len({leg.a for leg in again}) == n  # une par sommet
+    for leg in again:  # de vraies montées, pas des chemins en dents de scie
+        down = sum(g.edge_down(eid, fwd) for eid, fwd in leg.climb)
+        assert search._up(g, list(leg.climb)) - down >= 0.05 * search._length(g, list(leg.climb))
 
 
 # -- temps et annulation -----------------------------------------------------------

@@ -162,6 +162,25 @@ def foothill_osm(trail_m: float, climb_tags: dict[str, str] | None = None) -> Os
     )
 
 
+def one_hill_osm() -> OsmData:
+    """Une seule colline à l'est du départ 1 : 1 → 2 par le « Chemin du Mont » (1 km), deux
+    chemins plus longs par le nœud 5, et une boucle plate de 6 km à l'ouest. Altitude
+    associée : `ProfileGrid([-2000, 0, 1000], [0, 0, 100])`."""
+    mont = {"highway": "path", "name": "Chemin du Mont"}
+    return OsmData(
+        [
+            way(1, [1, 2], [(0, 0), (1000, 0)], mont),
+            way(2, [1, 5, 2], [(0, 0), (500, 400), (1000, 0)]),
+            way(5, [5, 6], [(500, 400), (500, 460)]),
+            way(3, [1, 10], [(0, 0), (0, -1500)]),
+            way(4, [10, 11], [(0, -1500), (-1500, -1500)]),
+            way(6, [11, 12], [(-1500, -1500), (-1500, 0)]),
+            way(7, [12, 1], [(-1500, 0), (0, 0)]),
+        ],
+        [],
+    )
+
+
 # -- grilles pour la recherche ---------------------------------------------------
 
 

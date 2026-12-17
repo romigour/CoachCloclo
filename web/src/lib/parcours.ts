@@ -92,6 +92,12 @@ export const DIRECTIONS: { key: Direction; label: string; toward: string; bearin
   { key: "no", label: "Nord-ouest", toward: "vers le nord-ouest", bearing: 315 },
 ];
 
+/** Côté montré sur la carte pour une boucle de `distanceKm` ; nul sans direction. */
+export function sectorView(direction: Direction | null | undefined, distanceKm: number | null | undefined): SectorView | null {
+  const d = DIRECTIONS.find((x) => x.key === direction);
+  return d && typeof distanceKm === "number" ? { bearing: d.bearing, radiusKm: DIRECTION_REACH * distanceKm } : null;
+}
+
 /** Direction de `from` vers `to` : la plus proche des huit. */
 export function directionTo(from: LatLon, to: LatLon): Direction {
   return DIRECTIONS[Math.round(bearing([from.lat, from.lon], [to.lat, to.lon]) / 45) % 8].key;
@@ -127,7 +133,22 @@ const dLat = (km: number) => km / KM_PER_DEG;
 const dLon = (km: number, lat: number) => km / (KM_PER_DEG * Math.cos((lat * Math.PI) / 180));
 /** Autour des points de passage (km), et portée du côté choisi en part de la distance. */
 const VIA_MARGIN_KM = 2;
-export const DIRECTION_REACH = 0.4;
+const DIRECTION_REACH = 0.4;
+
+/** Côté choisi : cap (degrés) et portée. */
+export type SectorView = { bearing: number; radiusKm: number };
+/** Écart admis de chaque côté de la direction : miroir de `SECTOR_HALF_DEG` (coach/parcours/geo.py). */
+const SECTOR_HALF_DEG = 60;
+
+/** Contour du côté choisi, du départ le long de l'arc (la carte le referme). */
+export function sectorOutline(start: LatLon, { bearing: middle, radiusKm }: SectorView): [number, number][] {
+  const line: [number, number][] = [[start.lat, start.lon]];
+  for (let off = -SECTOR_HALF_DEG; off <= SECTOR_HALF_DEG; off += 5) {
+    const rad = ((middle + off) * Math.PI) / 180;
+    line.push([start.lat + dLat(radiusKm * Math.cos(rad)), start.lon + dLon(radiusKm * Math.sin(rad), start.lat)]);
+  }
+  return line;
+}
 
 /** Emprise chargée pour une boucle : miroir de `request_bbox` (coach/parcours/zone.py). */
 export function requestZone(req: Pick<RouteRequest, "start" | "distance_km" | "via" | "direction">): Zone {

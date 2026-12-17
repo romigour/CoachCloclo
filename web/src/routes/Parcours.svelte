@@ -1,10 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, ApiError, type Direction, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
-  import { decodeWays, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary, requestZone, STAGES, STEPS, VIA_MAX, type ViaPoint } from "../lib/parcours";
+  import {
+    decodeWays, directionTo, DIRECTIONS, distanceM, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary,
+    requestZone, sectorView, STAGES, STEPS, VIA_MAX, type ViaPoint,
+  } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
+  import MapMenu from "../components/parcours/MapMenu.svelte";
   import PathsLegend from "../components/parcours/PathsLegend.svelte";
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
   import SendToWatch from "../components/parcours/SendToWatch.svelte";
@@ -100,6 +104,8 @@
   }
   /** Dernière demande envoyée : résumée au-dessus de la progression et des propositions. */
   let lastRequest = $state<RouteRequest | null>(null);
+  /** Ses points de passage avec leurs noms (sans nom au retour sur la page). */
+  let lastVias = $state.raw<ViaPoint[]>([]);
   /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
   let editing = $state(false);
 
@@ -152,11 +158,21 @@
     running ? "running" : job?.status === "done" && !editing ? "results" : "form",
   );
   const summary = $derived(lastRequest ? requestSummary(lastRequest) : null);
+  /** Ce que montre la carte : la saisie en cours, ou la demande dont on suit ou regarde le résultat. */
+  const shown = $derived(
+    mode === "form" || !lastRequest
+      ? { kind, distance_km: distance, vias, direction }
+      : { kind: lastRequest.kind, distance_km: lastRequest.distance_km, vias: lastVias, direction: lastRequest.direction },
+  );
+  const shownLoop = $derived(
+    shown.kind === "loop" && typeof shown.distance_km === "number" && shown.distance_km >= 3 && shown.distance_km <= 60,
+  );
   const zone = $derived(
-    kind === "loop" && start && typeof distance === "number" && distance >= 3 && distance <= 60
-      ? requestZone({ start, distance_km: distance, via: vias, direction })
+    shownLoop && start
+      ? requestZone({ start, distance_km: shown.distance_km, via: shown.vias, direction: shown.direction })
       : null,
   );
+  const sector = $derived(shownLoop ? sectorView(shown.direction, shown.distance_km) : null);
   /** Points d'intérêt visés par la dernière demande : avec des points de passage, ils sont seulement indiqués. */
   const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length);
   const conforming = $derived(proposals.filter((p) => p.conforming).length);
@@ -164,7 +180,7 @@
   const hint = $derived.by(() => {
     if (!start) return "Clique sur la carte pour placer le départ";
     if (kind === "a_to_b" && !end) return "Clique sur la carte pour placer l'arrivée";
-    return kind === "loop" ? "Clique sur la carte pour déplacer le départ" : "Clique sur la carte pour déplacer l'arrivée";
+    return "Clique sur la carte : passer par là, partir de là…";
   });
   const errorText = $derived.by(() => {
     if (error) return error instanceof Error ? error.message : "Erreur inattendue";
@@ -185,7 +201,7 @@
     }
   }
 
-  /** Clic sur la carte ou lieu choisi : le départ, ou l'arrivée d'un aller simple dont le départ est placé. */
+  /** Lieu choisi, ou premiers clics sur la carte : le départ, ou l'arrivée d'un aller simple dont le départ est placé. */
   function pick(p: LatLon, name?: string) {
     if (kind === "a_to_b" && start) {
       end = p;
@@ -195,6 +211,69 @@
 
   function addVia(p: LatLon, name: string | null = null) {
     if (vias.length < VIA_MAX) vias = [...vias, { lat: p.lat, lon: p.lon, name }];
+  }
+
+  // --- clic sur la carte : départ (et arrivée) à poser, puis menu ---
+  let mapMenu = $state.raw<{ p: LatLon; x: number; y: number } | null>(null);
+  let mapMenuEl = $state<HTMLDivElement>();
+  let mapEl = $state<HTMLDivElement>();
+  /** L'appui sur la carte a fermé le menu : le clic qui suit n'en rouvre pas un autre. */
+  let menuClosed = false;
+
+  function pressed(e: PointerEvent) {
+    outsideMenu(e);
+    const at = e.target as Node;
+    const closes = !!mapMenu && !mapMenuEl?.contains(at);
+    menuClosed = closes && !!mapEl?.contains(at);
+    if (closes) mapMenu = null;
+  }
+
+  function clickMap(p: LatLon, at: { x: number; y: number }) {
+    if (mapMenu || menuClosed) {
+      mapMenu = null;
+      menuClosed = false;
+      return;
+    }
+    if (running) return;
+    if (!start || (kind === "a_to_b" && !end)) {
+      if (mode === "results") editing = true;
+      pick(p);
+    } else mapMenu = { p, ...at };
+  }
+
+  const menuTitle = $derived(
+    mapMenu && start ? `À ${fmtKm(distanceM([start.lat, start.lon], [mapMenu.p.lat, mapMenu.p.lon]) / 1000)} du départ` : "",
+  );
+  const menuItems = $derived.by(() => {
+    if (!mapMenu || !start) return [];
+    const side = DIRECTIONS.find((d) => d.key === directionTo(start!, mapMenu!.p))!;
+    return [
+      { key: "via", label: "Passer par ici", icon: "pin" as const, disabled: vias.length >= VIA_MAX },
+      { key: "start", label: "Partir d'ici", icon: "locate" as const },
+      kind === "loop"
+        ? { key: "direction", label: `Aller de ce côté · ${side.label.toLowerCase()}`, icon: "compass" as const }
+        : { key: "end", label: "Arriver ici", icon: "flag" as const },
+    ];
+  });
+
+  /** Ferme le menu ; le focus revient à la carte. */
+  function closeMapMenu() {
+    mapMenu = null;
+    mapEl?.querySelector<HTMLElement>("[role='application']")?.focus({ preventScroll: true });
+  }
+
+  function choose(key: string) {
+    const p = mapMenu?.p;
+    closeMapMenu();
+    if (!p || !start) return;
+    if (key === "via") addVia(p);
+    else if (key === "start") setStart(p);
+    else if (key === "direction") direction = directionTo(start, p);
+    else {
+      end = p;
+      endName = null;
+    }
+    if (mode === "results") editing = true; // la demande change : retour au formulaire, propositions gardées
   }
 
   function reset() {
@@ -250,6 +329,17 @@
     }
   }
 
+  /** Points d'une demande, avec les noms connus du formulaire. */
+  const named = (via: LatLon[] = []): ViaPoint[] =>
+    via.map(({ lat, lon }) => ({ lat, lon, name: [...vias, ...lastVias].find((v) => v.lat === lat && v.lon === lon)?.name ?? null }));
+
+  /** Même demande, à la distance qu'il faut pour passer par tous les points. */
+  function retryAt(km: number) {
+    if (!lastRequest) return;
+    distance = km;
+    void generate({ ...lastRequest, distance_km: km });
+  }
+
   async function generate(req: RouteRequest) {
     const mine = ++polls;
     clearTimeout(timer);
@@ -261,6 +351,8 @@
     pathsOn = false;
     paths = null;
     lastRequest = req;
+    lastVias = named(req.via);
+    mapMenu = null;
     starting = true;
     try {
       const { id } = await api.parcoursStart(req);
@@ -301,6 +393,7 @@
     const id = savedJob();
     if (id) {
       lastRequest = savedRequest();
+      lastVias = named(lastRequest?.via);
       void poll(id, ++polls, 0, true);
     }
   });
@@ -311,7 +404,7 @@
   });
 </script>
 
-<svelte:window onpointerdown={outsideMenu} />
+<svelte:window onpointerdown={pressed} />
 
 <header class="page-head">
   <div>
@@ -425,20 +518,34 @@
           </div>
         {:else}
           <p class="empty-note">{job?.result?.message ?? "Aucune proposition pour cette demande."}</p>
+          {#if lastRequest && job?.result?.min_distance_km}
+            {@const km = job.result.min_distance_km}
+            <button type="button" class="primary retry" onclick={() => retryAt(km)}>
+              Passer à {km.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} km
+            </button>
+          {/if}
         {/if}
       </div>
     {/if}
   </section>
 
   <div class="mapcol">
-    <div class="map">
-      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} onpick={pick} onselect={(id) => (selectedId = id)}
+    <div class="map" bind:this={mapEl}>
+      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} vias={shown.vias} {sector}
+        onpick={clickMap} onmove={() => (mapMenu = null)} onselect={(id) => (selectedId = id)}
         cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
         onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={shownWays} />
       {#if pathsAvailable}
         <div class="paths-ctl">
           <button type="button" class="paths-toggle" class:on={pathsOn} aria-pressed={pathsOn} onclick={togglePaths}>Chemins</button>
           {#if shownWays}<PathsLegend />{/if}
+        </div>
+      {/if}
+      {#if mapMenu}
+        <div bind:this={mapMenuEl}>
+          {#key mapMenu}
+            <MapMenu x={mapMenu.x} y={mapMenu.y} title={menuTitle} items={menuItems} onselect={choose} onclose={closeMapMenu} />
+          {/key}
         </div>
       {/if}
       {#if mode === "form"}
@@ -541,6 +648,7 @@
   .list-head { display: flex; justify-content: space-between; align-items: baseline; }
   .list-head h2 { font-size: 18px; font-weight: 800; }
   .cards { display: flex; flex-direction: column; gap: 8px; }
+  .retry { align-self: flex-start; }
   .empty-note { padding: 14px; border-radius: 12px; background: var(--sunken); }
 
   .mapcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }

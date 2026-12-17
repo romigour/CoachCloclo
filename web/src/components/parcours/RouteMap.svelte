@@ -4,7 +4,10 @@
   import { onDestroy, onMount } from "svelte";
   import type * as Leaflet from "leaflet";
   import type { LatLon, RouteProposal, WaysLayer } from "../../lib/api";
-  import { alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, poiMarkers, ROUTE_COLOR } from "../../lib/parcours";
+  import {
+    alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, poiMarkers, ROUTE_COLOR, sectorOutline,
+    type SectorView, type ViaPoint,
+  } from "../../lib/parcours";
 
   let {
     start,
@@ -12,7 +15,10 @@
     proposals,
     selected,
     zone = null,
+    vias = [],
+    sector = null,
     onpick,
+    onmove,
     onselect,
     cursorM = null,
     onhover,
@@ -24,7 +30,14 @@
     selected: string | null;
     /** Emprise explorée pour la boucle demandée, dessinée en pointillé tant qu'il n'y a pas de tracé. */
     zone?: [[number, number], [number, number]] | null;
-    onpick: (p: LatLon) => void;
+    /** Points de passage, numérotés dans l'ordre de saisie. */
+    vias?: ViaPoint[];
+    /** Côté choisi pour la boucle, dessiné en pointillé tant qu'il n'y a pas de tracé. */
+    sector?: SectorView | null;
+    /** Clic sur la carte : l'endroit, et sa position en pixels dans la carte. */
+    onpick: (p: LatLon, at: { x: number; y: number }) => void;
+    /** La carte bouge (glissée, zoomée, redimensionnée). */
+    onmove?: () => void;
     /** Clic sur le numéro d'une proposition. */
     onselect?: (id: string) => void;
     /** Point survolé sur le profil : distance (m) le long du tracé choisi. */
@@ -73,7 +86,9 @@
       lib.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIBUTION }).addTo(m);
       if (start) m.setView([start.lat, start.lon], 14);
       else m.setView([46.6, 2.4], 6); // France entière
-      m.on("click", (e: Leaflet.LeafletMouseEvent) => onpick({ lat: round(e.latlng.lat), lon: round(e.latlng.lng) }));
+      m.on("click", (e: Leaflet.LeafletMouseEvent) =>
+        onpick({ lat: round(e.latlng.lat), lon: round(e.latlng.lng) }, { x: e.containerPoint.x, y: e.containerPoint.y }));
+      m.on("movestart zoomstart", () => onmove?.());
       // Pane des chemins entre le fond (200) et les tracés (400), transparent aux clics.
       const pane = m.createPane("paths");
       pane.style.zIndex = "300";
@@ -145,6 +160,9 @@
     if (zone && !proposals.length) {
       lib.rectangle(zone, { color: green, weight: 2, dashArray: "6 6", fillColor: green, fillOpacity: 0.06, interactive: false }).addTo(layers);
     }
+    if (sector && start && !proposals.length) {
+      lib.polygon(sectorOutline(start, sector), { color: green, weight: 2, dashArray: "3 6", fillColor: green, fillOpacity: 0.12, interactive: false }).addTo(layers);
+    }
 
     for (const p of proposals) {
       if (p.id === selected) continue;
@@ -211,9 +229,30 @@
         .addTo(layers!);
     });
 
+    vias.forEach((p, i) => {
+      const name = p.name ? `Point ${i + 1} · ${p.name}` : `Point ${i + 1}`;
+      lib
+        .marker([p.lat, p.lon], {
+          icon: lib.divIcon({ className: "via-pin", html: `<span>${i + 1}</span>`, iconSize: [26, 26] }),
+          alt: name,
+          keyboard: false,
+          zIndexOffset: 500,
+          bubblingMouseEvents: false, // un clic sur le repère n'ouvre pas le menu
+        })
+        .bindTooltip(text(name), { direction: "top", offset: [0, -12] })
+        .addTo(layers!);
+    });
+
     if (start) point(lib, start, green, "Départ");
     if (end) point(lib, end, END, "Arrivée");
   });
+
+  /** Infobulle en texte brut : Leaflet lit une chaîne comme du HTML, et ces noms viennent de l'extérieur. */
+  function text(content: string): HTMLElement {
+    const span = document.createElement("span");
+    span.textContent = content;
+    return span;
+  }
 
   function point(lib: typeof Leaflet, p: LatLon, fill: string, label: string) {
     lib
@@ -258,7 +297,7 @@
           radius: mk.objective ? 10 : 6, color: "#ffffff", weight: 3, fillColor: ROUTE_COLOR, fillOpacity: 1,
           bubblingMouseEvents: false,
         })
-        .bindTooltip(mk.title, { direction: "top", offset: [0, -8] })
+        .bindTooltip(text(mk.title), { direction: "top", offset: [0, -8] })
         .addTo(group);
     }
   });
@@ -288,9 +327,18 @@
     // hors de la vue, ou placé sur une vue trop large (France entière) : on rapproche
     if (!m.getBounds().contains(at) || m.getZoom() < 11) m.setView(at, Math.max(m.getZoom(), 13));
   });
+
+  // Point de passage ajouté hors de la vue (recherche) : départ et points tiennent dans la carte.
+  $effect(() => {
+    const m = map;
+    const last = vias.at(-1);
+    if (!L || !m || !last || selected || m.getBounds().contains([last.lat, last.lon])) return;
+    const all = [...(start ? [start] : []), ...vias].map((p): [number, number] => [p.lat, p.lon]);
+    m.fitBounds(all, { padding: [48, 48], maxZoom: 15 });
+  });
 </script>
 
-<div class="route-map" class:veiled={!!ways} bind:this={el} role="application" aria-label="Carte du parcours : clique pour placer le départ ou l'arrivée">
+<div class="route-map" class:veiled={!!ways} bind:this={el} role="application" aria-label="Carte du parcours : clique pour placer un point">
   {#if loadError}<p class="meta failed">Carte indisponible : recharge la page.</p>{/if}
 </div>
 
@@ -312,5 +360,11 @@
     box-shadow: 0 1px 4px rgb(0 0 0 / 0.35); cursor: pointer;
   }
   .route-map :global(.route-pin.on span) { background: #e2571e; color: #1a0e06; }
-  .route-map :global(.km-mark), .route-map :global(.dir-arrow), .route-map :global(.route-pin) { background: none; border: 0; }
+  /* points de passage : ronds verts, pour ne pas les confondre avec les propositions (carrés noirs) */
+  .route-map :global(.via-pin span) {
+    display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; box-sizing: border-box;
+    background: var(--accent); color: var(--accent-text); border: 2px solid #ffffff; font: 800 13px/1 var(--font-display);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  }
+  .route-map :global(.km-mark), .route-map :global(.dir-arrow), .route-map :global(.route-pin), .route-map :global(.via-pin) { background: none; border: 0; }
 </style>

@@ -92,7 +92,13 @@ afterEach(() => {
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const map = () => screen.getByTestId("route-map");
-const clickMap = (lat: number, lon: number) => fireEvent(map(), new CustomEvent("mapclick", { detail: { lat, lon } }));
+const clickMap = (lat: number, lon: number) => fireEvent(map(), new CustomEvent("mapclick", { detail: { lat, lon, x: 100, y: 80 } }));
+/** Clic sur la carte puis choix dans le menu. */
+async function clickAndChoose(lat: number, lon: number, action: string | RegExp) {
+  await clickMap(lat, lon);
+  await fireEvent.click(screen.getByRole("menuitem", { name: action }));
+}
+const menu = () => screen.queryByRole("menu");
 const lastBody = (url: string) => calls.filter((c) => c.url === url && c.method !== "GET").at(-1)?.body;
 const stateCalls = () => calls.filter((c) => c.url === "/api/parcours/jobs/j1").length;
 const GENERATE = /^Générer \d propositions$/;
@@ -557,7 +563,7 @@ test("lieu choisi : son nom remplace les coordonnées et il est mémorisé", asy
   first.unmount();
   render(Parcours);
   expect(screen.getByText("Barbizon")).toBeInTheDocument();
-  await clickMap(48.84, 2.43);
+  await clickAndChoose(48.84, 2.43, "Partir d'ici");
   expect(screen.getByText("Point placé sur la carte")).toBeInTheDocument();
 });
 
@@ -1069,4 +1075,181 @@ test("sans point ni direction : corps de la requête identique à aujourd'hui", 
     kind: "loop", start: { lat: 48.84, lon: 2.43 }, distance_km: 10,
     elevation: { mode: "flat" }, terrain: { car_free: true, forest: false }, count: 5, pois: true,
   });
+});
+
+// --- menu au clic sur la carte ---
+
+test("premier clic : départ posé, pas de menu", async () => {
+  render(Parcours);
+  expect(screen.getByText("Clique sur la carte pour placer le départ")).toBeInTheDocument();
+  await clickMap(48.84, 2.43);
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+  expect(menu()).toBeNull();
+  expect(screen.getByText("Clique sur la carte : passer par là, partir de là…")).toBeInTheDocument();
+});
+
+test("clic suivant : menu, « Passer par ici » ajoute un point", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.43);
+  expect(menu()).toHaveAccessibleName("À 2,2 km du départ");
+  expect(within(menu()!).getAllByRole("menuitem").map((b) => b.textContent?.trim())).toEqual([
+    "Passer par ici", "Partir d'ici", "Aller de ce côté · nord",
+  ]);
+  await fireEvent.click(screen.getByRole("menuitem", { name: "Passer par ici" }));
+  expect(menu()).toBeNull();
+  expect(screen.getByText("1 · Point placé sur la carte")).toBeInTheDocument();
+  expect(screen.getByText("48,86 ; 2,43")).toBeInTheDocument();
+  expect(JSON.parse(map().dataset.vias!)).toEqual([{ lat: 48.86, lon: 2.43, name: null }]);
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+});
+
+test("menu : « Passer par ici » désactivé à 10 points", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  for (let i = 1; i <= 10; i++) await clickAndChoose(48.84 + i / 1000, 2.43, "Passer par ici");
+  await clickMap(48.86, 2.43);
+  expect(screen.getByRole("menuitem", { name: "Passer par ici" })).toBeDisabled();
+  expect(screen.getByRole("menuitem", { name: "Partir d'ici" })).toHaveFocus();
+});
+
+test("« Partir d'ici » déplace le départ et le mémorise", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickAndChoose(48.86, 2.47, "Partir d'ici");
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.86, lon: 2.47 }));
+  expect(JSON.parse(localStorage.getItem("parcours.start")!)).toEqual({ lat: 48.86, lon: 2.47 });
+});
+
+test("« Aller de ce côté » choisit la direction la plus proche", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  expect(map().dataset.sector).toBe("");
+  await fireEvent.input(screen.getByLabelText(/Distance/), { target: { value: "20" } });
+  await clickAndChoose(48.86, 2.4, "Aller de ce côté · nord-ouest");
+  expect(screen.getByLabelText("Nord-ouest")).toBeChecked();
+  expect(JSON.parse(map().dataset.sector!)).toEqual({ bearing: 315, radiusKm: 8 });
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  expect(map().dataset.sector).toBe("");
+});
+
+test("aller simple : « Arriver ici » déplace l'arrivée, pas de direction", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.47);
+  expect(menu()).toBeNull();
+  await clickMap(48.87, 2.48);
+  expect(within(menu()!).getAllByRole("menuitem").map((b) => b.textContent?.trim())).toEqual([
+    "Passer par ici", "Partir d'ici", "Arriver ici",
+  ]);
+  await fireEvent.click(screen.getByRole("menuitem", { name: "Arriver ici" }));
+  expect(map().dataset.end).toBe(JSON.stringify({ lat: 48.87, lon: 2.48 }));
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+});
+
+test("Échap, second clic, déplacement de la carte et clic ailleurs ferment le menu sans rien changer", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  const before = { ...map().dataset };
+  await clickMap(48.86, 2.47);
+  await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(menu()).toBeNull();
+  await clickMap(48.86, 2.47);
+  await clickMap(48.87, 2.48);
+  expect(menu()).toBeNull();
+  await clickMap(48.86, 2.47);
+  await fireEvent(map(), new CustomEvent("mapmove"));
+  expect(menu()).toBeNull();
+  await clickMap(48.86, 2.47);
+  await fireEvent.pointerDown(document.body);
+  expect(menu()).toBeNull();
+  // Vrai clic sur la carte : l'appui ferme le menu, le clic qui suit n'en rouvre pas un autre.
+  await clickMap(48.86, 2.47);
+  await fireEvent.pointerDown(map());
+  await clickMap(48.87, 2.48);
+  expect(menu()).toBeNull();
+  await fireEvent.pointerDown(map());
+  await clickMap(48.87, 2.48);
+  expect(menu()).not.toBeNull();
+  await clickMap(48.87, 2.48);
+  expect({ ...map().dataset }).toEqual(before);
+});
+
+test("menu au clavier : flèches et Entrée", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.47);
+  const item = (name: string | RegExp) => screen.getByRole("menuitem", { name });
+  expect(item("Passer par ici")).toHaveFocus();
+  await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(item("Partir d'ici")).toHaveFocus();
+  await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  expect(item(/Aller de ce côté/)).toHaveFocus(); // la liste tourne en rond
+  await fireEvent.keyDown(document.activeElement!, { key: "Home" });
+  await fireEvent.click(document.activeElement!); // Entrée sur un bouton = clic
+  expect(screen.getByText("1 · Point placé sur la carte")).toBeInTheDocument();
+});
+
+test("clic pendant une génération : rien", async () => {
+  states = [running("recherche")];
+  render(Parcours);
+  await generate();
+  await clickMap(48.86, 2.47);
+  expect(menu()).toBeNull();
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 }));
+});
+
+test("action depuis les propositions : formulaire ouvert, propositions gardées", async () => {
+  render(Parcours);
+  await generate();
+  await clickAndChoose(48.86, 2.47, "Passer par ici");
+  expect(generateButton()).toBeEnabled();
+  expect(screen.getByText("1 · Point placé sur la carte")).toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: "Revenir aux 3 propositions" }));
+  expect(cards()).toHaveLength(3);
+  expect(map().dataset.vias).toBe(""); // ces propositions ont été demandées sans point
+});
+
+test("retour sur la page : la carte remontre les points de la demande, pas le formulaire", async () => {
+  const first = render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickAndChoose(48.86, 2.47, "Passer par ici");
+  await fireEvent.click(generateButton());
+  await flush();
+  first.unmount();
+  render(Parcours);
+  await flush();
+  expect(JSON.parse(map().dataset.vias!)).toEqual([{ lat: 48.86, lon: 2.47, name: null }]);
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  expect(map().dataset.vias).toBe("");
+  expect(screen.queryByText(/^1 · /)).toBeNull();
+});
+
+test("distance trop courte : « Passer à 14 km » relance à 14 km", async () => {
+  const short = done([], "Il faut au moins 14 km pour passer par tes 2 points");
+  short.result!.min_distance_km = 14;
+  states = [short, done([prop("p1")])];
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickAndChoose(48.86, 2.47, "Passer par ici");
+  await clickAndChoose(48.87, 2.4, "Passer par ici");
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(screen.getByText("Il faut au moins 14 km pour passer par tes 2 points")).toBeInTheDocument();
+  const before = lastBody("/api/parcours/jobs") as object;
+  await fireEvent.click(screen.getByRole("button", { name: "Passer à 14 km" }));
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toEqual({ ...before, distance_km: 14 });
+  expect(cards()).toHaveLength(1);
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  expect(screen.getByLabelText(/Distance/)).toHaveValue(14);
+});
+
+test("aucune proposition sans distance minimale : pas de bouton « Passer à »", async () => {
+  states = [done([], "Aucune boucle de 12 km ici ; essaie une autre distance")];
+  render(Parcours);
+  await generate();
+  expect(screen.queryByRole("button", { name: /^Passer à/ })).toBeNull();
 });

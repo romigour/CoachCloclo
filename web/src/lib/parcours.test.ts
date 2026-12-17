@@ -3,7 +3,7 @@ import type { PathSection, RoutePoi, RouteProposal, RouteRequest } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
   decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, repeatLine, requestSummary,
-  directionTo, DIRECTIONS, requestZone,
+  directionTo, DIRECTIONS, requestZone, sectorOutline,
   ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
@@ -224,4 +224,13 @@ test("requestZone : mêmes emprises que le serveur", () => {
   close(requestZone({ start: C, distance_km: 20, direction: "ne" }), [5.66, 5.66, 5, 5]);
   close(requestZone({ start: C, distance_km: 20, direction: "so" }), [5, 5, 5.66, 5.66]);
   close(requestZone({ start: C, distance_km: 4, direction: "n" }), [3, 3, 3, 3]);
+});
+
+test("sectorOutline : part du départ, 60° de chaque côté, au rayon demandé", () => {
+  const line = sectorOutline(C, { bearing: 315, radiusKm: 8 });
+  expect(line[0]).toEqual([45, 5]);
+  const arc = line.slice(1);
+  for (const p of arc) expect(distanceM([45, 5], p) / 1000).toBeCloseTo(8, 1);
+  expect(bearing([45, 5], arc[0])).toBeCloseTo(255, 0);
+  expect(bearing([45, 5], arc[arc.length - 1])).toBeCloseTo(15, 0);
 });

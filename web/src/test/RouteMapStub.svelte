@@ -6,7 +6,7 @@
   // « climbclick » (detail = id) un clic sur une côte, « circlemove » (detail = {lat, lon}) le repère du centre lâché ailleurs ;
   // les props sont recopiées en attributs data-* pour les vérifications.
   import type { LatLon, RouteProposal, WaysLayer } from "../lib/api";
-  import type { ViaPoint } from "../lib/parcours";
+  import type { ImposedClimb, ViaPoint } from "../lib/parcours";
 
   let {
     start,
@@ -24,6 +24,7 @@
     climbs = [],
     climb = null,
     circle = null,
+    imposed = null,
     onclimb,
     oncircle,
   }: {
@@ -43,6 +44,7 @@
     climbs?: { id: string; name: string; grade: number; geometry: [number, number][] }[];
     climb?: string | null;
     circle?: { center: LatLon; radiusKm: number; frame?: string | null } | null;
+    imposed?: ImposedClimb | null;
     onclimb?: (id: string) => void;
     oncircle?: (center: LatLon) => void;
   } = $props();
@@ -89,5 +91,6 @@
   data-ways={ways ? String(ways.sections.length) : ""}
   data-climbs={climbs.map((c) => c.name).join(",")}
   data-climb={climb ?? ""}
+  data-imposed={imposed ? JSON.stringify(imposed) : ""}
   data-circle={circle ? JSON.stringify(circle) : ""}
 ></div>

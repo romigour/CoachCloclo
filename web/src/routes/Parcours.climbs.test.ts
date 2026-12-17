@@ -493,6 +493,198 @@ test("survol du profil d'une côte : point sur la carte, et l'inverse", async ()
   expect(chart().dataset.pointer).toContain('"dataIndex":1');
 });
 
+// --- « Boucle qui y passe » ---
+const GENERATE = /^Générer/;
+const JOBS_URL = "/api/parcours/jobs";
+const REF = { bottom: GOULOT.bottom, top: GOULOT.top, length_m: 900 };
+const imposeButton = () => screen.getByRole("button", { name: "Boucle qui y passe" });
+/** Choisit une côte dans Découvrir (déjà ouvert) et l'impose ; la page passe à Créer. */
+async function impose(name = "Sentier du Goulot") {
+  await fireEvent.click(row(name));
+  await fireEvent.click(imposeButton());
+  await follow();
+}
+async function generate() {
+  await fireEvent.click(screen.getByRole("button", { name: GENERATE }));
+  await flush();
+}
+const viaRows = () => within(screen.getByRole("list", { name: "Passer par" })).getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent);
+const tooFar = (over: Partial<RouteResult> = {}) => loopResult([], { message: "Cette côte est trop loin", too_far: true, ...over });
+
+test("« Boucle qui y passe » : onglet Créer, côte dans « Passer par », rien de lancé", async () => {
+  await open("creer");
+  await fireEvent.click(screen.getByRole("radio", { name: "Aller simple" }));
+  await goTo("cotes");
+  await search();
+  await impose();
+  expect(location.hash).toBe("#/parcours");
+  expect(screen.getByRole("radio", { name: "Boucle" })).toBeChecked();
+  expect(viaRows()).toEqual(["Côte : Sentier du Goulot"]);
+  expect(screen.getByText("900 m · 7,0 %")).toBeInTheDocument();
+  expect(JSON.parse(map().dataset.imposed!)).toMatchObject({ name: "Sentier du Goulot", grade: 0.07, geometry: GOULOT.geometry });
+  expect(posts(JOBS_URL)).toEqual([]);
+  await goTo("cotes");
+  expect(map().dataset.imposed).toBe(""); // Découvrir montre les côtes trouvées
+});
+
+test("la demande envoie climb {bottom, top, length_m}, sans id ni nom", async () => {
+  await open();
+  await search();
+  await impose();
+  await generate();
+  expect(posts(JOBS_URL)).toEqual([{
+    kind: "loop", start: HOME, distance_km: 10, elevation: { mode: "flat" }, terrain: { car_free: true, forest: false },
+    count: 5, pois: true, climb: REF,
+  }]);
+});
+
+test("résumé : « 1 côte · 2 points » ; la côte passe avant les points", async () => {
+  await open();
+  await search();
+  await impose();
+  for (const [lat, lon] of [[48.71, 6.19], [48.72, 6.2]]) {
+    await clickMap(lat, lon);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Passer par ici" }));
+  }
+  expect(viaRows()).toEqual(["Côte : Sentier du Goulot", "1 · Point placé sur la carte", "2 · Point placé sur la carte"]);
+  expect(screen.getByText("Boucle de 10 km · plat · 1 côte · 2 points · sans voiture")).toBeInTheDocument();
+  await generate();
+  expect(posts(JOBS_URL)[0]).toMatchObject({ climb: REF, via: [{ lat: 48.71, lon: 6.19 }, { lat: 48.72, lon: 6.2 }] });
+  expect(screen.getByText("plat · 1 côte · 2 points · sans voiture")).toBeInTheDocument();
+});
+
+test("une seule côte : la seconde remplace la première", async () => {
+  await open();
+  await search();
+  await fireEvent.click(filter("Longues"));
+  await impose();
+  await goTo("cotes");
+  await impose("Chemin de la Vallée");
+  expect(viaRows()).toEqual(["Côte : Chemin de la Vallée"]);
+});
+
+test("retirer la côte : demande identique à aujourd'hui", async () => {
+  await open();
+  await search();
+  await impose();
+  expect(screen.getByLabelText("Passer par un point d'intérêt")).toBeDisabled();
+  expect(screen.getByText("Ta côte remplace les points d'intérêt")).toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer la côte" }));
+  expect(screen.queryByRole("list", { name: "Passer par" })).toBeNull();
+  expect(screen.getByLabelText("Passer par un point d'intérêt")).toBeChecked();
+  expect(map().dataset.imposed).toBe("");
+  await generate();
+  expect(posts(JOBS_URL)).toEqual([{
+    kind: "loop", start: HOME, distance_km: 10, elevation: { mode: "flat" }, terrain: { car_free: true, forest: false },
+    count: 5, pois: true,
+  }]);
+});
+
+test("« Effacer les points » retire aussi la côte ; un aller simple l'envoie", async () => {
+  await open();
+  await search();
+  await impose();
+  await fireEvent.click(screen.getByRole("radio", { name: "Aller simple" }));
+  await clickMap(48.75, 6.25); // l'arrivée
+  await generate();
+  expect(posts(JOBS_URL)[0]).toMatchObject({ kind: "a_to_b", climb: REF });
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Effacer les points" }));
+  expect(screen.queryByText("Côte : Sentier du Goulot")).toBeNull();
+});
+
+test("10 points posés : bouton désactivé et expliqué ; avec une côte, 9 points au plus", async () => {
+  await open("creer");
+  const add = async () => {
+    await clickMap(48.71, 6.19);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Passer par ici" }));
+  };
+  for (let i = 0; i < 10; i++) await add();
+  await goTo("cotes");
+  await search();
+  await fireEvent.click(row("Sentier du Goulot"));
+  expect(imposeButton()).toBeDisabled();
+  expect(screen.getByText("10 points de passage au plus : retires-en un")).toBeInTheDocument();
+  await goTo("creer");
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer le point 10" }));
+  expect(screen.getByRole("button", { name: "Ajouter" })).toBeInTheDocument();
+  await goTo("cotes");
+  expect(screen.queryByText("10 points de passage au plus : retires-en un")).toBeNull();
+  await fireEvent.click(imposeButton());
+  await follow();
+  expect(viaRows()).toHaveLength(10);
+  expect(screen.queryByRole("button", { name: "Ajouter" })).toBeNull();
+  await clickMap(48.71, 6.19);
+  expect(screen.getByRole("menuitem", { name: "Passer par ici" })).toBeDisabled();
+  await goTo("cotes");
+  expect(imposeButton()).toBeEnabled(); // remplacer la côte reste possible
+});
+
+test("imposer une côte laisse les propositions accessibles", async () => {
+  await open("creer");
+  await generate();
+  await goTo("cotes");
+  await search();
+  await impose();
+  expect(screen.getByRole("button", { name: GENERATE })).toBeVisible();
+  await fireEvent.click(screen.getByRole("button", { name: "Revenir aux 2 propositions" }));
+  expect(screen.getAllByRole("button", { name: /Proposition \d/ })).toHaveLength(2);
+  expect(map().dataset.imposed).toBe(""); // ces boucles ne l'avaient pas
+});
+
+test("côte trop loin : « Partir du bas de la côte » déplace le départ et relance", async () => {
+  loops = [tooFar({ message: "Il faut au moins 14 km pour passer par cette côte", min_distance_km: 14 })];
+  await open();
+  await search();
+  await impose();
+  await generate();
+  expect(screen.getByRole("button", { name: "Passer à 14 km" })).toBeInTheDocument();
+  loops = [loopResult([proposal("p1")])];
+  await fireEvent.click(screen.getByRole("button", { name: "Partir du bas de la côte" }));
+  await flush();
+  const [first, second] = posts(JOBS_URL) as Record<string, unknown>[];
+  expect(second).toEqual({ ...first, start: GOULOT.bottom });
+  expect(JSON.parse(localStorage.getItem("parcours.start")!)).toEqual(GOULOT.bottom);
+  expect(localStorage.getItem("parcours.startName")).toBe("Bas de la côte (Sentier du Goulot)");
+  expect(screen.getAllByRole("button", { name: /Proposition \d/ })).toHaveLength(1);
+});
+
+test("côte trop loin, départ déjà au bas (50 m) : pas de bouton", async () => {
+  localStorage.setItem("parcours.start", JSON.stringify({ lat: GOULOT.bottom.lat + 0.0004, lon: GOULOT.bottom.lon }));
+  loops = [tooFar()];
+  await open();
+  await search();
+  await impose();
+  await generate();
+  expect(screen.getByText("Cette côte est trop loin")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Partir du bas de la côte" })).toBeNull();
+});
+
+test("points trop loin sans côte : pas de bouton", async () => {
+  loops = [tooFar({ message: "Il faut au moins 14 km", min_distance_km: 14 })];
+  await open("creer");
+  await generate();
+  expect(screen.getByRole("button", { name: "Passer à 14 km" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Partir du bas de la côte" })).toBeNull();
+});
+
+test("retour sur la page : nom et tracé de la côte gardés", async () => {
+  await open();
+  await search();
+  await impose();
+  await generate();
+  view.unmount();
+  await open("creer");
+  expect(JSON.parse(map().dataset.imposed!)).toMatchObject({ name: "Sentier du Goulot", ref: REF });
+  // une action sur la carte repart de la demande montrée
+  await clickMap(48.71, 6.19);
+  await fireEvent.click(screen.getByRole("menuitem", { name: "Passer par ici" }));
+  expect(viaRows()).toEqual(["Côte : Sentier du Goulot", "1 · Point placé sur la carte"]);
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer la côte" }));
+  await generate();
+  expect(sessionStorage.getItem("parcours.climb")).toBeNull();
+});
+
 test("aucun bouton ni lien « Séance de côtes »", async () => {
   await open();
   await search();

@@ -674,7 +674,7 @@ export type RouteResult = {
   notice: string | null;
   /** Distance à demander (km) quand celle de la demande ne permet pas de passer par tous les points. */
   min_distance_km?: number | null;
-  /** Points ou côte trop loin du départ pour une boucle de 60 km. */
+  /** Points ou côte trop loin du départ pour la distance demandée. */
   too_far?: boolean;
 };
 /** Recherche de parcours ou relevé de côtes, suivie de la même façon. */

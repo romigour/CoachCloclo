@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Direction, LatLon, RouteRequest } from "../../lib/api";
-  import { fmtPoint, requestSummary, type ViaPoint } from "../../lib/parcours";
+  import { fmtPoint, requestSummary, type ImposedClimb, type ViaPoint } from "../../lib/parcours";
   import Icon from "../Icon.svelte";
   import DirectionPicker from "./DirectionPicker.svelte";
   import PlaceSearch from "./PlaceSearch.svelte";
@@ -13,6 +13,7 @@
     dPlus = $bindable(150),
     direction = $bindable(null),
     vias = [],
+    climb = null,
     start,
     end,
     startName = null,
@@ -22,6 +23,7 @@
     onstart,
     onaddvia,
     onremovevia,
+    onremoveclimb,
     onreset,
     ongenerate,
   }: {
@@ -35,6 +37,8 @@
     direction?: Direction | null;
     /** Points de passage, dans l'ordre de saisie. */
     vias?: ViaPoint[];
+    /** Côte à monter, choisie dans « Découvrir les côtes ». */
+    climb?: ImposedClimb | null;
     start: LatLon | null;
     end: LatLon | null;
     /** Nom du lieu choisi dans la recherche ; nul pour un point placé sur la carte. */
@@ -47,6 +51,7 @@
     onstart: (p: LatLon) => void;
     onaddvia: (p: LatLon, name: string) => void;
     onremovevia: (index: number) => void;
+    onremoveclimb?: () => void;
     onreset: () => void;
     ongenerate: (req: RouteRequest) => void;
   } = $props();
@@ -96,6 +101,8 @@
   const pointsOk = $derived(!!start && (loop || !!end));
   const ready = $derived(pointsOk && (!loop || distanceOk) && dPlusOk && !busy);
   const count = $derived(loop ? 5 : 3);
+  /** Des points ou une côte : les points d'intérêt ne sont plus visés, seulement indiqués. */
+  const imposed = $derived(vias.length > 0 || !!climb);
 
   function request(): RouteRequest {
     return {
@@ -106,10 +113,10 @@
       elevation: elevation === "target" ? { mode: "target", d_plus_m: dPlus } : { mode: elevation },
       terrain: { car_free: carFree, forest },
       count,
-      // Avec des points de passage, les points d'intérêt ne sont plus visés, seulement indiqués.
-      pois: loop && (pois || vias.length > 0),
+      pois: loop && (pois || imposed),
       ...(vias.length ? { via: vias.map(({ lat, lon }) => ({ lat, lon })) } : {}),
       ...(loop && direction ? { direction } : {}),
+      ...(climb ? { climb: climb.ref } : {}),
     };
   }
   const summary = $derived.by(() => {
@@ -245,7 +252,7 @@
         {/if}
       </div>
 
-      <ViaList {vias} onadd={onaddvia} onremove={onremovevia} />
+      <ViaList {vias} {climb} onadd={onaddvia} onremove={onremovevia} {onremoveclimb} />
       {#if loop}<DirectionPicker bind:direction />{/if}
     </section>
 
@@ -270,7 +277,9 @@
           <span class="what">
             <label for="parcours-pois">Passer par un point d'intérêt</label>
             <span id="parcours-pois-hint">
-              {vias.length ? "Tes points de passage remplacent les points d'intérêt" : "Un belvédère, un château, une cascade… à aller voir"}
+              {vias.length
+                ? "Tes points de passage remplacent les points d'intérêt"
+                : climb ? "Ta côte remplace les points d'intérêt" : "Un belvédère, un château, une cascade… à aller voir"}
             </span>
           </span>
           <input
@@ -279,8 +288,8 @@
             role="switch"
             class="switch"
             aria-describedby="parcours-pois-hint"
-            checked={pois && !vias.length}
-            disabled={vias.length > 0}
+            checked={pois && !imposed}
+            disabled={imposed}
             onchange={(e) => setPois(e.currentTarget.checked)}
           />
         </div>

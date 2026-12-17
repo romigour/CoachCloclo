@@ -7,7 +7,7 @@
   import { gradeColor } from "../../lib/climbs";
   import {
     alongM, groupPaths, kmMarks, nearestOnLine, pathWeight, pointAt, poiMarkers, ROUTE_COLOR, sectorOutline,
-    type SectorView, type ViaPoint,
+    type ImposedClimb, type SectorView, type ViaPoint,
   } from "../../lib/parcours";
 
   let {
@@ -27,6 +27,7 @@
     climbs = [],
     climb = null,
     circle = null,
+    imposed = null,
     onclimb,
     oncircle,
   }: {
@@ -58,6 +59,8 @@
     climb?: string | null;
     /** Zone de recherche des côtes ; `frame` change quand la vue doit s'y cadrer. */
     circle?: { center: LatLon; radiusKm: number; frame?: string | null } | null;
+    /** Côte que les boucles demandées doivent monter. */
+    imposed?: ImposedClimb | null;
     onclimb?: (id: string) => void;
     /** Repère du centre lâché ailleurs ; absent : il ne se déplace pas. */
     oncircle?: (center: LatLon) => void;
@@ -201,6 +204,16 @@
     }
     if (sector && start && !proposals.length) {
       lib.polygon(sectorOutline(start, sector), { color: green, weight: 2, dashArray: "3 6", fillColor: green, fillOpacity: 0.12, interactive: false }).addTo(layers);
+    }
+
+    if (imposed) {
+      // halo large : la côte se voit encore sous le tracé choisi
+      const color = gradeColor(imposed.grade);
+      lib.polyline(imposed.geometry, { color, weight: 15, opacity: 0.4, interactive: false }).addTo(layers);
+      lib
+        .polyline(imposed.geometry, { color, weight: 5, opacity: 1 })
+        .bindTooltip(text(`Côte : ${imposed.name}`), { sticky: true, direction: "top", offset: [0, -8] })
+        .addTo(layers);
     }
 
     for (const p of proposals) {
@@ -456,13 +469,14 @@
     if (fit) m.fitBounds(bounds, { padding: [12, 12] });
   });
 
-  // Point de passage ajouté hors de la vue (recherche) : départ et points tiennent dans la carte.
+  // Point de passage ajouté (recherche) ou côte choisie hors de la vue : départ, points et côte tiennent dans la carte.
   $effect(() => {
     const m = map;
     const last = vias.at(-1);
-    if (!L || !m || !last || selected || m.getBounds().contains([last.lat, last.lon])) return;
-    const all = [...(start ? [start] : []), ...vias].map((p): [number, number] => [p.lat, p.lon]);
-    m.fitBounds(all, { padding: [48, 48], maxZoom: 15 });
+    const added = [...(last ? [[last.lat, last.lon] as [number, number]] : []), ...(imposed?.geometry ?? [])];
+    if (!L || !m || selected || added.every((p) => m.getBounds().contains(p))) return;
+    const places = [...(start ? [start] : []), ...vias].map((p): [number, number] => [p.lat, p.lon]);
+    m.fitBounds([...places, ...(imposed?.geometry ?? [])], { padding: [48, 48], maxZoom: 15 });
   });
 </script>
 

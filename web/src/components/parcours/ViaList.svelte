@@ -1,16 +1,28 @@
 <script lang="ts">
-  // « Passer par » : points de passage numérotés dans l'ordre de saisie.
+  // « Passer par » : la côte à monter, puis les points de passage numérotés dans l'ordre de saisie.
   import { tick } from "svelte";
   import type { LatLon } from "../../lib/api";
-  import { fmtPoint, VIA_MAX, type ViaPoint } from "../../lib/parcours";
+  import { fmtGrade, fmtLength } from "../../lib/climbs";
+  import { fmtPoint, VIA_MAX, type ImposedClimb, type ViaPoint } from "../../lib/parcours";
   import Icon from "../Icon.svelte";
   import PlaceSearch from "./PlaceSearch.svelte";
 
   let {
     vias,
+    climb = null,
     onadd,
     onremove,
-  }: { vias: ViaPoint[]; onadd: (p: LatLon, name: string) => void; onremove: (index: number) => void } = $props();
+    onremoveclimb,
+  }: {
+    vias: ViaPoint[];
+    /** Côte que le parcours monte en entier ; elle compte comme un point. */
+    climb?: ImposedClimb | null;
+    onadd: (p: LatLon, name: string) => void;
+    onremove: (index: number) => void;
+    onremoveclimb?: () => void;
+  } = $props();
+
+  const full = $derived(vias.length + (climb ? 1 : 0) >= VIA_MAX);
 
   let adding = $state(false);
   let addButton = $state<HTMLButtonElement>();
@@ -34,7 +46,7 @@
 <div class="sub">
   <div class="head">
     <span class="field-label">Passer par</span>
-    {#if vias.length >= VIA_MAX}
+    {#if full}
       <span class="meta">{VIA_MAX} points au plus</span>
     {:else}
       <button type="button" class="small ghost add" aria-expanded={adding} bind:this={addButton} onclick={() => (adding = !adding)}>
@@ -42,14 +54,26 @@
       </button>
     {/if}
   </div>
-  {#if adding && vias.length < VIA_MAX}
+  {#if adding && !full}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div onkeydown={keys}>
       <PlaceSearch label="Rechercher un point de passage" onchoose={choose} focused />
     </div>
   {/if}
-  {#if vias.length}
-    <ul class="plain list">
+  {#if vias.length || climb}
+    <ul class="plain list" aria-label="Passer par">
+      {#if climb}
+        <li>
+          <Icon name="mountain" />
+          <span class="what">
+            <strong>Côte : {climb.name}</strong>
+            <span>{fmtLength(climb.ref.length_m)} · {fmtGrade(climb.grade)}</span>
+          </span>
+          <button type="button" class="square ghost" aria-label="Retirer la côte" title="Retirer la côte" onclick={onremoveclimb}>
+            <Icon name="close" size={16} />
+          </button>
+        </li>
+      {/if}
       {#each vias as p, i (p)}
         <li>
           <Icon name="pin" />
@@ -65,7 +89,7 @@
     </ul>
   {/if}
   <p class="meta">
-    {vias.length
+    {vias.length || climb
       ? "Clique sur la carte pour en ajouter d'autres. L'ordre de passage est choisi pour toi."
       : "Clique sur la carte pour choisir un endroit où passer."}
   </p>

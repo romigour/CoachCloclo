@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
   import {
-    api, type ClimbsRequest, type ClimbsResult, type Direction, type LatLon, type RouteRequest, type RouteResult, type WaysLayer,
+    api, type Climb, type ClimbRef, type ClimbsRequest, type ClimbsResult, type Direction, type LatLon, type RouteRequest, type RouteResult, type WaysLayer,
   } from "../lib/api";
-  import { climbLabels, DEFAULT_FILTERS, pickClimbs, type ClimbSort } from "../lib/climbs";
+  import { climbLabels, climbRef, DEFAULT_FILTERS, pickClimbs, type ClimbSort } from "../lib/climbs";
   import { JobTracker } from "../lib/job.svelte";
   import {
     CLIMB_STEPS, decodeWays, directionTo, DIRECTIONS, distanceM, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary,
-    requestZone, sectorView, stepIndex, STEPS, VIA_MAX, type ViaPoint,
+    requestZone, sectorView, stepIndex, STEPS, VIA_MAX, type ImposedClimb,
+    type ViaPoint,
   } from "../lib/parcours";
   import type { ParcoursTab } from "../lib/parcoursTabs";
   import Icon from "../components/Icon.svelte";
@@ -32,6 +33,8 @@
 
   const START_KEY = "parcours.start";
   const START_NAME_KEY = "parcours.startName";
+  /** Côte de la génération suivie (nom et tracé, que la demande n'a pas), gardée le temps de l'onglet comme elle. */
+  const CLIMB_KEY = "parcours.climb";
 
   function savedStart(): LatLon | null {
     try {
@@ -50,6 +53,22 @@
     }
   }
 
+  function savedClimb(): ImposedClimb | null {
+    try {
+      return JSON.parse(sessionStorage.getItem(CLIMB_KEY) ?? "null");
+    } catch {
+      return null;
+    }
+  }
+  function rememberClimb(climb: ImposedClimb | null) {
+    try {
+      if (climb) sessionStorage.setItem(CLIMB_KEY, JSON.stringify(climb));
+      else sessionStorage.removeItem(CLIMB_KEY);
+    } catch {
+      // stockage indisponible : la côte ne sera plus nommée au retour sur la page
+    }
+  }
+
   let kind = $state<RouteRequest["kind"]>("loop");
   let distance = $state<number | null>(10);
   let elevation = $state<RouteRequest["elevation"]["mode"]>("flat");
@@ -61,6 +80,9 @@
   /** Points de passage et direction : propres à la visite, jamais mémorisés. */
   let vias = $state.raw<ViaPoint[]>([]);
   let direction = $state<Direction | null>(null);
+  /** Côte que le parcours doit monter, une seule à la fois ; elle compte comme un point de passage. */
+  let imposed = $state.raw<ImposedClimb | null>(null);
+  const full = $derived(vias.length + (imposed ? 1 : 0) >= VIA_MAX);
   let selectedId = $state<string | null>(null);
   /** Génération suivie ; sa demande est résumée au-dessus de la progression et des propositions. */
   const loops = new JobTracker<RouteRequest, RouteResult>({
@@ -82,6 +104,8 @@
   let radius = $state(5);
   const found = $derived(survey.job?.status === "done" ? survey.job.result : null);
   const samePlace = (a: LatLon, b: LatLon) => a.lat === b.lat && a.lon === b.lon;
+  const sameClimb = (a: ClimbRef, b: ClimbRef) => samePlace(a.bottom, b.bottom) && samePlace(a.top, b.top) && a.length_m === b.length_m;
+  const SAME_PLACE_M = 50;
   /** Rien à montrer pour ce centre et ce rayon : une recherche est à lancer. */
   const dirty = $derived(
     !found || !center || !survey.request || survey.request.radius_km !== radius || !samePlace(survey.request.center, center),
@@ -139,6 +163,7 @@
   }
   /** Points de passage de la dernière demande avec leurs noms (sans nom au retour sur la page). */
   let lastVias = $state.raw<ViaPoint[]>([]);
+  let lastClimb = $state.raw<ImposedClimb | null>(null);
   /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
   let editing = $state(false);
 
@@ -197,20 +222,20 @@
   /** Ce que montre la carte : la saisie en cours, ou la demande dont on suit ou regarde le résultat. */
   const shown = $derived(
     mode === "form" || !lastRequest
-      ? { kind, distance_km: distance, vias, direction }
-      : { kind: lastRequest.kind, distance_km: lastRequest.distance_km, vias: lastVias, direction: lastRequest.direction },
+      ? { kind, distance_km: distance, vias, direction, climb: imposed }
+      : { kind: lastRequest.kind, distance_km: lastRequest.distance_km, vias: lastVias, direction: lastRequest.direction, climb: lastClimb },
   );
   const shownLoop = $derived(
     shown.kind === "loop" && typeof shown.distance_km === "number" && shown.distance_km >= 3 && shown.distance_km <= 60,
   );
   const zone = $derived(
     shownLoop && start
-      ? requestZone({ start, distance_km: shown.distance_km, via: shown.vias, direction: shown.direction })
+      ? requestZone({ start, distance_km: shown.distance_km, via: shown.vias, direction: shown.direction, climb: shown.climb?.ref })
       : null,
   );
   const sector = $derived(shownLoop ? sectorView(shown.direction, shown.distance_km) : null);
-  /** Points d'intérêt visés par la dernière demande : avec des points de passage, ils sont seulement indiqués. */
-  const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length);
+  /** Points d'intérêt visés par la dernière demande : avec des points de passage ou une côte, ils sont seulement indiqués. */
+  const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length && !lastRequest.climb);
   const conforming = $derived(proposals.filter((p) => p.conforming).length);
   /** Tâche suivie dans l'onglet ouvert. */
   const steps = $derived(discover ? CLIMB_STEPS : STEPS);
@@ -251,7 +276,7 @@
   }
 
   function addVia(p: LatLon, name: string | null = null) {
-    if (vias.length < VIA_MAX) vias = [...vias, { lat: p.lat, lon: p.lon, name }];
+    if (!full) vias = [...vias, { lat: p.lat, lon: p.lon, name }];
   }
 
   // --- clic sur la carte : départ (et arrivée) à poser, puis menu ---
@@ -309,7 +334,7 @@
     if (!start) return [];
     const side = DIRECTIONS.find((d) => d.key === directionTo(start!, mapMenu!.p))!;
     return [
-      { key: "via", label: "Passer par ici", icon: "pin" as const, disabled: vias.length >= VIA_MAX },
+      { key: "via", label: "Passer par ici", icon: "pin" as const, disabled: full },
       { key: "start", label: "Partir d'ici", icon: "locate" as const },
       kind === "loop"
         ? { key: "direction", label: `Aller de ce côté · ${side.label.toLowerCase()}`, icon: "compass" as const }
@@ -335,7 +360,10 @@
     }
     if (key !== "start" && !start) return;
     // De retour sur la page, le formulaire est vide : repartir des points que la carte montre.
-    if (mode === "results" && !vias.length) vias = lastVias;
+    if (mode === "results" && !vias.length && !imposed) {
+      vias = lastVias;
+      imposed = lastClimb;
+    }
     if (key === "via") addVia(p);
     else if (key === "start") setStart(p);
     else if (key === "direction") direction = directionTo(start!, p);
@@ -348,6 +376,7 @@
 
   function reset() {
     vias = [];
+    imposed = null;
     start = null;
     startName = null;
     end = null;
@@ -376,6 +405,28 @@
     generate({ ...lastRequest, distance_km: km });
   }
 
+  /** Bas de la côte demandée, quand elle est trop loin et qu'en partir aiderait (pas s'il est déjà le départ, à 50 m près). */
+  const climbBottom = $derived.by(() => {
+    const bottom = lastRequest?.climb?.bottom;
+    if (!bottom || !job?.result?.too_far) return null;
+    const { start } = lastRequest!;
+    return distanceM([start.lat, start.lon], [bottom.lat, bottom.lon]) > SAME_PLACE_M ? bottom : null;
+  });
+  /** Même demande, en partant du bas de la côte (on s'y rend autrement). */
+  function startFromClimb(bottom: LatLon) {
+    if (!lastRequest) return;
+    setStart(bottom, lastClimb ? `Bas de la côte (${lastClimb.name})` : "Bas de la côte");
+    generate({ ...lastRequest, start: { lat: bottom.lat, lon: bottom.lon } });
+  }
+
+  /** « Boucle qui y passe » : la côte choisie rejoint le formulaire, rien n'est lancé. */
+  function impose(c: Climb) {
+    imposed = { ref: climbRef(c), name: c.name, grade: c.grade, geometry: c.geometry };
+    kind = "loop";
+    editing = true;
+    location.hash = "#/parcours";
+  }
+
   function generate(req: RouteRequest) {
     cacheError = null;
     selectedId = null;
@@ -384,6 +435,9 @@
     pathsOn = false;
     paths = null;
     lastVias = named(req.via);
+    if (!req.climb) lastClimb = null;
+    else if (imposed && sameClimb(imposed.ref, req.climb)) lastClimb = imposed;
+    rememberClimb(lastClimb);
     mapMenu = null;
     void loops.launch(req);
   }
@@ -414,6 +468,7 @@
     }
     loops.resume();
     lastVias = named(loops.request?.via);
+    if (loops.request?.climb) lastClimb = savedClimb();
     survey.resume();
     const last = survey.request;
     if (last) {
@@ -481,6 +536,7 @@
         bind:dPlus
         bind:direction
         {vias}
+        climb={imposed}
         {start}
         end={shownEnd}
         {startName}
@@ -490,6 +546,7 @@
         onstart={(p) => setStart(p)}
         onaddvia={addVia}
         onremovevia={(i) => (vias = vias.filter((_, n) => n !== i))}
+        onremoveclimb={() => (imposed = null)}
         onreset={reset}
         ongenerate={generate}
       />
@@ -560,12 +617,17 @@
           </div>
         {:else}
           <p class="empty-note">{job?.result?.message ?? "Aucune proposition pour cette demande."}</p>
-          {#if lastRequest && job?.result?.min_distance_km}
-            {@const km = job.result.min_distance_km}
-            <button type="button" class="primary retry" onclick={() => retryAt(km)}>
-              Passer à {km.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} km
-            </button>
-          {/if}
+          <div class="retry">
+            {#if lastRequest && job?.result?.min_distance_km}
+              {@const km = job.result.min_distance_km}
+              <button type="button" class="primary" onclick={() => retryAt(km)}>
+                Passer à {km.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} km
+              </button>
+            {/if}
+            {#if climbBottom}
+              <button type="button" class:primary={!job?.result?.min_distance_km} onclick={() => startFromClimb(climbBottom)}>Partir du bas de la côte</button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -579,6 +641,7 @@
         cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
         onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={discover ? null : shownWays}
         climbs={discover ? mapClimbs : NONE} climb={discover ? (climb?.id ?? null) : null} circle={discover ? circle : null}
+        imposed={discover ? null : shown.climb}
         onclimb={(id) => (climbId = id)} oncircle={survey.running ? undefined : (p) => setCenter(p)} />
       {#if pathsAvailable && !discover}
         <div class="paths-ctl">
@@ -605,7 +668,13 @@
     </div>
 
     {#if discover && climb}
-      <ClimbDetail {climb} label={labels.get(climb.id) ?? climb.name} {hoverKm} onhover={hoverAt} />
+      <ClimbDetail {climb} label={labels.get(climb.id) ?? climb.name} {hoverKm} onhover={hoverAt}>
+        {#snippet actions()}
+          {@const blocked = vias.length >= VIA_MAX}
+          <button type="button" class="primary" disabled={blocked} onclick={() => impose(climb)}><Icon name="loop" />Boucle qui y passe</button>
+          {#if blocked}<p class="meta">{VIA_MAX} points de passage au plus : retires-en un</p>{/if}
+        {/snippet}
+      </ClimbDetail>
     {:else if selected && job && !discover}
       <section class="detail" aria-label="Proposition choisie">
         <div class="detail-head">
@@ -673,7 +742,8 @@
   .list-head { display: flex; justify-content: space-between; align-items: baseline; }
   .list-head h2 { font-size: 18px; font-weight: 800; }
   .cards { display: flex; flex-direction: column; gap: 8px; }
-  .retry { align-self: flex-start; }
+  .retry { display: flex; flex-wrap: wrap; gap: 8px; }
+  .retry:empty { display: none; }
   .empty-note { padding: 14px; border-radius: 12px; background: var(--sunken); }
 
   .mapcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }

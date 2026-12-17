@@ -70,8 +70,9 @@ export const fmtLength = (m: number): string => (m < 1000 ? `${Math.round(m)} m`
 export const fmtGrade = (grade: number): string =>
   `${(grade * 100).toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
 
-/** « 1,2 km · +123 m · à 1,8 km ». */
-export const climbFacts = (c: Climb): string => `${fmtLength(c.length_m)} · +${c.up_m} m · à ${fmtTenth(c.distance_km)}`;
+/** « 1,2 km · +123 m · à 1,8 km », sans coupure à l'intérieur d'un fait. */
+export const climbFacts = (c: Climb): string =>
+  [fmtLength(c.length_m), `+${c.up_m} m`, `à ${fmtTenth(c.distance_km)}`].map((x) => x.replaceAll(" ", "\u00a0")).join(" · ");
 
 /** Points de la polyligne SVG d'un mini-profil, du bas (à gauche) au haut. */
 export function miniProfile(c: Climb, width: number, height: number): string {

@@ -92,8 +92,10 @@ test("une couleur par bande de pente", () => {
 });
 
 test("faits d'une côte : longueur, D+, distance au centre", () => {
-  expect(climbFacts(climb({ length_m: 1234, up_m: 123, distance_km: 1.84 }))).toBe("1,2 km · +123 m · à 1,8 km");
-  expect(climbFacts(climb({ length_m: 350, up_m: 40, distance_km: 0.4 }))).toBe("350 m · +40 m · à 0,4 km");
+  // espaces insécables : la ligne se coupe entre deux faits, jamais entre un nombre et son unité
+  const facts = (over: Partial<Climb>) => climbFacts(climb(over)).replaceAll("\u00a0", "_");
+  expect(facts({ length_m: 1234, up_m: 123, distance_km: 1.84 })).toBe("1,2_km · +123_m · à_1,8_km");
+  expect(facts({ length_m: 350, up_m: 40, distance_km: 0.4 })).toBe("350_m · +40_m · à_0,4_km");
 });
 
 test("mini-profil : du bas à gauche au haut à droite, sans trou pour une côte plate ou un seul point", () => {

@@ -209,7 +209,7 @@
     if (imposed) {
       // halo large : la côte se voit encore sous le tracé choisi
       const color = gradeColor(imposed.grade);
-      lib.polyline(imposed.geometry, { color, weight: 15, opacity: 0.4, interactive: false }).addTo(layers);
+      lib.polyline(imposed.geometry, { color, weight: 21, opacity: 0.55, interactive: false }).addTo(layers);
       lib
         .polyline(imposed.geometry, { color, weight: 5, opacity: 1 })
         .bindTooltip(text(`Côte : ${imposed.name}`), { sticky: true, direction: "top", offset: [0, -8] })

@@ -26,6 +26,7 @@ from tests.parcours.helpers import (
     BIG_CENTER,
     CENTER,
     big_grid,
+    climb_along,
     dead_end,
     hills,
     loop_req,
@@ -283,3 +284,98 @@ def test_via_routes_to_a_dead_end():
     vias = find_vias(g, BIG_CENTER, [99], end=end)
     out = via_routes(g, BIG_CENTER, end, a_to_b(g, end), soon(), never, vias)
     assert out and all(99 in nodes_of(g, p, BIG_CENTER) for p, _ in out)
+
+
+# -- côte imposée --------------------------------------------------------------------
+
+# Colonne 6 des collines : 800 m et 120 m de D+ d'un creux à un sommet, à 800 m du centre.
+CLIMB = [grid_node(i, 6) for i in range(10, 15)]
+BOTTOM, TOP = CLIMB[0], CLIMB[-1]
+
+
+def on_climb(start: int, points=(), end: int | None = None):
+    g = hills()
+    climb = climb_along(g, CLIMB)
+    assert climb.up_m > 100
+    return g, climb, find_vias(g, start, points, end, climb)
+
+
+def climb_taken_again(g, climb, path) -> float:
+    """Longueur (m) de la côte parcourue plus d'une fois."""
+    taken = [e for e, _ in path]
+    return sum(g.edges[e].length_m for e, _ in climb.steps if taken.count(e) > 1)
+
+
+def test_shortest_tour_goes_up_the_climb():
+    g, climb, vias = on_climb(CENTER)
+    path, c = shortest_tour(g, CENTER, loop_req(8), vias, soon(), never)
+    assert vias.climbs_it(path) and not c.rejected
+    # 800 m jusqu'au bas, 800 m de côte, 1 600 m en biais par la grille.
+    assert c.distance_km == pytest.approx(3.2, abs=0.05)
+
+
+def test_shortest_tour_does_not_go_down_the_climb_first():
+    start = grid_node(16, 6)  # au-dessus du haut : le plus court serait de descendre la côte
+    g, climb, vias = on_climb(start)
+    path, c = shortest_tour(g, start, loop_req(3), vias, soon(), never)
+    assert vias.climbs_it(path) and not c.rejected
+    assert climb_taken_again(g, climb, path) <= 300
+
+
+def test_tour_with_a_climb_and_a_point():
+    point = grid_node(6, 12)
+    g, climb, vias = on_climb(CENTER, [point])
+    path, c = shortest_tour(g, CENTER, loop_req(8), vias, soon(), never)
+    assert vias.climbs_it(path) and point in nodes_of(g, path, CENTER) and not c.rejected
+
+
+@pytest.mark.parametrize("where", [0, -1, 2], ids=["bas", "haut", "milieu"])
+def test_start_on_the_climb(where):
+    start = CLIMB[where]
+    g, climb, vias = on_climb(start)
+    out = loops(g, start, loop_req(6), vias)
+    assert out
+    for path, c in out:
+        assert vias.climbs_it(path) and not c.rejected
+        assert climb_taken_again(g, climb, path) <= 300
+        assert c.distance_km == pytest.approx(6, rel=0.05)
+
+
+@pytest.mark.parametrize("cells", [[], [(6, 12)]])
+def test_a_loop_exists_at_the_announced_distance_with_a_climb(cells):
+    g, climb, vias = on_climb(CENTER, [grid_node(i, j) for i, j in cells])
+    _, c = shortest_tour(g, CENTER, loop_req(3), vias, soon(), never)
+    req = loop_req(announced_km(c.distance_km))
+    out = loops(g, CENTER, req, vias)
+    assert out
+    for path, c in out:
+        assert visits_all(g, path, CENTER, vias) and not c.rejected
+        assert c.distance_km == pytest.approx(req.distance_km, rel=0.05)
+
+
+def test_free_point_is_never_put_inside_the_climb(monkeypatch):
+    g, climb, vias = on_climb(CENTER)
+    joined = []
+    real = tours._Tours.join
+    monkeypatch.setattr(
+        tours._Tours, "join", lambda self, stops, *a: joined.append(stops) or real(self, stops, *a)
+    )
+    out = loops(g, CENTER, loop_req(10), vias)  # bien plus que le tour : il faut l'allonger
+    assert out and any(len(stops) == 5 for stops in joined)
+    for stops in joined:
+        assert stops[stops.index(BOTTOM) + 1] == TOP
+
+
+def test_overlap_is_wider_when_the_tour_is_tight():
+    _, climb, vias = on_climb(CENTER)
+    assert via_overlap_max(vias) == 0.5
+    assert via_overlap_max(Vias(vias.nodes, vias.forced, climb, tight=True)) == 0.7
+
+
+@pytest.mark.parametrize("end", [grid_node(17, 9), TOP], ids=["ailleurs", "en haut"])
+def test_via_routes_go_up_the_climb(end):
+    g, climb, vias = on_climb(CENTER, end=end)
+    out = via_routes(g, CENTER, end, a_to_b(g, end), soon(), never, vias)
+    assert out
+    for path, c in out:
+        assert vias.climbs_it(path) and nodes_of(g, path, CENTER)[-1] == end and not c.rejected

@@ -19,7 +19,7 @@ import numpy as np
 from coach.parcours.geo import LocalProjection, Sector
 from coach.parcours.graph import Graph
 from coach.parcours.models import DISTANCE_MIN_KM, JobCancelled, RouteRequest
-from coach.parcours.orders import best_orders
+from coach.parcours.orders import best_stops
 from coach.parcours.poi import Poi
 from coach.parcours.search import (
     A_TO_B_OVERLAP_MAX,
@@ -50,8 +50,9 @@ from coach.parcours.trace import DISTANCE_TOL, Step, check
 from coach.parcours.via import Vias
 
 TOUR_ORDERS = 3  # ordres de passage essayés, les plus courts d'abord
-# Dès 3 points, les boucles se ressemblent forcément : on les admet plus proches, comme
-# les variantes d'un aller simple.
+# Dès 3 points, ou quand monter la côte choisie prend l'essentiel de la distance, les
+# boucles se ressemblent forcément : on les admet plus proches, comme les variantes d'un
+# aller simple.
 VIA_OVERLAP_FROM = 3
 VIA_OVERLAP_MAX = 0.7
 ROUND_DOWN = 0.01  # 6,01 km s'annoncent « 6 km », que la tolérance couvre largement
@@ -81,8 +82,8 @@ DETOUR_MIN, DETOUR_MAX = 1.0, 2.5
 
 def via_overlap_max(vias: Vias | None) -> float:
     """Part de longueur que deux boucles proposées peuvent avoir en commun."""
-    many = vias is not None and len(vias.nodes) >= VIA_OVERLAP_FROM
-    return VIA_OVERLAP_MAX if many else LOOP_OVERLAP_MAX
+    alike = vias is not None and (vias.tight or len(vias.nodes) >= VIA_OVERLAP_FROM)
+    return VIA_OVERLAP_MAX if alike else LOOP_OVERLAP_MAX
 
 
 def announced_km(shortest_km: float) -> float:
@@ -129,6 +130,7 @@ class _Tours:
         self.deadline, self.cancelled = deadline, cancelled
         self.nodes = vias.nodes if vias is not None else ()
         self.forced = vias.forced if vias is not None else frozenset()
+        self.climb = vias.climb if vias is not None else None
         self._costs: dict[float, _Dosed] = {}
 
     def late(self) -> bool:
@@ -138,6 +140,10 @@ class _Tours:
 
     def costs(self, taste: float) -> _Dosed:
         return self._costs.setdefault(taste, _Dosed(self.g, taste))
+
+    def climbs(self, a: int, b: int) -> bool:
+        """La liaison de `a` à `b` est-elle la côte choisie ?"""
+        return self.climb is not None and (a, b) == (self.climb.bottom, self.climb.top)
 
     def join(
         self,
@@ -149,9 +155,15 @@ class _Tours:
         """Chemin d'arrêt en arrêt, les tronçons déjà pris étant pénalisés sauf s'il n'y a
         pas d'autre accès ; None sans chemin, ou si le nettoyage fait perdre un point."""
         used = dict(used or {})
+        if self.vias is not None:
+            for e in self.vias.avoid:
+                used[e] = used.get(e, 0.0) + LOOP_REUSE_PENALTY
         p = _params(self.req, *relief, used)
         path: list[Step] = []
         for a, b in zip(stops, stops[1:]):
+            if self.climbs(a, b):
+                path += self.climb.steps
+                continue
             leg = _astar(self.g, a, b, p, self.costs(taste), self.deadline, self.cancelled)
             if leg is None:
                 return None
@@ -169,11 +181,15 @@ class _Tours:
         s'en écartent peu à peu, là où le détour coûte le moins. Les faire l'une après
         l'autre laisserait la première prendre le seul chemin dont la dernière a besoin."""
         pairs = list(zip(stops, stops[1:]))
-        legs: list[list[Step]] = [[] for _ in pairs]
+        legs: list[list[Step]] = [
+            list(self.climb.steps) if self.climbs(a, b) else [] for a, b in pairs
+        ]
         past: dict[int, float] = {}
         shared: set[int] = set()
         for penalty in SHARE_PENALTIES:
             for i, (a, b) in enumerate(pairs):
+                if self.climbs(a, b):
+                    continue  # c'est aux autres liaisons de s'en écarter
                 if legs[i] and not any(e in shared for e, _ in legs[i]):
                     continue  # rien ne la gêne : elle est déjà au plus court
                 if self.late() or time.monotonic() > deadline:
@@ -240,9 +256,10 @@ class _Tours:
     def orders(
         self, dist: dict[tuple[int, int], float], count: int = TOUR_ORDERS
     ) -> list[tuple[float, tuple[int, ...]]]:
-        """(longueur, arrêts du départ à l'arrivée compris), le plus court d'abord."""
-        found = best_orders(dist, self.start, self.nodes, self.end, count)
-        return [(length, (self.start, *order, self.end)) for length, order in found]
+        """(longueur, arrêts du départ à l'arrivée compris), le plus court d'abord. Le bas et
+        le haut de la côte se suivent toujours."""
+        stops = self.vias.stops if self.vias is not None else ()
+        return best_stops(dist, self.start, stops, self.end, count)
 
 
 def shortest_tour(
@@ -398,6 +415,8 @@ class _TourLoops:
         flights: list[np.ndarray] = []
         for length, stops in self.tours.orders(dist):
             for i, (a, b) in enumerate(zip(stops, stops[1:]), 1):
+                if self.tours.climbs(a, b):
+                    continue  # la côte se monte d'une traite
                 places.append((stops, i))
                 rest.append(length - dist[a, b])
                 flights.append(flight(a) + flight(b))

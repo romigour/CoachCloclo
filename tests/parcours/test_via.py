@@ -4,6 +4,7 @@ import pytest
 
 from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
+from coach.parcours.orders import Stop
 from coach.parcours.search import visits_all
 from coach.parcours.trace import SPUR_MAX_M, check
 from coach.parcours.via import Vias, find_vias
@@ -14,6 +15,7 @@ from tests.parcours.helpers import (
     big_column,
     big_grid,
     big_row,
+    climb_along,
     dead_end,
     loop_req,
     walk,
@@ -197,3 +199,77 @@ def test_visits_all():
     assert visits_all(g, path, BIG_CENTER, find_vias(g, BIG_CENTER, [node(15, 20), node(15, 29)]))
     off = find_vias(g, BIG_CENTER, [node(15, 20), node(14, 20)])
     assert not visits_all(g, path, BIG_CENTER, off)
+
+
+# -- côte imposée --------------------------------------------------------------------
+
+
+def test_climb_ends_are_nodes_and_the_climb_is_one_stop():
+    g = big_grid()
+    climb = climb_along(g, big_row(20, 18, 22))
+    v = find_vias(g, BIG_CENTER, [node(10, 10)], climb=climb)
+    assert v.nodes == (node(10, 10), node(20, 18), node(20, 22))
+    assert v.stops == (
+        Stop(node(10, 10), node(10, 10)),
+        Stop(node(20, 18), node(20, 22), climb.length_m),
+    )
+    assert v.climb is climb and v.avoid == {e for e, _ in climb.steps} and not v.forced
+
+
+def test_point_on_the_climb_is_not_another_stop():
+    g = big_grid()
+    points = [node(20, 20), node(20, 18), node(10, 10)]  # au milieu, en bas, ailleurs
+    v = find_vias(g, BIG_CENTER, points, climb=climb_along(g, big_row(20, 18, 22)))
+    assert v.nodes == (node(20, 20), node(20, 18), node(10, 10), node(20, 22))
+    assert [(s.entry, s.exit) for s in v.stops] == [
+        (node(10, 10), node(10, 10)),
+        (node(20, 18), node(20, 22)),
+    ]
+
+
+@pytest.mark.parametrize("end", [0, -1])
+def test_start_at_an_end_of_the_climb_is_not_a_node(end):
+    g = big_grid()
+    nodes = big_row(20, 18, 22)
+    v = find_vias(g, nodes[end], [], climb=climb_along(g, nodes))
+    assert v.nodes == (nodes[-1 - end],)
+    assert [(s.entry, s.exit) for s in v.stops] == [(nodes[0], nodes[-1])]
+
+
+def test_climb_in_a_dead_end_is_forced():
+    g, _ = dead_end(600)
+    climb = climb_along(g, [node(15, 29), 99])
+    v = find_vias(g, BIG_CENTER, [], climb=climb)
+    assert v.forced == {e for e, _ in climb.steps} and v.avoid == frozenset()
+
+
+def test_climbs_it_needs_the_whole_climb_upwards():
+    g = big_grid()
+    up = big_row(20, 18, 22)
+    v = find_vias(g, BIG_CENTER, [], climb=climb_along(g, up))
+
+    def climbs(nodes) -> bool:
+        return v.climbs_it(walk(g, nodes))
+
+    assert climbs(up) and climbs([*big_row(20, 15, 17), *up, *big_row(20, 23, 25)])
+    assert not climbs(up[::-1])
+    assert not climbs(up[:3])
+    # Les deux moitiés, mais séparées par un détour.
+    assert not climbs([*up[:3], node(21, 20), *up[2:]])
+
+
+def test_visits_all_wants_the_climb_too():
+    g = big_grid()
+    up = big_row(20, 18, 22)
+    v = find_vias(g, up[0], [], climb=climb_along(g, up))
+    there_and_back = [*big_column(18, 20, 21), *big_row(21, 19, 22), *up[::-1]]
+    assert not visits_all(g, walk(g, there_and_back), up[0], v)  # les deux bouts, pas la côte
+    assert visits_all(g, walk(g, there_and_back[::-1]), up[0], v)
+
+
+def test_no_climb_changes_nothing():
+    g, _ = dead_end(600)
+    v = find_vias(g, BIG_CENTER, [99, node(10, 10)])
+    assert v == Vias((99, node(10, 10)), v.forced)
+    assert v.stops == (Stop(99, 99), Stop(node(10, 10), node(10, 10)))
+    assert v.climb is None and v.avoid == frozenset() and v.climbs_it([])

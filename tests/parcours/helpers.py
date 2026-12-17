@@ -1,5 +1,6 @@
 """Aides communes aux tests de recherche de boucles."""
 
+from coach.parcours.climbs import Climb
 from coach.parcours.graph import Graph, build_graph
 from coach.parcours.models import ElevationGoal, LatLon, RouteRequest
 from coach.parcours.trace import Check
@@ -73,6 +74,20 @@ def step(g, a: int, b: int):
 
 def walk(g, nodes: list[int]):
     return [step(g, a, b) for a, b in zip(nodes, nodes[1:])]
+
+
+def climb_along(g, nodes: list[int]) -> Climb:
+    """Côte imposée qui suit ces nœuds voisins, du bas vers le haut."""
+    steps = walk(g, nodes)
+    return Climb(
+        bottom=nodes[0],
+        top=nodes[-1],
+        steps=tuple(steps),
+        length_m=sum(g.edges[e].length_m for e, _ in steps),
+        up_m=sum(g.edge_up(e, fwd) for e, fwd in steps),
+        car_free_share=1.0,
+        forest_share=0.0,
+    )
 
 
 def _through(a: int, b: int) -> range:

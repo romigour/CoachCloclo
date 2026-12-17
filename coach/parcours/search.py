@@ -545,8 +545,10 @@ def _nodes(graph: Graph, path: list[Step], start: int) -> list[int]:
 
 
 def visits_all(graph: Graph, path: list[Step], start: int, vias: Vias | None) -> bool:
-    """Le chemin passe-t-il par tous les points imposés ?"""
-    return vias is None or set(vias.nodes) <= set(_nodes(graph, path, start))
+    """Le chemin passe-t-il par tous les points imposés, en montant la côte choisie ?"""
+    return vias is None or (
+        set(vias.nodes) <= set(_nodes(graph, path, start)) and vias.climbs_it(path)
+    )
 
 
 def keeps_side(

@@ -27,10 +27,14 @@
   let at = $state<{ left: number; top: number } | null>(null);
   const buttons = () => [...(el?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
 
-  // Menu entièrement dans la carte : décalé vers la gauche et vers le haut près des bords.
+  /** Le menu part du clic, vers la droite et le bas ; de l'autre côté près d'un bord, et toujours dans la carte.
+   * Le clic reste ainsi à un coin : un double-clic ne choisit rien par mégarde. */
+  function fit(want: number, size: number, room: number): number {
+    const last = room - size - MARGIN;
+    return want <= last ? want : Math.max(MARGIN, Math.min(want - size, last));
+  }
   onMount(() => {
     const box = el?.offsetParent;
-    const fit = (want: number, size: number, room: number) => Math.max(MARGIN, Math.min(want, room - size - MARGIN));
     if (el && box) at = { left: fit(x, el.offsetWidth, box.clientWidth), top: fit(y, el.offsetHeight, box.clientHeight) };
     buttons()[0]?.focus({ preventScroll: true });
   });
@@ -57,7 +61,7 @@
 
 <style>
   .map-menu {
-    position: absolute; z-index: 1000; width: 250px; max-width: calc(100% - 16px); box-sizing: border-box; padding: 8px;
+    position: absolute; z-index: 1000; width: 280px; max-width: calc(100% - 16px); box-sizing: border-box; padding: 8px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.16);
   }
   p { margin: 0; padding: 5px 12px 7px; font-size: 13px; color: var(--muted); }

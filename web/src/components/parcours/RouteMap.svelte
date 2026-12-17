@@ -28,7 +28,7 @@
     end: LatLon | null;
     proposals: RouteProposal[];
     selected: string | null;
-    /** Emprise explorée pour la boucle demandée, dessinée en pointillé tant qu'il n'y a pas de tracé. */
+    /** Emprise explorée pour la boucle demandée, dessinée en pointillé tant qu'il n'y a ni tracé ni côté choisi. */
     zone?: [[number, number], [number, number]] | null;
     /** Points de passage, numérotés dans l'ordre de saisie. */
     vias?: ViaPoint[];
@@ -157,7 +157,7 @@
     layers.clearLayers();
     const green = accent();
 
-    if (zone && !proposals.length) {
+    if (zone && !sector && !proposals.length) {
       lib.rectangle(zone, { color: green, weight: 2, dashArray: "6 6", fillColor: green, fillOpacity: 0.06, interactive: false }).addTo(layers);
     }
     if (sector && start && !proposals.length) {

@@ -118,7 +118,7 @@ def test_roadside_levels_ignores_negative_levels():
 
 
 def test_near_own_ends():
-    lats, lons = zip(*[pt(0, 0), pt(10, 0), pt(20, 0), pt(40, 0), pt(55, 0), pt(0, 100), pt(20, 100)])
+    lats, lons = zip(*[pt(0, 0), pt(10, 0), pt(20, 0), pt(42, 0), pt(55, 0), pt(0, 100), pt(20, 100)])
     got = near_own_ends(np.array(lats), np.array(lons), np.array([0, 5])).tolist()
     assert got == [True, True, False, True, True, True, True]
 

@@ -62,10 +62,11 @@ def test_climb_replaces_an_easier_way_up():
     )
     g = build_graph(osm, ProfileGrid([0, 1500, 2000], [0, 0, 50]))
     req = loop_req(8, d_plus=100).model_copy(update={"terrain": TerrainPrefs(car_free=False)})
-    best = detect_climbs(g)[0]
+    # Route et sentier montent autant : la côte attendue est la plus raide.
+    road = max(detect_climbs(g), key=lambda c: c.grade)
     net = net_of(g, 1, req)
-    [leg] = [x for x in net.legs[best.bottom] if x.b == best.top]
-    assert leg.path == best.steps
+    [leg] = [x for x in net.legs[road.bottom] if x.b == road.top]
+    assert leg.path == road.steps == ((1, True),)
 
 
 def test_legs_are_continuous_and_measured():

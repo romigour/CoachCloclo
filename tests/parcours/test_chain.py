@@ -13,7 +13,13 @@ from coach.parcours.chain import chain_loops
 from coach.parcours.models import JobCancelled
 from coach.parcours.network import add_repeats, build_network
 from coach.parcours.objectives import diverse_order, objective_candidates
-from coach.parcours.search import _reachable, overlap, search_loops, spur_length
+from coach.parcours.search import (
+    LOOP_OVERLAP_MAX,
+    _reachable,
+    overlap,
+    search_loops,
+    spur_length,
+)
 from tests.parcours.factories import grid_node, make_poi
 from tests.parcours.helpers import (
     BIG,
@@ -131,12 +137,15 @@ def test_refused_loop_is_not_tried_again(monkeypatch):
 @pytest.mark.parametrize("target", [900, 1500])
 def test_out_of_reach_target_climbs_like_max(monkeypatch, target):
     """Demande impossible : « au mieux » doit approcher ce que trouve le mode « max », même
-    quand la recherche ne garde que peu de suites (comme en ville)."""
+    quand la recherche ne garde que peu de suites (comme en ville).
+
+    Avec si peu de suites, la part atteinte varie de 0,8 à 1,1 selon le départage des chemins
+    égaux, différent d'une machine à l'autre ; un retard compté en mètres donne au plus 0,5."""
     monkeypatch.setattr(chain, "BEAM", 100)
     g, start = far_hills(2000), grid_node(10, 0)
     best = max(ups(run(g, start, loop_req(10, mode="max")).conforming))
     near = ups(run(g, start, loop_req(10, d_plus=target)).near)
-    assert near and max(near) >= 0.9 * best
+    assert near and max(near) >= 0.7 * best
 
 
 def test_no_near_loops_when_enough_conform():
@@ -199,7 +208,8 @@ def test_fruitless_controls_stop_early(monkeypatch):
 
 
 def test_loops_already_controlled_are_kept_at_the_deadline(monkeypatch):
-    """Échéance passée pendant les premiers contrôles : leurs boucles conformes restent."""
+    """Échéance passée pendant les premiers contrôles : leurs boucles conformes restent, sauf
+    celles qui ressemblent à une autre."""
     g, req = hills(60, 1600), loop_req(8, d_plus=500)
     real, good = chain._Picker._control, []
 
@@ -216,7 +226,9 @@ def test_loops_already_controlled_are_kept_at_the_deadline(monkeypatch):
     net = build_network(g, CENTER, req, time.monotonic() + 30, never, Random(1))
     end = time.monotonic() + 2
     res = chain_loops(g, net, req, {}, [], Random(1), end, never, pool=10)
-    assert good and len(res.conforming) == len(good)
+    kept = [path for path, _ in res.conforming]
+    assert good and kept
+    assert all(any(overlap(g, p, q) > LOOP_OVERLAP_MAX for q in kept) for p, _ in good)
 
 
 def test_past_deadline_returns_quickly():

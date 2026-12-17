@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from coach.parcours.appeal import is_car_free_class
 from coach.parcours.geo import haversine_m
 from coach.parcours.graph import SAMPLE_STEP_M, Edge, Graph
-from coach.parcours.models import JobCancelled
+from coach.parcours.models import ClimbRef, JobCancelled, LatLon
 from coach.parcours.trace import Step
 
 MIN_LENGTH_M = 100.0
@@ -28,6 +28,8 @@ SHARED_MAX = 0.5  # part d'une côte déjà prise par une côte plus haute
 NEAR_STREET_M = 300.0  # voie qui nomme une côte sans nom
 # Un tronçon plus court n'a pas de pente significative.
 _FLAT_UNDER_M = 5.0
+SAME_END_M = 50.0  # écart admis à chaque bout pour retrouver une côte
+SAME_CLIMB_M = 1.0  # écart total sous lequel il est inutile de chercher mieux
 # Le relevé consulte l'annulation toutes les CANCEL_POLL_SEEDS graines.
 CANCEL_POLL_SEEDS = 500
 
@@ -128,6 +130,19 @@ class _Survey:
             steps.pop()
         return steps
 
+    def climb(self, steps: Sequence[Step]) -> Climb:
+        edges = [self.g.edges[eid] for eid, _ in steps]
+        length = sum(e.length_m for e in edges)
+        return Climb(
+            bottom=self.foot(steps[0]),
+            top=self.head(steps[-1]),
+            steps=tuple(steps),
+            length_m=length,
+            up_m=sum(self.g.edge_up(eid, fwd) for eid, fwd in steps),
+            car_free_share=sum(e.length_m for e in edges if is_car_free_class(e)) / length,
+            forest_share=sum(e.length_m * e.forest_share for e in edges) / length,
+        )
+
 
 def detect_climbs(
     graph: Graph, cancelled: Callable[[], bool] = lambda: False
@@ -145,26 +160,52 @@ def detect_climbs(
             raise JobCancelled()
         if seed[0] in used:
             continue
-        steps = survey.grow(seed)
-        edges = [graph.edges[eid] for eid, _ in steps]
-        length = sum(e.length_m for e in edges)
-        up = sum(graph.edge_up(eid, fwd) for eid, fwd in steps)
-        shared = sum(e.length_m for e in edges if e.id in used)
-        if length < MIN_LENGTH_M or up < MIN_GRADE * length or shared > SHARED_MAX * length:
+        c = survey.climb(survey.grow(seed))
+        shared = sum(graph.edges[eid].length_m for eid, _ in c.steps if eid in used)
+        if (
+            c.length_m < MIN_LENGTH_M
+            or c.up_m < MIN_GRADE * c.length_m
+            or shared > SHARED_MAX * c.length_m
+        ):
             continue
-        used.update(e.id for e in edges)
-        found.append(
-            Climb(
-                bottom=survey.foot(steps[0]),
-                top=survey.head(steps[-1]),
-                steps=tuple(steps),
-                length_m=length,
-                up_m=up,
-                car_free_share=sum(e.length_m for e in edges if is_car_free_class(e)) / length,
-                forest_share=sum(e.length_m * e.forest_share for e in edges) / length,
-            )
-        )
+        used.update(eid for eid, _ in c.steps)
+        found.append(c)
     return sorted(found, key=lambda c: (-c.up_m, c.bottom, c.top))
+
+
+def find_climb(
+    graph: Graph, ref: ClimbRef, cancelled: Callable[[], bool] = lambda: False
+) -> Climb | None:
+    """Côte dont les deux bouts sont à SAME_END_M au plus de ceux de `ref`, la plus proche en
+    bouts et en longueur ; None s'il n'y en a pas.
+
+    Chaque graine voisine est prolongée à nouveau, sans tenir compte des autres côtes : le
+    résultat ne dépend donc pas de l'emprise du graphe. Lève JobCancelled si `cancelled()`
+    devient vrai.
+    """
+    survey = _Survey(graph)
+
+    def off(place: LatLon, node: int) -> float:
+        return haversine_m((place.lat, place.lon), graph.nodes[node])
+
+    best: tuple[float, Climb] | None = None
+    for k, seed in enumerate(survey.seeds()):
+        if k % CANCEL_POLL_SEEDS == 0 and cancelled():
+            raise JobCancelled()
+        # Aller du bas à la graine puis au haut en ligne droite est plus court que la côte.
+        crow = off(ref.bottom, survey.foot(seed)) + off(ref.top, survey.head(seed))
+        if crow > ref.length_m + 2 * SAME_END_M:
+            continue
+        c = survey.climb(survey.grow(seed))
+        below, above = off(ref.bottom, c.bottom), off(ref.top, c.top)
+        if max(below, above) > SAME_END_M:
+            continue
+        gap = below + above + abs(c.length_m - ref.length_m)
+        if best is None or gap < best[0]:
+            best = (gap, c)
+        if gap < SAME_CLIMB_M:
+            break
+    return None if best is None else best[1]
 
 
 # -- nom -----------------------------------------------------------------------------

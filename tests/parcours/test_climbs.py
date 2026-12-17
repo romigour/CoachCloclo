@@ -2,15 +2,16 @@
 
 import pytest
 
-from coach.parcours.climbs import Climb, climb_name, detect_climbs
-from coach.parcours.graph import build_graph
-from coach.parcours.models import JobCancelled
+from coach.parcours.climbs import SAME_CLIMB_M, Climb, climb_name, detect_climbs, find_climb
+from coach.parcours.graph import build_graph, snap
+from coach.parcours.models import ClimbRef, JobCancelled, LatLon
 from coach.parcours.osm import OsmData
 from tests.parcours.factories import (
     HillGrid,
     ProfileGrid,
     RampGrid,
     grid_osm,
+    pt,
     straight_osm,
     way,
 )
@@ -161,3 +162,77 @@ def test_unnamed_climb_takes_a_near_street_or_its_length(offset, expected):
         [],
     )
     assert climb_name(*only_climb(osm)) == expected
+
+
+# -- côte retrouvée ----------------------------------------------------------------
+
+
+def ref_of(g, c: Climb, **kw) -> ClimbRef:
+    def at(node):
+        lat, lon = g.nodes[node]
+        return LatLon(lat=lat, lon=lon)
+
+    return ClimbRef(**{"bottom": at(c.bottom), "top": at(c.top), "length_m": c.length_m} | kw)
+
+
+def test_climb_is_found_again_in_a_wider_graph():
+    """D'autres tronçons dans l'emprise, donc d'autres identifiants. La grille a des côtes
+    jumelles, de mêmes bouts et de même longueur à quelques centimètres près : l'une vaut
+    l'autre."""
+    osm = grid_osm()
+    small = build_graph(osm, HillGrid(60, 1600))
+    beside = [way(9000 + i, [9000 + i, 9100 + i], [(-900, 99 * i), (-500, 99 * i)]) for i in range(9)]
+    wide = build_graph(OsmData(beside + osm.ways, osm.forests), HillGrid(60, 1600))
+    climbs = detect_climbs(small)
+    assert len(climbs) >= 10
+    for c in climbs:
+        found = find_climb(wide, ref_of(small, c))
+        assert found is not None
+        assert wide.nodes[found.bottom] == small.nodes[c.bottom]
+        assert wide.nodes[found.top] == small.nodes[c.top]
+        assert found.length_m == pytest.approx(c.length_m, abs=SAME_CLIMB_M)
+        assert found.up_m == pytest.approx(c.up_m)
+
+
+def test_climb_is_found_after_the_start_split_an_edge():
+    g = build_graph(line(0, 300, 600), RampGrid(0.08))
+    [c] = detect_climbs(g)
+    ref = ref_of(g, c)
+    snap(g, pt(130, 5))
+    found = find_climb(g, ref)
+    assert (found.bottom, found.top) == (c.bottom, c.top)
+    assert len(found.steps) == 3 and found.length_m == pytest.approx(c.length_m, abs=2)
+
+
+def test_length_tells_two_climbs_with_the_same_ends_apart():
+    direct = way(1, [1, 2], [(0, 0), (500, 0)])
+    winding = way(2, [1, 3, 2], [(0, 0), (250, 200), (500, 0)])
+    g = build_graph(OsmData([direct, winding], []), RampGrid(0.08))
+    climbs = detect_climbs(g)
+    assert len(climbs) == 2 and len({(c.bottom, c.top) for c in climbs}) == 1
+    for c in climbs:
+        assert find_climb(g, ref_of(g, c)).steps == c.steps
+
+
+def test_ends_must_be_within_fifty_metres():
+    g = build_graph(straight_osm(600), RampGrid(0.08))
+    [c] = detect_climbs(g)
+
+    def moved(x):
+        lat, lon = pt(x, 0)
+        return find_climb(g, ref_of(g, c, bottom=LatLon(lat=lat, lon=lon)))
+
+    assert moved(-45) is not None and moved(-60) is None
+
+
+def test_find_climb_goes_up():
+    g = build_graph(straight_osm(600), RampGrid(0.08))
+    [c] = detect_climbs(g)
+    ref = ref_of(g, c)
+    assert find_climb(g, ref.model_copy(update={"bottom": ref.top, "top": ref.bottom})) is None
+
+
+def test_find_climb_cancelled():
+    g = build_graph(grid_osm(), HillGrid(60, 1600))
+    with pytest.raises(JobCancelled):
+        find_climb(g, ref_of(g, detect_climbs(g)[0]), cancelled=lambda: True)

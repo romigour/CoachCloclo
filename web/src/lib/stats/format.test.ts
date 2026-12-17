@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { fmtClock, fmtMonthShort, fmtMonthTick, fmtPace, parseClock } from "./format";
+import { fmtAlong, fmtClock, fmtMonthShort, fmtMonthTick, fmtPace, parseClock } from "./format";
+
+describe("fmtAlong", () => {
+  it("en mètres sur un profil court, en kilomètres sinon", () => {
+    expect(fmtAlong(0.35, 0.9)).toBe("350 m");
+    expect(fmtAlong(0, 1.99)).toBe("0 m");
+    expect(fmtAlong(1.25, 2)).toBe("1 km");
+    expect(fmtAlong(1.25, 12, 1)).toBe("1,3 km");
+  });
+});
 
 describe("fmtClock", () => {
   it("m:ss sous l'heure, h:mm:ss au-delà", () => {

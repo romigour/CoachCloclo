@@ -41,6 +41,17 @@
   /** La côte choisie (sur la carte) est toujours dans la liste. */
   const count = $derived(Math.max(more?.of === climbs ? more.count : PAGE, Math.ceil((chosenAt + 1) / PAGE) * PAGE));
 
+  // Côte choisie sur la carte : la liste défile jusqu'à elle (pas la page, quand la carte est au-dessus).
+  let rowsEl = $state<HTMLDivElement>();
+  $effect(() => {
+    const row = selected && rowsEl?.querySelector<HTMLElement>("[aria-pressed='true']");
+    const panel = row && row.closest<HTMLElement>("section");
+    if (!row || !panel || panel.scrollHeight <= panel.clientHeight) return;
+    const [r, box] = [row.getBoundingClientRect(), panel.getBoundingClientRect()];
+    if (r.top < box.top) panel.scrollTop += r.top - box.top - 12;
+    else if (r.bottom > box.bottom) panel.scrollTop += r.bottom - box.bottom + 12;
+  });
+
   const WIDTH = 56;
   const HEIGHT = 30;
 </script>
@@ -65,7 +76,7 @@
     </div>
   {/if}
 
-  <div class="rows" role="group" aria-label="Côtes">
+  <div class="rows" role="group" aria-label="Côtes" bind:this={rowsEl}>
     {#each climbs.slice(0, count) as c (c.id)}
       {@const color = gradeColor(c.grade)}
       <button type="button" class="climb" class:selected={c.id === selected} aria-pressed={c.id === selected} onclick={() => onselect(c.id)}>

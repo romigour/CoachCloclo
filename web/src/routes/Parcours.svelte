@@ -11,11 +11,13 @@
   } from "../lib/parcours";
   import type { ParcoursTab } from "../lib/parcoursTabs";
   import Icon from "../components/Icon.svelte";
+  import ClimbDetail from "../components/parcours/ClimbDetail.svelte";
   import ClimbList from "../components/parcours/ClimbList.svelte";
   import ClimbSearch from "../components/parcours/ClimbSearch.svelte";
   import ParcoursTabs from "../components/parcours/ParcoursTabs.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
+  import GradeLegend from "../components/parcours/GradeLegend.svelte";
   import JobProgress from "../components/parcours/JobProgress.svelte";
   import MapMenu from "../components/parcours/MapMenu.svelte";
   import PathsLegend from "../components/parcours/PathsLegend.svelte";
@@ -91,6 +93,13 @@
   let climbId = $state<string | null>(null);
   /** Côte choisie, tant que les filtres la montrent. */
   const climb = $derived(picked.climbs.find((c) => c.id === climbId) ?? null);
+
+  /** Les mêmes côtes que la liste, pour la carte. */
+  const mapClimbs = $derived(
+    picked.climbs.map((c) => ({ id: c.id, name: labels.get(c.id) ?? c.name, grade: c.grade, geometry: c.geometry })),
+  );
+  /** Zone de recherche ; `frame` change à l'arrivée de nouvelles côtes, et la carte s'y cadre. */
+  const circle = $derived(center ? { center, radiusKm: radius, frame: found && survey.job ? survey.job.id : null } : null);
 
   function setCenter(p: LatLon, name: string | null = null) {
     ownCenter = { lat: p.lat, lon: p.lon };
@@ -170,14 +179,16 @@
   const selectedIndex = $derived(proposals.findIndex((p) => p.id === selectedId));
   const selected = $derived(proposals[selectedIndex] ?? null);
   const profile = $derived(selected ? selected.profile.map((p): [number, number] => [p.km, p.ele_m]) : null);
-  // Km survolé (profil ou tracé sur la carte), rattaché à sa proposition : changer de proposition l'efface.
+  /** Tracé dont on voit le profil : la proposition ou la côte choisie. */
+  const traced = $derived(discover ? climb : selected);
+  // Km survolé (profil ou tracé sur la carte), rattaché à son tracé : en changer l'efface.
   let hover = $state<{ id: string; km: number } | null>(null);
-  const hoverKm = $derived(hover && hover.id === selectedId ? hover.km : null);
-  const geometryM = $derived(selected ? lengthM(selected.geometry) : 0);
-  const profileTotalKm = $derived(selected?.profile.at(-1)?.km ?? 0);
+  const hoverKm = $derived(hover && hover.id === traced?.id ? hover.km : null);
+  const geometryM = $derived(traced ? lengthM(traced.geometry) : 0);
+  const profileTotalKm = $derived(traced?.profile.at(-1)?.km ?? 0);
   function hoverAt(km: number | null) {
     // sans profil d'altitude, rien à situer : pas de point
-    hover = km === null || !selectedId || profileTotalKm <= 0 ? null : { id: selectedId, km };
+    hover = km === null || !traced || profileTotalKm <= 0 ? null : { id: traced.id, km };
   }
   const mode = $derived<"form" | "running" | "results">(
     running ? "running" : job?.status === "done" && !editing ? "results" : "form",
@@ -205,7 +216,7 @@
   const steps = $derived(discover ? CLIMB_STEPS : STEPS);
   const step = $derived(Math.max(stepIndex(discover ? survey.job : job, steps), 0));
   const hint = $derived.by(() => {
-    if (discover) return center ? "Clique sur la carte : centrer ici, partir d'ici" : "Clique sur la carte pour placer le centre";
+    if (discover) return center ? "Glisse le repère pour explorer ailleurs" : "Clique sur la carte pour placer le centre";
     if (!start) return "Clique sur la carte pour placer le départ";
     if (kind === "a_to_b" && !end) return "Clique sur la carte pour placer l'arrivée";
     return "Clique sur la carte : passer par là, partir de là…";
@@ -566,13 +577,16 @@
         zone={discover ? null : zone} vias={discover ? NONE : shown.vias} sector={discover ? null : sector}
         onpick={clickMap} onmove={() => (mapMenu = null)} onselect={(id) => (selectedId = id)}
         cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
-        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={discover ? null : shownWays} />
+        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={discover ? null : shownWays}
+        climbs={discover ? mapClimbs : NONE} climb={discover ? (climb?.id ?? null) : null} circle={discover ? circle : null}
+        onclimb={(id) => (climbId = id)} oncircle={survey.running ? undefined : (p) => setCenter(p)} />
       {#if pathsAvailable && !discover}
         <div class="paths-ctl">
           <button type="button" class="paths-toggle" class:on={pathsOn} aria-pressed={pathsOn} onclick={togglePaths}>Chemins</button>
           {#if shownWays}<PathsLegend />{/if}
         </div>
       {/if}
+      {#if discover && mapClimbs.length}<div class="legend"><GradeLegend /></div>{/if}
       {#if mapMenu}
         <div bind:this={mapMenuEl}>
           {#key mapMenu}
@@ -590,7 +604,9 @@
       {/if}
     </div>
 
-    {#if selected && job && !discover}
+    {#if discover && climb}
+      <ClimbDetail {climb} label={labels.get(climb.id) ?? climb.name} {hoverKm} onhover={hoverAt} />
+    {:else if selected && job && !discover}
       <section class="detail" aria-label="Proposition choisie">
         <div class="detail-head">
           <div class="title">
@@ -672,6 +688,7 @@
     background: var(--surface); color: var(--text-2); font-size: 13px; font-weight: 600; box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
   }
   .paths-toggle.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .legend { position: absolute; left: 12px; bottom: 12px; z-index: 900; pointer-events: none; }
   .map-hint {
     position: absolute; top: 12px; left: 60px; max-width: calc(100% - 76px); box-sizing: border-box; z-index: 900; pointer-events: none;
     display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;

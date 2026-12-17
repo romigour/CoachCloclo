@@ -389,6 +389,110 @@ test("« Chemins » n'est plus proposé après une recherche de côtes", async (
   expect(screen.queryByRole("button", { name: "Chemins" })).toBeNull();
 });
 
+// --- carte et fiche ---
+const clickClimb = (id: string) => fireEvent(map(), new CustomEvent("climbclick", { detail: id }));
+const dragCenter = (lat: number, lon: number) => fireEvent(map(), new CustomEvent("circlemove", { detail: { lat, lon } }));
+const circle = () => JSON.parse(map().dataset.circle || "null");
+const card = () => within(screen.getByRole("region", { name: "Côte choisie" }));
+
+test("la carte montre les côtes filtrées, et seulement dans Découvrir", async () => {
+  await open();
+  expect(map().dataset.climbs).toBe("");
+  expect(screen.queryByText("Pente moyenne")).toBeNull();
+  await search();
+  expect(map().dataset.climbs).toBe("Sentier du Goulot");
+  expect(screen.getByText("Pente moyenne")).toBeInTheDocument();
+  await fireEvent.click(filter("Sans voiture"));
+  expect(map().dataset.climbs).toBe("Sentier du Goulot,Grande Rue");
+  await goTo("creer");
+  expect(map().dataset.climbs).toBe("");
+  expect(map().dataset.circle).toBe("");
+  expect(screen.queryByText("Pente moyenne")).toBeNull();
+});
+
+test("la carte montre toutes les côtes filtrées, sous leur nom numéroté, au-delà des 50 de la liste", async () => {
+  climbs = [found(Array.from({ length: 60 }, (_, i) => climb(`c${i}`, { name: "Rue des Prés", distance_km: i / 30 })))];
+  await open();
+  await search();
+  expect(rows()).toHaveLength(50);
+  expect(map().dataset.climbs!.split(",")).toHaveLength(60);
+  expect(map().dataset.climbs).toContain("Rue des Prés (60)");
+  await clickClimb("c59");
+  expect(rows()).toHaveLength(60); // la côte choisie sur la carte est dans la liste
+  expect(row("Rue des Prés (60)")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("cliquer une côte sur la carte la choisit dans la liste et ouvre sa fiche", async () => {
+  await open();
+  await search();
+  expect(screen.queryByRole("region", { name: "Côte choisie" })).toBeNull();
+  await clickClimb("c1");
+  expect(row("Sentier du Goulot")).toHaveAttribute("aria-pressed", "true");
+  expect(map().dataset.climb).toBe("c1");
+  expect(card().getByText("Sentier du Goulot")).toBeInTheDocument();
+  expect(screen.queryByRole("menu")).toBeNull();
+  await fireEvent.click(filter("Gros D+"));
+  await fireEvent.click(filter("Courtes et raides"));
+  await fireEvent.click(filter("Longues"));
+  expect(map().dataset.climb).toBe("");
+  expect(screen.queryByRole("region", { name: "Côte choisie" })).toBeNull();
+});
+
+test("fiche : longueur, D+, pente, part sans voiture et profil", async () => {
+  climbs = [found([climb("c1", { name: "Sentier du Goulot", length_m: 1240, up_m: 123, grade: 0.099, car_free_share: 0.96 })])];
+  await open();
+  await search();
+  await fireEvent.click(row("Sentier du Goulot"));
+  for (const text of ["1,2 km", "123 m", "9,9 %", "96 %"]) expect(card().getByText(text)).toBeInTheDocument();
+  expect(card().getByRole("img", { name: /Profil/ })).toBeInTheDocument();
+  await goTo("creer");
+  expect(screen.queryByRole("region", { name: "Côte choisie" })).toBeNull();
+});
+
+test("le cercle suit le centre et le rayon", async () => {
+  await open();
+  expect(circle()).toMatchObject({ center: HOME, radiusKm: 5 });
+  await setRadius(7);
+  expect(circle()).toMatchObject({ center: HOME, radiusKm: 7 });
+});
+
+test("déplacer le cercle change le centre, pas le départ, sans lancer", async () => {
+  await open();
+  await search();
+  await dragCenter(48.72, 6.15);
+  expect(circle().center).toEqual({ lat: 48.72, lon: 6.15 });
+  expect(center().getByText("Point placé sur la carte")).toBeInTheDocument();
+  expect(JSON.parse(localStorage.getItem("parcours.start")!)).toEqual(HOME);
+  expect(map().dataset.start).toBe(JSON.stringify(HOME));
+  expect(posts(CLIMBS_URL)).toHaveLength(1);
+  expect(names()).toEqual(["Sentier du Goulot"]);
+  expect(searchButton()).toBeEnabled();
+});
+
+test("pendant la recherche, le centre ne bouge pas", async () => {
+  climbs = [running];
+  await open();
+  await search();
+  await dragCenter(48.72, 6.15);
+  await clickMap(48.72, 6.15);
+  expect(circle().center).toEqual(HOME);
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("survol du profil d'une côte : point sur la carte, et l'inverse", async () => {
+  await open();
+  await search();
+  await fireEvent.click(row("Sentier du Goulot"));
+  const chart = () => card().getByRole("img", { name: /Profil/ });
+  await fireEvent(chart(), new CustomEvent("echartaxis", { detail: 0.45 }));
+  // à mi-profil : la moitié du tracé (1 112 m)
+  expect(Number(map().dataset.cursor)).toBeCloseTo(556, 0);
+  await fireEvent(chart(), new CustomEvent("echartaxis", { detail: null }));
+  expect(map().dataset.cursor).toBe("");
+  await fireEvent(map(), new CustomEvent("maphover", { detail: 1112 }));
+  expect(chart().dataset.pointer).toContain('"dataIndex":1');
+});
+
 test("aucun bouton ni lien « Séance de côtes »", async () => {
   await open();
   await search();

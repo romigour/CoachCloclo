@@ -8,6 +8,10 @@ export function fmtNumber(n: number, decimals = 0): string {
   return n.toLocaleString("fr-FR", { minimumFractionDigits: 0, maximumFractionDigits: digits });
 }
 
+/** Position le long d'un profil : en mètres sous 2 km, sinon en kilomètres. */
+export const fmtAlong = (km: number, totalKm: number, decimals = 0): string =>
+  totalKm < 2 ? `${fmtNumber(Math.round(km * 1000))} m` : `${fmtNumber(km, decimals)} km`;
+
 /** « 3 nov. 2026 » (ou sans l'année). */
 export function fmtDay(iso: string, withYear = true): string {
   const [y, m, d] = iso.split("-").map(Number);

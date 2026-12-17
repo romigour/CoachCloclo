@@ -3,7 +3,7 @@
   import type { AidStation, RaceSegment } from "../../lib/api";
   import { themeColors } from "../../lib/stats/echarts";
   import { tooltipTheme } from "../../lib/stats/color";
-  import { fmtNumber } from "../../lib/stats/format";
+  import { fmtAlong, fmtNumber } from "../../lib/stats/format";
 
   let {
     profile,
@@ -41,6 +41,7 @@
 
   const option = $derived.by(() => {
     const c = themeColors();
+    const total = profile?.at(-1)?.[0] ?? 0;
     // montée = teinte forte, descente = teinte claire, plat = sans fond
     const fill: Record<RaceSegment["kind"], string> = { montée: c.zones[3], plat: "transparent", descente: c.zones[1] };
     return {
@@ -50,13 +51,13 @@
         trigger: "axis",
         formatter: (items: { value: [number, number] }[]) => {
           const [km, ele] = items[0]?.value ?? [0, 0];
-          return `${fmtNumber(km, 1)} km<br/>${fmtNumber(ele)} m`;
+          return `${fmtAlong(km, total, 1)}<br/>${fmtNumber(ele)} m`;
         },
       },
       xAxis: {
         type: "value",
         min: 0,
-        axisLabel: { color: c.muted, formatter: (v: number) => `${fmtNumber(v)} km` },
+        axisLabel: { color: c.muted, formatter: (v: number) => fmtAlong(v, total, total < 5 ? 1 : 0) },
         axisLine: { lineStyle: { color: c.border } },
         splitLine: { show: false },
       },

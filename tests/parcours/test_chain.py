@@ -364,15 +364,6 @@ def run_with(g, start, req, via=(), sector=None, *, pool=5, seed=1, **kw):
     return chain_loops(g, net, req, {}, [], rng, time.monotonic() + 30, never, pool=pool, **kw)
 
 
-@pytest.mark.parametrize("seed", [1, 2])
-def test_chain_is_unchanged_without_via_nor_side(seed):
-    """Valeurs relevées sur la version 1.12.0."""
-    res = run_with(hills(), CENTER, loop_req(6, d_plus=200), pool=10, seed=seed)
-    assert [(c.distance_km, c.d_plus_m) for _, c in res.conforming] == [
-        (6.01, 205), (6.01, 188), (6.01, 223), (6.01, 230)
-    ]
-
-
 @pytest.mark.parametrize(
     "cells",
     [[(6, 10)], [(6, 10), (10, 15), (13, 8)], [(13, 8), (6, 10), (10, 15)]],

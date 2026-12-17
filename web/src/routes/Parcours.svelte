@@ -266,6 +266,8 @@
     const p = mapMenu?.p;
     closeMapMenu();
     if (!p || !start) return;
+    // De retour sur la page, le formulaire est vide : repartir des points que la carte montre.
+    if (mode === "results" && !vias.length) vias = lastVias;
     if (key === "via") addVia(p);
     else if (key === "start") setStart(p);
     else if (key === "direction") direction = directionTo(start, p);

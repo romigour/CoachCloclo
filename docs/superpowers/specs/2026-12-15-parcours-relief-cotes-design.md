@@ -202,8 +202,10 @@ En Cible avec au moins une boucle conforme, aucun message.
   sur la fiche mais ne fait pas rejeter la boucle. `check` reçoit donc la liste des points imposés. Partout ailleurs, la
   règle des 10 % s'applique.
 - **Distance trop courte** : avant la recherche, on calcule la boucle la plus courte **que le contrôle accepterait** :
-  meilleur ordre, puis retour par d'autres chemins (les tronçons déjà pris sont pénalisés), sauf les aller-retours admis
-  ci-dessus. Si elle dépasse la distance demandée de plus de 5 %, pas de recherche : « Il faut au moins 14 km pour passer
+  meilleur ordre, toutes les liaisons cherchées ensemble, un tronçon repris coûtant de plus en plus cher, sauf les
+  aller-retours admis ci-dessus. C'est une estimation, trop longue de 4 % au pire sur les essais. Si elle dépasse la
+  distance demandée de plus de 10 %, pas de recherche ; entre 5 et 10 %, la recherche est tentée, et la distance n'est
+  annoncée que si elle ne donne rien : « Il faut au moins 14 km pour passer
   par tes 3 points » et un bouton « Passer à 14 km ». Arrondi au km supérieur si cette boucle y tient à ±5 %, sinon au
   dixième : mesuré, 4,6 km annoncés « 5 km » ne donnaient aucune boucle. Au-delà de 60 km, pas de bouton :
   « Ces points sont trop loin de ton départ pour une boucle ».

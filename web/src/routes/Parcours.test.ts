@@ -1227,6 +1227,24 @@ test("retour sur la page : la carte remontre les points de la demande, pas le fo
   expect(screen.queryByText(/^1 · /)).toBeNull();
 });
 
+test.each([
+  ["Passer par ici", 2],
+  ["Partir d'ici", 1],
+])("retour sur la page : « %s » garde les points que la carte montre", async (action, count) => {
+  const first = render(Parcours);
+  await clickMap(48.84, 2.43);
+  await clickAndChoose(48.86, 2.47, "Passer par ici");
+  await fireEvent.click(generateButton());
+  await flush();
+  first.unmount();
+  render(Parcours);
+  await flush();
+  await clickAndChoose(48.87, 2.4, action);
+  const shown = JSON.parse(map().dataset.vias!);
+  expect(shown).toHaveLength(count);
+  expect(shown[0]).toEqual({ lat: 48.86, lon: 2.47, name: null });
+});
+
 test("distance trop courte : « Passer à 14 km » relance à 14 km", async () => {
   const short = done([], "Il faut au moins 14 km pour passer par tes 2 points");
   short.result!.min_distance_km = 14;

@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable
+from random import Random
 
 import numpy as np
 
@@ -221,16 +222,25 @@ def grid_osm(
     n: int = 20,
     step_m: float = 200,
     tags: Callable[[str, int], dict[str, str] | None] | None = None,
+    wobble: int | None = None,
 ) -> OsmData:
     """Grille n × n de pas `step_m` : un way par rangée (« row », i) et par colonne
-    (« col », j) ; `tags(kind, index)` donne leurs tags (chemin par défaut)."""
+    (« col », j) ; `tags(kind, index)` donne leurs tags (chemin par défaut). `wobble` :
+    graine qui décale chaque nœud d'un mètre au plus, pour des grilles à peine différentes."""
+    rng = Random(wobble)
+    shift = 0.0 if wobble is None else 1.0
+    at = {
+        (i, j): (j * step_m + rng.uniform(-shift, shift), i * step_m + rng.uniform(-shift, shift))
+        for i in range(n)
+        for j in range(n)
+    }
     ways = []
     for i in range(n):
         ways.append(
             way(
                 1 + i,
                 [grid_node(i, j, n) for j in range(n)],
-                [(j * step_m, i * step_m) for j in range(n)],
+                [at[i, j] for j in range(n)],
                 tags("row", i) if tags else None,
             )
         )
@@ -239,7 +249,7 @@ def grid_osm(
             way(
                 1 + n + j,
                 [grid_node(i, j, n) for i in range(n)],
-                [(j * step_m, i * step_m) for i in range(n)],
+                [at[i, j] for i in range(n)],
                 tags("col", j) if tags else None,
             )
         )

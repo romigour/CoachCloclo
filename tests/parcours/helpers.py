@@ -78,9 +78,9 @@ def hills(amplitude: float = 60, wavelength_m: float = 1600) -> Graph:
     return build_graph(grid_osm(), HillGrid(amplitude, wavelength_m))
 
 
-def far_hills(edge_m: float = 1600, amplitude: float = 60) -> Graph:
+def far_hills(edge_m: float = 1600, amplitude: float = 60, wobble: int | None = None) -> Graph:
     """Plaine autour du bord ouest de la grille, collines à partir de `edge_m`."""
-    return build_graph(grid_osm(), FarHills(edge_m, amplitude, 1600))
+    return build_graph(grid_osm(wobble=wobble), FarHills(edge_m, amplitude, 1600))
 
 
 def foothill(trail_m: float, climb_tags: dict[str, str] | None = None) -> Graph:

@@ -76,11 +76,19 @@ def test_loops_come_close_to_the_target(height, km, target):
 @pytest.mark.parametrize(("beam", "km", "target"), [(200, 8, 250), (100, 10, 450)])
 def test_flat_way_home_is_counted(monkeypatch, beam, km, target):
     """Départ en plaine, collines à 2 km : le retour plat est prévu dès les montées, même
-    quand la recherche ne garde que peu de suites (comme en ville)."""
+    quand la recherche ne garde que peu de suites (comme en ville).
+
+    Mesuré sur plusieurs grilles à peine différentes : deux côtes de mêmes bouts ont le même
+    D+, au dernier bit près, et leur ordre change d'une machine à l'autre. Sur une seule
+    grille, l'écart dépendrait de ce départage."""
     monkeypatch.setattr(chain, "BEAM", beam)
-    res = run(far_hills(2000), grid_node(10, 0), loop_req(km, d_plus=target), pool=5)
-    found = ups(res.conforming)
-    assert len(found) >= 2
+    req, grids = loop_req(km, d_plus=target), 8
+    found = [
+        up
+        for seed in range(grids)
+        for up in ups(run(far_hills(2000, wobble=seed), grid_node(10, 0), req, pool=5).conforming)
+    ]
+    assert len(found) >= 2 * grids
     assert median(abs(up - target) for up in found) <= 0.05 * target
 
 

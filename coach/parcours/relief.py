@@ -42,7 +42,8 @@ from coach.parcours.via import Vias
 SEARCH_LIMIT_S = 11.5
 # Parts de ce temps au bout desquelles chaque étape s'arrête ; la dernière prend le reste.
 NETWORK_UNTIL = 0.5
-TOUR_FROM = 8 / 12  # enchaînement par des points ou vers un côté : 2 s restent aux tours
+TOUR_FROM = 9 / 12  # enchaînement par des points ou vers un côté : 1 s reste aux tours…
+FLAT_TOUR_FROM = 8 / 12  # …et 3 s en Plat, où ils réussissent mieux
 CIRCLE_UNTIL = 10 / 12  # enchaînement, puis cercle : 2 s restent aux montées refaites
 FLAT_CIRCLE_UNTIL = 11 / 12  # en Plat, aucune montée refaite
 STEP_MIN_S = 0.5  # un recours ne commence pas avec moins de temps
@@ -152,7 +153,10 @@ def find_loops(
         graph, start, req, begin + NETWORK_UNTIL * total, cancelled, rng, list(targets),
         vias=vias, sector=sector,
     )
-    until = begin + (TOUR_FROM if imposed else CIRCLE_UNTIL) * total
+    share = CIRCLE_UNTIL
+    if imposed:
+        share = FLAT_TOUR_FROM if mode == "flat" else TOUR_FROM
+    until = begin + share * total
     found = chain_loops(graph, net, req, targets, pois, rng, until, cancelled, pool=pool)
     good, spare = list(found.conforming), list(found.near)
 

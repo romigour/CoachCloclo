@@ -249,12 +249,14 @@ def test_tours_complete_a_short_chain(monkeypatch):
     assert len(steps.tours["kept"]) == 1 and steps.tours["want"] == 3
 
 
-def test_tours_have_their_share_of_the_time(monkeypatch):
+@pytest.mark.parametrize(("goal", "chain", "tours"), [({"d_plus": 100}, 3, 2), ({"mode": "flat"}, 4, 1)])
+def test_tours_have_their_share_of_the_time(monkeypatch, goal, chain, tours):
+    """Secondes laissées après l'enchaînement, puis après les tours, sur 12."""
     steps = Steps(monkeypatch)
     end = time.monotonic() + 12
-    find_loops(hills(), CENTER, loop_req(6, d_plus=100), end, never, Random(1), vias=VIAS)
-    assert steps.deadlines["chain"] == pytest.approx(end - 4, abs=0.2)
-    assert steps.deadlines["tours"] == pytest.approx(end - 2, abs=0.2)
+    find_loops(hills(), CENTER, loop_req(6, **goal), end, never, Random(1), vias=VIAS)
+    assert steps.deadlines["chain"] == pytest.approx(end - chain, abs=0.2)
+    assert steps.deadlines["tours"] == pytest.approx(end - tours, abs=0.2)
 
 
 def test_tours_off_tolerance_fill_up_to_three(monkeypatch):

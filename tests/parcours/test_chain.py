@@ -5,6 +5,7 @@ import time
 from itertools import combinations
 from random import Random
 from statistics import median
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,6 +233,30 @@ def test_loops_already_controlled_are_kept_at_the_deadline(monkeypatch):
     kept = [path for path, _ in res.conforming]
     assert good and kept
     assert all(any(overlap(g, p, q) > LOOP_OVERLAP_MAX for q in kept) for p, _ in good)
+
+
+@pytest.mark.parametrize(("per_round", "rounds"), [(1, 60), (0, 80)])
+def test_chaining_goes_on_while_few_loops_are_closed(monkeypatch, per_round, rounds):
+    """60 % du temps pour enchaîner, 80 % si presque rien n'est encore fermé."""
+    now, done = [0.0], []
+
+    def extend(self, chains):
+        now[0] += 1
+        done.append(now[0])
+        self.loops += [SimpleNamespace(goal=None)] * per_round
+        return chains
+
+    g = hills(60, 1600)
+    req = loop_req(8, d_plus=500)
+    net = build_network(g, CENTER, req, time.monotonic() + 30, never, Random(1))
+    monkeypatch.setattr(chain, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(chain._Beam, "_extend", extend)
+    monkeypatch.setattr(chain._Beam, "_close", lambda self, chain: None)
+    monkeypatch.setattr(chain, "_Picker", lambda *a: SimpleNamespace(
+        retained=[], pick=lambda loops, end: None, pick_near=lambda loops: None, result=list
+    ))
+    chain_loops(g, net, req, {}, [], Random(1), 100.0, never, pool=10)
+    assert len(done) == rounds
 
 
 def test_past_deadline_returns_quickly():

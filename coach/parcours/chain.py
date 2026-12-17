@@ -42,6 +42,9 @@ BRANCH_SHARE = 1 / 24  # au plus par couple de premiers points
 OBJECTIVE_SHARE = 0.5  # au plus pour les suites qui passent par un objectif…
 PER_OBJECTIVE_SHARE = 0.2  # …dont au plus pour un même objectif
 BEAM_TIME_SHARE = 0.6
+# Trop peu de boucles fermées à ce moment : on prolonge, car il y en aura peu à contrôler.
+# (Des points imposés au milieu de liaisons courtes demandent quinze tours et plus.)
+BEAM_TIME_MAX = 0.8
 # Marge interne sur la longueur estimée (le contrôle accepte ±5 % sur la trace).
 LENGTH_TOL = 0.045
 LENGTH_MAX = 1.08  # suite et retour, en part de la distance (allers-retours non retirés)
@@ -238,8 +241,11 @@ class _Legs:
 
 class _Beam:
     def __init__(self, net: Network, legs: _Legs, req: RouteRequest, rng: random.Random,
-                 deadline: float, cancelled: Callable[[], bool], redo: bool):
+                 deadline: float, cancelled: Callable[[], bool], redo: bool,
+                 last: float = 0.0, enough: int = 0):
+        """Arrêt à `deadline`, ou à `last` tant que moins de `enough` boucles sont fermées."""
         self.net, self.legs, self.req = net, legs, req
+        self.last, self.enough = last, enough
         self.deadline, self.cancelled, self.redo = deadline, cancelled, redo
         self.noise = np.random.default_rng(rng.getrandbits(64))
         self.goal_m = req.distance_km * 1000
@@ -374,7 +380,9 @@ class _Beam:
 
     def run(self) -> list[_Loop]:
         chains = [_Chain((), frozenset())]
-        while chains and time.monotonic() < self.deadline:
+        while chains and time.monotonic() < (
+            self.deadline if len(self.loops) >= self.enough else max(self.last, self.deadline)
+        ):
             chains = self._extend(chains)
             for chain in chains:
                 self._close(chain)
@@ -649,7 +657,10 @@ def chain_loops(
         raise JobCancelled()
     now = time.monotonic()
     legs = _Legs(graph, net, redo, targets)
-    beam = _Beam(net, legs, req, rng, now + BEAM_TIME_SHARE * (deadline - now), cancelled, redo)
+    beam = _Beam(
+        net, legs, req, rng, now + BEAM_TIME_SHARE * (deadline - now), cancelled, redo,
+        last=now + BEAM_TIME_MAX * (deadline - now), enough=pool,
+    )
     loops = beam.run()
     picker = _Picker(graph, net, req, targets, pois, deadline, cancelled, redo, pool, kept)
     with_goal = [x for x in loops if x.goal is not None]

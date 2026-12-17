@@ -58,6 +58,12 @@ Les boucles sont construites à partir du relief : l'application repère les cô
 - une même montée peut être faite deux fois, en redescendant par un autre chemin. La fiche l'indique (« Montée de Chemin d'Abron faite 2 fois ») et ces boucles passent après les autres ;
 - si aucune boucle n'atteint le D+, les plus proches sont proposées « Hors tolérance », avec un avis du type « 800 m visés : 640 m au mieux depuis ce départ ». C'est le meilleur résultat trouvé, pas un maximum prouvé.
 
+**Passer par des endroits choisis.** Une fois le départ placé, un clic sur la carte ouvre un menu : « Passer par ici », « Partir d'ici », et « Aller de ce côté » (boucle) ou « Arriver ici » (aller simple). Les points de passage, 10 au plus, s'ajoutent aussi par la recherche de lieu, dans « Passer par ». Toutes les propositions passent par tous les points ; l'application choisit l'ordre. Un point s'accroche au chemin le plus proche relié au départ, à 300 m au plus. Si la distance demandée est trop courte, l'application donne celle qu'il faut (« Il faut au moins 14 km pour passer par tes 3 points ») et un bouton relance la recherche à cette distance. Tes points remplacent les points d'intérêt, qui restent indiqués sur les fiches.
+
+**Partir d'un côté.** « Direction » fait partir la boucle vers l'un des huit points cardinaux : son point le plus éloigné est à 60° au plus de la direction choisie. Si tu poses aussi un point d'un autre côté, c'est le point qui l'emporte.
+
+Les points et la direction ne sont pas gardés d'une visite à l'autre.
+
 La dernière zone calculée reste en mémoire 15 minutes : relancer une demande au même endroit est plus rapide.
 
 Aucune donnée n'est fournie avec l'application : les cartes (OpenStreetMap, via Overpass) et les altitudes (tuiles Tilezen) d'une zone sont téléchargées à la demande, puis gardées dans le dossier de données, sous `parcours/`. Le premier téléchargement d'une zone peut prendre une à deux minutes ; ensuite elle est relue depuis le disque et fonctionne hors ligne. Une boucle de 10 à 20 km se génère en quelques secondes ; une très grande boucle en ville dense (60 km autour de Vincennes, 440 000 voies) prend environ 40 s et 3,5 Go de mémoire. Le bouton « Vider le cache des zones » supprime ces fichiers. Les cartes affichent la mention « © contributeurs OpenStreetMap », obligatoire d'après la licence ODbL.

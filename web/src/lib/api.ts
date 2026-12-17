@@ -615,7 +615,31 @@ export type RouteRequest = {
   via?: LatLon[];
   /** Boucle : côté où elle part ; ignoré en A→B. */
   direction?: Direction | null;
+  /** Côte à monter en entier, du bas vers le haut ; compte comme un point de passage. */
+  climb?: ClimbRef | null;
 };
+/** Côte désignée au serveur, qui la retrouve par ses bouts et sa longueur. */
+export type ClimbRef = { bottom: LatLon; top: LatLon; length_m: number };
+/** Côtes dont le bas est à `radius_km` au plus du centre (2 à 10). */
+export type ClimbsRequest = { center: LatLon; radius_km: number };
+export type Climb = {
+  id: string;
+  name: string;
+  length_m: number;
+  up_m: number;
+  /** Pente moyenne et parts de 0 à 1. */
+  grade: number;
+  car_free_share: number;
+  forest_share: number;
+  /** Du bas au centre de la recherche, à vol d'oiseau. */
+  distance_km: number;
+  bottom: LatLon;
+  top: LatLon;
+  /** Points (lat, lon), du bas vers le haut. */
+  geometry: [number, number][];
+  profile: { km: number; ele_m: number }[];
+};
+export type ClimbsResult = { climbs: Climb[]; message: string | null };
 /** Point d'intérêt vu en chemin ou objectif de la boucle. */
 export type RoutePoi = { name: string; category: string; label: string; lat: number; lon: number; km: number; objective: boolean };
 export type RouteProposal = {
@@ -650,15 +674,19 @@ export type RouteResult = {
   notice: string | null;
   /** Distance à demander (km) quand celle de la demande ne permet pas de passer par tous les points. */
   min_distance_km?: number | null;
+  /** Points ou côte trop loin du départ pour une boucle de 60 km. */
+  too_far?: boolean;
 };
-export type JobState = {
+/** Recherche de parcours ou relevé de côtes, suivie de la même façon. */
+export type JobState<R = RouteResult> = {
   id: string;
+  kind?: "routes" | "climbs";
   status: "running" | "done" | "error" | "cancelled";
-  stage: "zone" | "graphe" | "recherche" | null;
+  stage: "zone" | "graphe" | "recherche" | "cotes" | null;
   /** Progression du téléchargement pendant l'étape « zone » (« Téléchargement des chemins (2/6) »). */
   detail: string | null;
   error: string | null;
-  result: RouteResult | null;
+  result: R | null;
   /** Couche des chemins disponible pour ce job (graphe construit, dernier job). */
   ways: boolean;
 };
@@ -912,7 +940,8 @@ const rawApi = {
   resumeInjury: (id: number, date: string) => post<EventResult>(`/events/${id}/resume`, { date }),
   importHistory: () => post<{ status: string }>("/history/import"),
   parcoursStart: (req: RouteRequest) => post<{ id: string }>("/parcours/jobs", req),
-  parcoursState: (id: string) => get<JobState>(`/parcours/jobs/${encodeURIComponent(id)}`),
+  parcoursClimbs: (req: ClimbsRequest) => post<{ id: string }>("/parcours/climbs", req),
+  parcoursState: <R = RouteResult>(id: string) => get<JobState<R>>(`/parcours/jobs/${encodeURIComponent(id)}`),
   parcoursWays: (id: string) => get<WaysPayload>(`/parcours/jobs/${encodeURIComponent(id)}/ways`),
   /** Adresse de téléchargement (lien simple, GET). */
   parcoursGpxUrl: (jobId: string, pid: string) =>

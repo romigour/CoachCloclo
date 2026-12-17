@@ -3,7 +3,7 @@ import type { PathSection, RoutePoi, RouteProposal, RouteRequest } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
   decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, repeatLine, requestSummary,
-  directionTo, DIRECTIONS, requestZone, sectorOutline,
+  CLIMB_STEPS, directionTo, DIRECTIONS, requestZone, sectorOutline, STAGES, STEPS,
   ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
@@ -186,6 +186,10 @@ test("résumé de la demande : direction et points de passage", () => {
   expect(requestSummary({ ...loop, direction: "e", via: [] }).detail).toBe(
     "D+ 600 m visés · vers l'est · sans voiture · par un point d'intérêt",
   );
+  // La côte choisie remplace elle aussi les points d'intérêt.
+  const climb = { bottom: p, top: p, length_m: 900 };
+  expect(requestSummary({ ...loop, climb }).detail).toBe("D+ 600 m visés · 1 côte · sans voiture");
+  expect(requestSummary({ ...loop, climb, via: [p, p] }).detail).toBe("D+ 600 m visés · 1 côte · 2 points · sans voiture");
   // Aller simple : les points comptent, la direction est ignorée.
   const aToB: RouteRequest = { ...loop, kind: "a_to_b", end: p, distance_km: null, elevation: { mode: "flat" } };
   expect(requestSummary({ ...aToB, direction: "e", via: [p] }).detail).toBe("plat · 1 point · sans voiture");
@@ -224,6 +228,8 @@ test("requestZone : mêmes emprises que le serveur", () => {
   close(requestZone({ start: C, distance_km: 20, direction: "ne" }), [5.66, 5.66, 5, 5]);
   close(requestZone({ start: C, distance_km: 20, direction: "so" }), [5, 5, 5.66, 5.66]);
   close(requestZone({ start: C, distance_km: 4, direction: "n" }), [3, 3, 3, 3]);
+  const climb = { bottom: at(5, 0), top: at(6, 4), length_m: 1200 };
+  close(requestZone({ start: C, distance_km: 6, climb }), [6, 8, 3, 3]);
 });
 
 test("sectorOutline : part du départ, 60° de chaque côté, au rayon demandé", () => {
@@ -233,4 +239,11 @@ test("sectorOutline : part du départ, 60° de chaque côté, au rayon demandé"
   for (const p of arc) expect(distanceM([45, 5], p) / 1000).toBeCloseTo(8, 1);
   expect(bearing([45, 5], arc[0])).toBeCloseTo(255, 0);
   expect(bearing([45, 5], arc[arc.length - 1])).toBeCloseTo(15, 0);
+});
+
+test("étapes d'une recherche de côtes", () => {
+  expect(CLIMB_STEPS.map((x) => x.key)).toEqual(["zone", "graphe", "cotes"]);
+  expect(CLIMB_STEPS.at(-1)!.todo).toBe("Relevé des côtes");
+  expect(STAGES.cotes).toBe("Relevé des côtes…");
+  for (const s of [...STEPS, ...CLIMB_STEPS]) expect(STAGES[s.key]).toBeTruthy();
 });

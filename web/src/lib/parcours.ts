@@ -1,4 +1,4 @@
-import type { CostClass, Direction, JobState, LatLon, PathSection, RouteProposal, RouteRequest, WaysLayer, WaysPayload } from "./api";
+import type { ClimbRef, CostClass, Direction, JobState, LatLon, PathSection, RouteProposal, RouteRequest, WaysLayer, WaysPayload } from "./api";
 
 /** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
 export const ROUTE_COLOR = "#e2571e";
@@ -68,16 +68,26 @@ export function pathWeight(zoom: number): number {
   return 1.5 + t * 2.5;
 }
 
-/** Étapes d'une génération, dans l'ordre : libellé une fois faite, et avant. */
-export const STEPS: { key: NonNullable<JobState["stage"]>; done: string; todo: string }[] = [
+type Step = { key: NonNullable<JobState["stage"]>; done: string; todo: string };
+const OPENING: Step[] = [
   { key: "zone", done: "Zone téléchargée", todo: "Téléchargement de la zone" },
   { key: "graphe", done: "Graphe construit", todo: "Construction du graphe" },
-  { key: "recherche", done: "Parcours trouvés", todo: "Recherche des parcours" },
 ];
+/** Étapes d'une génération, dans l'ordre : libellé une fois faite, et avant. */
+export const STEPS: Step[] = [...OPENING, { key: "recherche", done: "Parcours trouvés", todo: "Recherche des parcours" }];
+/** Étapes d'une recherche de côtes. */
+export const CLIMB_STEPS: Step[] = [...OPENING, { key: "cotes", done: "Côtes relevées", todo: "Relevé des côtes" }];
+
+/** Rang de l'étape en cours ; -1 tant qu'aucune n'a commencé. */
+export function stepIndex(job: JobState<unknown> | null, steps: Step[]): number {
+  return job?.status === "running" ? steps.findIndex((s) => s.key === job.stage) : -1;
+}
 
 /** Point de passage : son nom s'il vient de la recherche de lieu, nul s'il est placé sur la carte. */
 export type ViaPoint = LatLon & { name: string | null };
-/** Miroir de `VIA_MAX` (coach/parcours/models.py). */
+/** Côte que la boucle doit monter, avec ce qu'il faut pour l'afficher. */
+export type ImposedClimb = { ref: ClimbRef; name: string; grade: number; geometry: [number, number][] };
+/** Miroir de `VIA_MAX` (coach/parcours/models.py), côte comprise. */
 export const VIA_MAX = 10;
 
 /** Directions d'une boucle, dans le sens horaire ; caps en degrés (miroir de `BEARINGS`, coach/parcours/geo.py). */
@@ -117,12 +127,13 @@ export function requestSummary(req: RouteRequest): { title: string; detail: stri
   const parts = [e.mode === "flat" ? "plat" : e.mode === "max" ? "dénivelé max" : `D+ ${e.d_plus_m ?? 0} m visés`];
   const toward = req.kind === "loop" ? DIRECTIONS.find((d) => d.key === req.direction)?.toward : undefined;
   if (toward) parts.push(toward);
+  if (req.climb) parts.push("1 côte");
   const points = req.via?.length ?? 0;
   if (points) parts.push(`${points} point${points > 1 ? "s" : ""}`);
   if (req.terrain.car_free) parts.push("sans voiture");
   if (req.terrain.forest) parts.push("forêt");
-  // ignoré en A→B, et remplacé par les points de passage
-  if (req.kind === "loop" && req.pois && !points) parts.push("par un point d'intérêt");
+  // ignoré en A→B, et remplacé par les points de passage et la côte
+  if (req.kind === "loop" && req.pois && !points && !req.climb) parts.push("par un point d'intérêt");
   return { title, detail: parts.join(" · ") };
 }
 
@@ -151,7 +162,7 @@ export function sectorOutline(start: LatLon, { bearing: middle, radiusKm }: Sect
 }
 
 /** Emprise chargée pour une boucle : miroir de `request_bbox` (coach/parcours/zone.py). */
-export function requestZone(req: Pick<RouteRequest, "start" | "distance_km" | "via" | "direction">): Zone {
+export function requestZone(req: Pick<RouteRequest, "start" | "distance_km" | "via" | "direction" | "climb">): Zone {
   const { lat, lon } = req.start;
   const km = req.distance_km ?? 0;
   const half = Math.min(Math.max(km / 2, 6), 30) / 2;
@@ -163,8 +174,9 @@ export function requestZone(req: Pick<RouteRequest, "start" | "distance_km" | "v
     lats.push(lat + dLat(DIRECTION_REACH * km * Math.cos(rad)));
     lons.push(lon + dLon(DIRECTION_REACH * km * Math.sin(rad), lat));
   }
-  if (req.via?.length) {
-    const points = [req.start, ...req.via];
+  const places = [...(req.via ?? []), ...(req.climb ? [req.climb.bottom, req.climb.top] : [])];
+  if (places.length) {
+    const points = [req.start, ...places];
     const south = Math.min(...points.map((p) => p.lat));
     const north = Math.max(...points.map((p) => p.lat));
     const dy = dLat(VIA_MARGIN_KM);
@@ -233,6 +245,7 @@ export const STAGES: Record<NonNullable<JobState["stage"]>, string> = {
   zone: "Téléchargement de la zone…",
   graphe: "Construction du graphe…",
   recherche: "Recherche des parcours…",
+  cotes: "Relevé des côtes…",
 };
 
 /** Distance en mètres entre deux points (haversine). */

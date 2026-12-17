@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { api, ApiError, type Direction, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
+  import { api, type Direction, type LatLon, type RouteRequest, type RouteResult, type WaysLayer } from "../lib/api";
+  import { JobTracker } from "../lib/job.svelte";
   import {
     decodeWays, directionTo, DIRECTIONS, distanceM, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary,
-    requestZone, sectorView, STAGES, STEPS, VIA_MAX, type ViaPoint,
+    requestZone, sectorView, stepIndex, STEPS, VIA_MAX, type ViaPoint,
   } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
+  import JobProgress from "../components/parcours/JobProgress.svelte";
   import MapMenu from "../components/parcours/MapMenu.svelte";
   import PathsLegend from "../components/parcours/PathsLegend.svelte";
   import ProposalCard from "../components/parcours/ProposalCard.svelte";
@@ -17,40 +19,6 @@
 
   const START_KEY = "parcours.start";
   const START_NAME_KEY = "parcours.startName";
-  /** Génération suivie, gardée le temps de l'onglet : revenir sur la page reprend le suivi. */
-  const JOB_KEY = "parcours.job";
-  /** Demande de la génération suivie, pour la résumer au retour sur la page. */
-  const REQUEST_KEY = "parcours.request";
-
-  function savedJob(): string | null {
-    try {
-      return sessionStorage.getItem(JOB_KEY);
-    } catch {
-      return null;
-    }
-  }
-
-  function rememberJob(id: string | null) {
-    try {
-      if (id) {
-        sessionStorage.setItem(JOB_KEY, id);
-        if (lastRequest) sessionStorage.setItem(REQUEST_KEY, JSON.stringify(lastRequest));
-      } else {
-        sessionStorage.removeItem(JOB_KEY);
-        sessionStorage.removeItem(REQUEST_KEY);
-      }
-    } catch {
-      // stockage indisponible : le suivi ne survivra pas à un changement de page
-    }
-  }
-
-  function savedRequest(): RouteRequest | null {
-    try {
-      return JSON.parse(sessionStorage.getItem(REQUEST_KEY) ?? "null");
-    } catch {
-      return null;
-    }
-  }
 
   function savedStart(): LatLon | null {
     try {
@@ -80,10 +48,17 @@
   /** Points de passage et direction : propres à la visite, jamais mémorisés. */
   let vias = $state.raw<ViaPoint[]>([]);
   let direction = $state<Direction | null>(null);
-  let job = $state<JobState | null>(null);
-  let starting = $state(false);
-  let error = $state<unknown>(null);
   let selectedId = $state<string | null>(null);
+  /** Génération suivie ; sa demande est résumée au-dessus de la progression et des propositions. */
+  const loops = new JobTracker<RouteRequest, RouteResult>({
+    key: "parcours",
+    start: api.parcoursStart,
+    ondone: (done) => (selectedId = done.result?.proposals[0]?.id ?? null),
+  });
+  const job = $derived(loops.job);
+  const lastRequest = $derived(loops.request);
+  const running = $derived(loops.running);
+  let cacheError = $state.raw<unknown>(null);
   let cacheNote = $state("");
   let menuOpen = $state(false);
   let menuEl = $state<HTMLDivElement>();
@@ -102,9 +77,7 @@
   function menuFocusOut(e: FocusEvent) {
     if (menuEl && !menuEl.contains(e.relatedTarget as Node | null)) menuOpen = false;
   }
-  /** Dernière demande envoyée : résumée au-dessus de la progression et des propositions. */
-  let lastRequest = $state<RouteRequest | null>(null);
-  /** Ses points de passage avec leurs noms (sans nom au retour sur la page). */
+  /** Points de passage de la dernière demande avec leurs noms (sans nom au retour sur la page). */
   let lastVias = $state.raw<ViaPoint[]>([]);
   /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
   let editing = $state(false);
@@ -114,7 +87,6 @@
    * (`layer` null : introuvable, le bouton disparaît). */
   let pathsOn = $state(false);
   let paths = $state.raw<{ jobId: string; layer: WaysLayer | null } | null>(null);
-  const running = $derived(starting || job?.status === "running");
   const proposals = $derived(job?.status === "done" ? (job.result?.proposals ?? []) : []);
   const pathsAvailable = $derived(
     !running && !!job && job.ways === true && (job.status === "done" || job.status === "error")
@@ -176,13 +148,14 @@
   /** Points d'intérêt visés par la dernière demande : avec des points de passage, ils sont seulement indiqués. */
   const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length);
   const conforming = $derived(proposals.filter((p) => p.conforming).length);
-  const stepIndex = $derived(job?.status === "running" && job.stage ? STEPS.findIndex((s) => s.key === job!.stage) : -1);
+  const step = $derived(Math.max(stepIndex(job, STEPS), 0));
   const hint = $derived.by(() => {
     if (!start) return "Clique sur la carte pour placer le départ";
     if (kind === "a_to_b" && !end) return "Clique sur la carte pour placer l'arrivée";
     return "Clique sur la carte : passer par là, partir de là…";
   });
   const errorText = $derived.by(() => {
+    const error = cacheError ?? loops.error;
     if (error) return error instanceof Error ? error.message : "Erreur inattendue";
     if (job?.status === "error") return job.error ?? "La génération a échoué";
     if (job?.status === "cancelled") return "Génération annulée";
@@ -292,43 +265,9 @@
     }
   }
 
-  function step(by: number) {
+  function browse(by: number) {
     if (!proposals.length) return;
     selectedId = proposals[(selectedIndex + by + proposals.length) % proposals.length].id;
-  }
-
-  // --- génération et sondage (toutes les secondes tant que le calcul tourne) ---
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let polls = 0; // numéro de la génération suivie : la réponse d'une génération plus ancienne est ignorée
-  let destroyed = false;
-
-  /** Panne passagère (réseau coupé, erreur serveur) : la lecture suivante a des chances de réussir. */
-  const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 500);
-  const RETRIES = 2;
-
-  /** `resumed` : reprise d'une génération mémorisée, oubliée sans message si le serveur ne la connaît plus. */
-  async function poll(id: string, mine: number, failures = 0, resumed = false) {
-    try {
-      const next = await api.parcoursState(id);
-      if (mine !== polls || destroyed) return;
-      job = next;
-      if (next.status === "running") timer = setTimeout(() => poll(id, mine), 1000);
-      else selectedId = next.result?.proposals[0]?.id ?? null;
-    } catch (e) {
-      if (mine !== polls || destroyed) return;
-      if (transient(e) && failures < RETRIES) {
-        timer = setTimeout(() => poll(id, mine, failures + 1, resumed), 1000);
-        return;
-      }
-      if (e instanceof ApiError && e.status === 404) rememberJob(null);
-      if (resumed && e instanceof ApiError && e.status === 404) {
-        job = null; // application relancée depuis : rien à reprendre
-        return;
-      }
-      // génération introuvable (404) ou panne qui dure : le suivi s'arrête, les boutons reviennent
-      job = null;
-      error = e;
-    }
   }
 
   /** Points d'une demande, avec les noms connus du formulaire. */
@@ -339,44 +278,30 @@
   function retryAt(km: number) {
     if (!lastRequest) return;
     distance = km;
-    void generate({ ...lastRequest, distance_km: km });
+    generate({ ...lastRequest, distance_km: km });
   }
 
-  async function generate(req: RouteRequest) {
-    const mine = ++polls;
-    clearTimeout(timer);
-    error = null;
-    job = null;
+  function generate(req: RouteRequest) {
+    cacheError = null;
     selectedId = null;
     cacheNote = "";
     editing = false;
     pathsOn = false;
     paths = null;
-    lastRequest = req;
     lastVias = named(req.via);
     mapMenu = null;
-    starting = true;
-    try {
-      const { id } = await api.parcoursStart(req);
-      rememberJob(id);
-      if (mine !== polls || destroyed) return;
-      await poll(id, mine); // « starting » reste vrai jusqu'à la première réponse : la progression reste affichée
-    } catch (e) {
-      if (mine === polls && !destroyed) error = e;
-    } finally {
-      if (mine === polls) starting = false;
-    }
+    void loops.launch(req);
   }
 
   async function clearCache() {
     menuOpen = false;
     cacheNote = "";
-    error = null;
+    cacheError = null;
     try {
       await api.parcoursClearCache();
       cacheNote = "Cache des zones vidé";
     } catch (e) {
-      error = e;
+      cacheError = e;
     }
   }
 
@@ -392,18 +317,11 @@
       } else elevation = "flat";
       editing = true;
     }
-    const id = savedJob();
-    if (id) {
-      lastRequest = savedRequest();
-      lastVias = named(lastRequest?.via);
-      void poll(id, ++polls, 0, true);
-    }
+    loops.resume();
+    lastVias = named(loops.request?.via);
   });
 
-  onDestroy(() => {
-    destroyed = true;
-    clearTimeout(timer);
-  });
+  onDestroy(() => loops.destroy());
 </script>
 
 <svelte:window onpointerdown={pressed} />
@@ -478,23 +396,7 @@
             <span class="what"><strong>{summary.title}</strong><span>{summary.detail}</span></span>
           </div>
         {/if}
-        <div class="progress" role="status">
-          <h2>{stepIndex < 0 ? "Préparation…" : "Génération en cours"}</h2>
-          <ol class="steps-list">
-            {#each STEPS as s, i (s.key)}
-              {@const st = i < stepIndex ? "done" : i === stepIndex ? "now" : "todo"}
-              <li class={st}>
-                <span class="mark" aria-hidden="true">
-                  {#if st === "done"}<Icon name="check" size={16} />{:else if st === "now"}<span class="spin"></span>{/if}
-                </span>
-                <span class="label">
-                  <strong>{st === "done" ? s.done : st === "now" ? STAGES[s.key] : s.todo}</strong>
-                  {#if st === "now" && job?.detail}<span class="meta">{job.detail}</span>{/if}
-                </span>
-              </li>
-            {/each}
-          </ol>
-        </div>
+        <JobProgress {job} steps={STEPS} title="Génération en cours" />
         <p class="tip">Tu peux changer de page : la génération continue et les propositions t'attendront ici.</p>
       </div>
     {:else if mode === "results"}
@@ -554,8 +456,8 @@
         <p class="map-hint"><Icon name="pointer" size={16} />{hint}</p>
       {:else if mode === "running"}
         <div class="map-progress" aria-hidden="true">
-          <span>Étape {Math.max(stepIndex, 0) + 1} sur {STEPS.length}</span>
-          <span class="bar"><span style:width="{((Math.max(stepIndex, 0) + 0.5) / STEPS.length) * 100}%"></span></span>
+          <span>Étape {step + 1} sur {STEPS.length}</span>
+          <span class="bar"><span style:width="{((step + 0.5) / STEPS.length) * 100}%"></span></span>
         </div>
       {/if}
     </div>
@@ -572,8 +474,8 @@
           <div class="stat"><strong>{fmtShare(selected.car_free_share)}</strong><span>sans voiture</span></div>
           {#if proposals.length > 1}
             <div class="nav-btns">
-              <button type="button" class="square" aria-label="Proposition précédente" onclick={() => step(-1)}><Icon name="prev" /></button>
-              <button type="button" class="square" aria-label="Proposition suivante" onclick={() => step(1)}><Icon name="next" /></button>
+              <button type="button" class="square" aria-label="Proposition précédente" onclick={() => browse(-1)}><Icon name="prev" /></button>
+              <button type="button" class="square" aria-label="Proposition suivante" onclick={() => browse(1)}><Icon name="next" /></button>
             </div>
           {/if}
           <a class="button primary gpx" href={api.parcoursGpxUrl(job.id, selected.id)} download><Icon name="download" />Télécharger le GPX</a>
@@ -623,29 +525,6 @@
   .request .what span { font-size: 13px; color: var(--text-2); }
   .edit { flex: none; border-color: transparent; color: var(--accent); padding: 0 12px; }
   .pane > .edit { align-self: flex-start; }
-
-  .progress { display: flex; flex-direction: column; gap: 14px; }
-  .progress h2 { font-size: 18px; font-weight: 800; }
-  .steps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .steps-list li { display: flex; gap: 14px; position: relative; padding-bottom: 18px; }
-  .steps-list li:last-child { padding-bottom: 0; }
-  .steps-list li:not(:last-child)::before {
-    content: ""; position: absolute; left: 13px; top: 30px; bottom: 2px; width: 2px; background: var(--border);
-  }
-  .steps-list li.done:not(:last-child)::before { background: var(--accent); }
-  .mark {
-    width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; box-sizing: border-box;
-    border: 2px solid var(--border);
-  }
-  .done .mark { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-  .now .mark { border-color: var(--accent); }
-  .spin {
-    width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box;
-    border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.9s linear infinite;
-  }
-  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-  .label { display: flex; flex-direction: column; padding-top: 3px; }
-  .todo .label strong { color: var(--muted); font-weight: 600; }
 
   .list-head { display: flex; justify-content: space-between; align-items: baseline; }
   .list-head h2 { font-size: 18px; font-weight: 800; }

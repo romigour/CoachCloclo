@@ -153,6 +153,26 @@ def test_a_loop_exists_at_the_announced_distance(cells):
         assert c.distance_km == pytest.approx(req.distance_km, rel=0.05)
 
 
+def test_a_loop_exists_at_the_announced_distance_out_of_time(monkeypatch):
+    """Le minimum vient alors du tour fait une liaison après l'autre : la boucle aussi."""
+    monkeypatch.setattr(tours, "TIGHT_TIME_S", 0.0)
+    g = hills()
+    vias = find_vias(g, CENTER, [grid_node(i, j) for i, j in [(6, 10), (10, 15), (13, 8)]])
+    _, c = shortest_tour(g, CENTER, loop_req(3), vias, soon(), never)
+    search = tours._TourLoops(
+        g, CENTER, loop_req(announced_km(c.distance_km)), soon(), never, Random(1),
+        vias, None, (), (), 3,
+    )
+    monkeypatch.setattr(search, "_with_free_point", lambda: None)
+    real = search.tours.join
+    # Au plus agréable, le tour est trop long : il ne reste que le plus court.
+    monkeypatch.setattr(
+        search.tours, "join", lambda stops, taste, *a: real((*stops, *stops[1:]), taste, *a)
+        if taste == tours.NICEST else real(stops, taste, *a),
+    )
+    assert search.run()
+
+
 # -- boucles de secours --------------------------------------------------------------
 
 

@@ -12,6 +12,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from itertools import chain
 
 import numpy as np
 
@@ -165,8 +166,8 @@ class _Tours:
         """Boucles acceptées par le contrôle, au plus près des plus courts chemins.
 
         Toutes les liaisons sont cherchées ensemble : celles qui se partagent un tronçon
-        s'en écartent peu à peu, la moins gênée d'abord. Les faire l'une après l'autre
-        laisserait la première prendre le seul chemin dont la dernière a besoin."""
+        s'en écartent peu à peu, là où le détour coûte le moins. Les faire l'une après
+        l'autre laisserait la première prendre le seul chemin dont la dernière a besoin."""
         pairs = list(zip(stops, stops[1:]))
         legs: list[list[Step]] = [[] for _ in pairs]
         past: dict[int, float] = {}
@@ -370,7 +371,10 @@ class _TourLoops:
         qu'ils sont plus courts que demandé, donc à allonger."""
         stop = time.monotonic() + TIGHT_TIME_S
         shorter = found = False
-        for path, _ in self.tours.tight(stops, stop):
+        # Le tour rapide d'abord : avec beaucoup de points, l'autre peut manquer de temps.
+        quick = self.tours.join(stops, SHORTEST)
+        paths = chain([quick] if quick else [], (p for p, _ in self.tours.tight(stops, stop)))
+        for path in paths:
             gap = self._gap(path)
             shorter |= gap < 0
             found |= abs(gap) <= TOUR_FIT and self._add(path)

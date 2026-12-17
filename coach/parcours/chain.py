@@ -510,6 +510,9 @@ class _Picker:
             return
         ratio = self._ratio()
         found: list[tuple[_Retained, Candidate]] = []
+        # Des suites de liaisons différentes donnent souvent la même boucle : refusée une
+        # fois, elle n'use pas les autres contrôles.
+        refused: set[tuple[int | None, frozenset[Step]]] = set()
         checks = 0
         for loop in sorted(
             (x for x in loops if not x.tested), key=lambda x: abs(x.up * ratio - self.d_plus)
@@ -519,10 +522,14 @@ class _Picker:
             others = [r for r, _ in found]
             if self._skip(loop, others):
                 continue
+            key = loop.goal, frozenset(step for leg in loop.legs for step in leg.path)
+            if key in refused:
+                continue
             loop.tested = True
             checks += 1
             cand = self._control(loop, others)
             if cand is None:
+                refused.add(key)
                 continue
             if cand[1].conforming:
                 if len(self.out.conforming) < self.room:

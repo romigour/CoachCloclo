@@ -115,6 +115,19 @@ def test_unreachable_target_gives_near_loops():
     assert gaps == sorted(gaps) and res.near[0][1].d_plus_m >= 370
 
 
+def test_refused_loop_is_not_tried_again(monkeypatch):
+    """Plusieurs suites de liaisons donnent la même boucle : refusée une fois, elle ne prend
+    pas la place des suivantes."""
+    tried = []
+
+    def refuse(self, loop, others=()):
+        tried.append(frozenset(step for leg in loop.legs for step in leg.path))
+
+    monkeypatch.setattr(chain._Picker, "_control", refuse)
+    assert run(hills(40, 1600), CENTER, loop_req(8, d_plus=600)).near == []
+    assert len(tried) == len(set(tried)) == chain.NEAR_CHECKS
+
+
 @pytest.mark.parametrize("target", [900, 1500])
 def test_out_of_reach_target_climbs_like_max(monkeypatch, target):
     """Demande impossible : « au mieux » doit approcher ce que trouve le mode « max », même

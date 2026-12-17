@@ -70,7 +70,7 @@ from coach.plan.repo import (
     upcoming_goals_stmt,
     week_session_activities_stmt,
 )
-from coach.parcours.models import BuildRequest, RouteRequest, ZoneUnavailable
+from coach.parcours.models import BuildRequest, ClimbsRequest, RouteRequest, ZoneUnavailable
 from coach.services import CoachError
 from coach.services import garmin_export as export
 from coach.services.goals import (
@@ -1392,6 +1392,10 @@ def create_app(
     def parcours_start(body: RouteRequest):
         return {"id": parcours().start(body)}
 
+    @api.post("/parcours/climbs", status_code=202)
+    def parcours_climbs(body: ClimbsRequest):
+        return {"id": parcours().start_climbs(body)}
+
     @api.get("/parcours/jobs/{job_id}")
     def parcours_state(job_id: str):
         job = parcours().state(job_id)
@@ -1399,6 +1403,7 @@ def create_app(
             return _error(404, "not_found", "Génération introuvable")
         return {
             "id": job.id,
+            "kind": job.kind,
             "status": job.status,
             "stage": job.stage,
             "detail": job.detail,

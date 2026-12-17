@@ -15,6 +15,8 @@ from coach.analysis.gpx import analyze_gpx
 from coach.parcours.geo import LocalProjection, haversine_m
 from coach.parcours.graph_cache import GraphCache
 from coach.parcours.models import (
+    ClimbRef,
+    ClimbsRequest,
     ElevationGoal,
     ZoneUnavailable,
     LatLon,
@@ -28,7 +30,13 @@ from coach.parcours.zone import JobCancelled, ZoneStore, request_bbox
 from coach.services import CoachError
 from coach.parcours import ways as ways_mod
 from coach.services import parcours as svc
-from coach.services.parcours import JobState, ParcoursRunner, d_plus_notice, generate_routes
+from coach.services.parcours import (
+    JobState,
+    ParcoursRunner,
+    d_plus_notice,
+    find_climbs,
+    generate_routes,
+)
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
 from tests.parcours.factories import FlatGrid, HillGrid, grid_node, grid_osm, make_poi, pt, way
 from tests.parcours.helpers import mk_check
@@ -784,6 +792,258 @@ def test_no_a_to_b_by_points_message(monkeypatch):
     assert res.message == "Aucun itinéraire praticable par tes 2 points"
 
 
+# -- côte choisie --------------------------------------------------------------------
+
+# Sur les collines de HillyStore : 800 m du creux au sommet, à 800 m du départ.
+UP = (1200, 2000), (1200, 2800)
+# La même, plus loin : le plus court tour fait 4,8 km.
+FARTHER = (1200, 3600), (1200, 2800)
+
+
+def climb_req(km: float, climb, *points, length_m: float | None = None, **kw) -> RouteRequest:
+    """Demande depuis le centre de la grille, par une côte (bas, haut) en mètres."""
+    bottom, top = (LatLon(lat=lat, lon=lon) for lat, lon in (pt(*end) for end in climb))
+    ref = ClimbRef(bottom=bottom, top=top, length_m=length_m or math.dist(*climb))
+    return via_req(km, *points, climb=ref, **kw)
+
+
+@pytest.fixture
+def imposed(monkeypatch):
+    """Points et côte reçus par chaque recherche de boucles, et ce qu'elle a rendu."""
+    seen = []
+    real = svc.find_loops
+
+    def spy(*a, vias=None, **k):
+        out = real(*a, vias=vias, **k)
+        seen.append((vias, [path for path, _ in out]))
+        return out
+
+    monkeypatch.setattr(svc, "find_loops", spy)
+    return seen
+
+
+def test_loops_go_up_the_climb(imposed):
+    res, gpx = generate_routes(climb_req(8, UP), store=HillyStore(), seed=1)
+    assert len(res.proposals) >= 3 and len(gpx) == len(res.proposals)
+    assert (res.message, res.notice, res.min_distance_km, res.too_far) == (None, None, None, False)
+    [(vias, paths)] = imposed
+    assert vias.climb.length_m == pytest.approx(800, rel=0.01)
+    assert all(vias.climbs_it(path) for path in paths)
+
+
+def test_found_climbs_can_be_imposed(imposed):
+    lat, lon = SYNTH_START
+    center = LatLon(lat=lat, lon=lon)
+    found = find_climbs(ClimbsRequest(center=center, radius_km=2), store=HillyStore()).climbs
+    assert len(found) >= 5
+    for view in found[:3]:
+        ref = ClimbRef(bottom=view.bottom, top=view.top, length_m=view.length_m)
+        req = via_req(8).model_copy(update={"climb": ref})
+        assert generate_routes(req, store=HillyStore(), seed=1)[0].proposals
+        vias, paths = imposed[-1]
+        assert vias.climb.length_m == pytest.approx(view.length_m, abs=2)
+        assert paths and all(vias.climbs_it(path) for path in paths)
+
+
+def test_a_to_b_goes_up_the_climb():
+    req = climb_req(0, UP, end=(2600, 3000))
+    res, _ = generate_routes(req, store=HillyStore(), seed=1)
+    assert res.proposals
+    assert all(passes_by(p, *UP[0]) and passes_by(p, *UP[1]) for p in res.proposals)
+
+
+def test_climb_not_found():
+    assert error_of(climb_req(8, UP)) == "Cette côte n'a pas été retrouvée"  # terrain plat
+
+
+def test_climb_not_linked_to_the_start():
+    """Un sentier sans lien avec la grille, sur une pente semblable 3,2 km plus à l'est."""
+    apart = (4400, 2000), (4400, 2800)
+    osm = OsmData(grid_osm().ways + [way(900, [9001, 9002], list(apart))], [])
+    assert error_of(climb_req(10, apart), HillyStore(osm)) == (
+        "Cette côte n'est pas reliée au départ par des chemins praticables"
+    )
+
+
+@pytest.mark.parametrize(("points", "message"), [
+    ([], "Cette côte est trop loin : il faut plus de 24 km"),
+    ([(2600, 2400)], "Cette côte est trop loin : il faut plus de 24 km"),
+    ([(2600, 2400), (2000, 1000)], "Cette côte est trop loin : il faut plus de 24 km"),
+])
+def test_far_climb_before_loading(points, message):
+    req = climb_req(10, ((2000, 12_000), (2000, 14_000)), *points)
+    res, gpx = generate_routes(req, store=NoStore())
+    assert (res.proposals, gpx, res.message) == ([], {}, message)
+    assert res.too_far and res.min_distance_km is None
+
+
+@pytest.mark.parametrize(("points", "message"), [
+    ([(2000, -1000), (2000, -2000)],
+     "Cette côte et tes points sont trop éloignés les uns des autres : il faut plus de 16 km"),
+    ([(2000, -2000)],
+     "Cette côte et ton point de passage sont trop éloignés l'un de l'autre : "
+     "il faut plus de 16 km"),
+])
+def test_climb_and_points_too_spread_out_before_loading(points, message):
+    req = climb_req(10, ((2000, 5000), (2000, 6000)), *points)
+    res, _ = generate_routes(req, store=NoStore())
+    assert res.proposals == [] and res.message == message and res.too_far
+
+
+def test_point_farther_than_the_climb_is_named():
+    req = climb_req(10, UP, (2600, 2400), (2000, 9000))
+    assert error_of(req, NoStore()) == "Le point 2 est trop loin : il faut plus de 14 km"
+
+
+@pytest.mark.parametrize(("points", "message"), [
+    ([], "Cette côte est trop loin de ton départ pour une boucle"),
+    ([(2600, 2400)],
+     "Cette côte et ton point de passage sont trop loin de ton départ pour une boucle"),
+    ([(2600, 2400), (2000, 1000)],
+     "Cette côte et tes points sont trop loin de ton départ pour une boucle"),
+])
+def test_climb_out_of_reach_of_any_loop(monkeypatch, points, message):
+    far = (2000, 40_000), (2000, 41_000)
+    res, _ = generate_routes(climb_req(60, far, *points), store=NoStore())
+    assert res.proposals == [] and res.message == message and res.too_far
+    # Même réponse quand c'est le plus court tour, et non le vol d'oiseau, qui le dit.
+    tour = ([], mk_check(distance_km=63.4))
+    monkeypatch.setattr(svc, "shortest_tour", lambda *a, **k: tour)
+    res, _ = generate_routes(climb_req(8, UP, *points), store=HillyStore())
+    assert res.proposals == [] and res.message == message and res.too_far
+
+
+def test_too_short_distance_for_a_climb(imposed):
+    req = climb_req(4, FARTHER)
+    res, _ = generate_routes(req, store=HillyStore(), seed=1)
+    assert res.proposals == [] and res.min_distance_km == 5 and res.too_far and not imposed
+    assert res.message == "Il faut au moins 5 km pour passer par cette côte"
+    req = req.model_copy(update={"distance_km": res.min_distance_km})
+    again, _ = generate_routes(req, store=HillyStore(), seed=1)
+    assert again.proposals and again.min_distance_km is None and not again.too_far
+    vias, paths = imposed[-1]
+    assert all(vias.climbs_it(path) for path in paths)
+
+
+def test_too_short_distance_for_points_and_a_climb():
+    req = climb_req(5.5, FARTHER, (2600, 2400), (2600, 1400))
+    res, _ = generate_routes(req, store=HillyStore(), seed=1)
+    assert res.min_distance_km > 6 and res.too_far
+    assert re.fullmatch(
+        r"Il faut au moins [\d,]+ km pour passer par tes 2 points et cette côte", res.message
+    )
+
+
+def test_too_short_distance_for_points_is_too_far_as_well():
+    res, _ = generate_routes(via_req(3, (3400, 2000)), store=SyntheticStore(), seed=1)
+    assert res.min_distance_km and res.too_far
+
+
+@pytest.mark.parametrize(("points", "message"), [
+    ([], "Aucune boucle de 8 km par cette côte ; essaie une autre distance ou retire-la"),
+    ([(2600, 2400)],
+     "Aucune boucle de 8 km par ton point de passage et cette côte ; "
+     "essaie une autre distance ou retire un point"),
+    ([(2600, 2400), (2000, 1000)],
+     "Aucune boucle de 8 km par tes 2 points et cette côte ; "
+     "essaie une autre distance ou retire un point"),
+])
+def test_no_loop_by_a_climb(monkeypatch, points, message):
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
+    res, _ = generate_routes(climb_req(8, UP, *points), store=HillyStore())
+    assert res.message == message and not res.too_far
+
+
+def test_no_a_to_b_by_a_climb(monkeypatch):
+    monkeypatch.setattr(svc, "via_routes", lambda *a, **k: [])
+    res, _ = generate_routes(climb_req(0, UP, end=(2600, 3000)), store=HillyStore())
+    assert res.message == "Aucun itinéraire praticable par cette côte"
+
+
+def test_d_plus_notice_by_a_climb():
+    req = climb_req(20, UP, elevation=ElevationGoal(mode="target", d_plus_m=600))
+    assert d_plus_notice(req, [_prop(400)]) == "600 m visés : 400 m au mieux par cette côte"
+
+
+def test_climb_replaces_points_of_interest():
+    req = climb_req(8, UP).model_copy(update={"pois": True})
+    res, _ = generate_routes(req, store=HillyStore(_synth_osm(complete=False)), seed=1)
+    assert res.proposals and res.notice is None
+
+
+@pytest.mark.parametrize(("req", "tight"), [
+    (climb_req(5, UP), True),  # 3,2 km sur 5
+    (climb_req(8, UP), False),
+    (via_req(5, (1200, 2000), (1200, 2800)), False),  # des points, sans côte
+], ids=["courte", "longue", "points"])
+def test_tight_only_with_a_climb_and_a_short_distance(imposed, req, tight):
+    generate_routes(req, store=HillyStore(), seed=1)
+    assert imposed[0][0].tight is tight
+
+
+def test_finding_the_climb_counts_in_the_search_time(monkeypatch):
+    """Retrouver la côte ne rallonge pas la recherche : l'échéance part avant."""
+    real, times = svc.find_climb, {}
+
+    def slow(*a):
+        times["begin"] = time.monotonic()
+        time.sleep(0.3)
+        return real(*a)
+
+    def spy(graph, start, req, deadline, *a, **k):
+        times["deadline"] = deadline
+        return []
+
+    monkeypatch.setattr(svc, "find_climb", slow)
+    monkeypatch.setattr(svc, "find_loops", spy)
+    generate_routes(climb_req(8, UP), store=HillyStore())
+    assert times["deadline"] <= times["begin"] + svc.SEARCH_LIMIT_S
+
+
+# -- recherche de côtes --------------------------------------------------------------
+
+
+def climbs_req(radius_km: float = 5, at=SYNTH_START) -> ClimbsRequest:
+    return ClimbsRequest(center=LatLon(lat=at[0], lon=at[1]), radius_km=radius_km)
+
+
+def test_climbs_are_found_near_the_center():
+    res = find_climbs(climbs_req(2), store=HillyStore())
+    assert res.message is None and len(res.climbs) >= 5
+    assert all(c.distance_km <= 2 and c.length_m >= 150 for c in res.climbs)
+    assert [c.distance_km for c in res.climbs] == sorted(c.distance_km for c in res.climbs)
+
+
+@pytest.mark.parametrize(("radius", "message"), [
+    (5, "Aucune côte à 5 km"), (2.5, "Aucune côte à 2,5 km"),
+])
+def test_no_climb_around(radius, message):
+    res = find_climbs(climbs_req(radius), store=SyntheticStore())
+    assert res.climbs == [] and res.message == message
+
+
+def test_climb_stages_in_order():
+    stages, details = [], []
+    find_climbs(climbs_req(), store=HillyStore(), progress=stages.append, detail=details.append)
+    assert stages == ["zone", "graphe", "cotes"] and details == [None] * 3
+
+
+def test_climb_search_loads_a_margin_and_closes_its_store(monkeypatch):
+    store, boxes = HillyStore(), []
+    real = store.load
+    store.load = lambda bbox, **k: boxes.append(bbox) or real(bbox)
+    monkeypatch.setattr(svc, "default_store", lambda: store)
+    find_climbs(climbs_req(5))
+    south, _, north, _ = boxes[0]
+    assert haversine_m((south, 5.0), (north, 5.0)) == pytest.approx(14_000, rel=0.01)
+    assert store.closed == 1
+
+
+def test_climb_search_is_cancelled():
+    with pytest.raises(JobCancelled):
+        find_climbs(climbs_req(), store=HillyStore(), cancelled=lambda: True)
+
+
 # -- generate_routes : couche des chemins ----------------------------------------------
 
 
@@ -1037,6 +1297,98 @@ def test_cancelled_job_has_no_ways(monkeypatch):
     s = _wait(runner, a)
     assert s.status == "cancelled" and s.ways is False
     assert runner.ways(a) is None
+
+
+# -- tâche de fond : recherche de côtes ----------------------------------------------
+
+
+def test_climb_job():
+    runner = ParcoursRunner(lambda: HillyStore())
+    s = _wait(runner, runner.start_climbs(climbs_req()))
+    assert (s.kind, s.status, s.stage, s.error, s.ways) == ("climbs", "done", "cotes", None, False)
+    assert len(s.result.climbs) >= 5
+    assert _wait(runner, runner.start(_synth_req(False))).kind == "routes"
+
+
+def test_climb_search_keeps_the_loops_and_their_gpx():
+    runner = ParcoursRunner(lambda: HillyStore())
+    loops = runner.start(_synth_req(False))
+    _wait(runner, loops)
+    assert runner.ways(loops) is not None
+    climbs = runner.start_climbs(climbs_req())
+    assert _wait(runner, climbs).status == "done"
+    assert runner.state(loops).status == "done" and runner.state(loops).result.proposals
+    name, text = runner.gpx_file(loops, "p1")
+    assert name.startswith("boucle-") and text.startswith("<?xml")
+
+
+def test_paths_layer_is_kept_for_the_last_job_only():
+    runner = ParcoursRunner(lambda: HillyStore())
+    loops = runner.start(_synth_req(False))
+    _wait(runner, loops)
+    _wait(runner, runner.start_climbs(climbs_req()))
+    assert runner.ways(loops) is None and runner.state(loops).ways is False
+
+
+def test_new_generation_drops_the_previous_gpx_only(monkeypatch):
+    runner = ParcoursRunner(lambda: HillyStore())
+    first = runner.start(_synth_req(False))
+    _wait(runner, first)
+    climbs = runner.start_climbs(climbs_req())
+    _wait(runner, climbs)
+    second = runner.start(_synth_req(False))
+    _wait(runner, second)
+    assert runner.gpx(first, "p1") is None and runner.gpx(second, "p1") is not None
+    assert runner.state(climbs).result.climbs
+
+
+def test_two_jobs_of_each_kind_are_known(searched):
+    runner = ParcoursRunner(lambda: SyntheticStore())
+    loops = runner.start(loop_req(km=5, start=SYNTH_START))
+    _wait(runner, loops)
+    climbs = []
+    for _ in range(3):
+        climbs.append(runner.start_climbs(climbs_req()))
+        _wait(runner, climbs[-1])
+    assert [runner.state(j) is not None for j in (loops, *climbs)] == [True, False, True, True]
+
+
+def test_climb_search_cancels_a_running_generation():
+    slow = SlowStore()
+    runner = ParcoursRunner(lambda: slow)
+    loops = runner.start(loop_req(km=5, start=SYNTH_START))
+    climbs = runner.start_climbs(climbs_req())
+    slow.release.set()
+    assert _wait(runner, climbs).status == "done"
+    assert _wait(runner, loops).status == "cancelled"  # encore connu, pas oublié
+
+
+def test_generation_cancels_a_running_climb_search(searched):
+    slow = SlowStore()
+    runner = ParcoursRunner(lambda: slow)
+    climbs = runner.start_climbs(climbs_req())
+    loops = runner.start(loop_req(km=5, start=SYNTH_START))
+    slow.release.set()
+    assert _wait(runner, loops).status == "done"
+    assert _wait(runner, climbs).status == "cancelled"
+
+
+def test_climb_search_errors():
+    runner = ParcoursRunner(lambda: FailingStore(CoachError("Zone indisponible")))
+    s = _wait(runner, runner.start_climbs(climbs_req()))
+    assert (s.status, s.error) == ("error", "Zone indisponible")
+    runner = ParcoursRunner(lambda: FailingStore(RuntimeError("boum")))
+    s = _wait(runner, runner.start_climbs(climbs_req()))
+    assert (s.status, s.error) == ("error", "Erreur inattendue pendant la recherche des côtes")
+
+
+def test_climb_search_then_loop_reuses_the_zone(searched):
+    store = CountingStore()
+    runner = ParcoursRunner(lambda: store)
+    _wait(runner, runner.start_climbs(climbs_req()))
+    assert _wait(runner, runner.start(loop_req(km=20, start=SYNTH_START))).status == "done"
+    _wait(runner, runner.start_climbs(climbs_req()))
+    assert store.loads == 1
 
 
 # -- graphe gardé entre deux générations ---------------------------------------------

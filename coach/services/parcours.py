@@ -1,8 +1,9 @@
-"""Générateur de parcours : zone → graphe → recherche → propositions et GPX.
+"""Générateur de parcours : zone → graphe → recherche → propositions et GPX, et relevé des
+côtes autour d'un endroit.
 
-`generate_routes` enchaîne les étapes de façon synchrone ; `ParcoursRunner` l'exécute
-dans un thread démon, un seul job actif à la fois (en lancer un nouveau annule le
-précédent).
+`generate_routes` et `find_climbs` enchaînent leurs étapes de façon synchrone ;
+`ParcoursRunner` les exécute dans un thread démon, un seul job actif à la fois (en lancer
+un nouveau, quel que soit son type, annule le précédent).
 """
 
 import logging
@@ -18,6 +19,8 @@ from typing import Literal
 
 from coach.export.garmin_course import gpx_to_course
 from coach.garmin.port import GarminPort, GarminRejected
+from coach.parcours.climbs import Climb, find_climb
+from coach.parcours.discover import climbs_around
 from coach.parcours.geo import haversine_m, sector_of
 from coach.parcours.graph import (
     Graph,
@@ -30,6 +33,8 @@ from coach.parcours.graph import (
 from coach.parcours.graph_cache import GraphCache, ZoneGraph
 from coach.parcours.models import (
     DISTANCE_MAX_KM,
+    ClimbsRequest,
+    ClimbsResult,
     JobCancelled,
     LatLon,
     ParcoursError,
@@ -45,24 +50,36 @@ from coach.parcours.tours import TOUR_ERROR, announced_km, shortest_tour, via_ro
 from coach.parcours.trace import DISTANCE_TOL, _beyond, gpx_filename, to_proposal
 from coach.parcours.via import find_vias
 from coach.parcours.ways import LazyWays, WaysLayer
-from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
+from coach.parcours.zone import (
+    Bbox,
+    ZoneStore,
+    climbs_bbox,
+    default_store,
+    dlat_km,
+    dlon_km,
+    request_bbox,
+)
 from coach.services import CoachError
 
 log = logging.getLogger(__name__)
 
-Stage = Literal["zone", "graphe", "recherche"]
+JobKind = Literal["routes", "climbs"]
+Stage = Literal["zone", "graphe", "recherche", "cotes"]
 JobStatus = Literal["running", "done", "error", "cancelled"]
 
 MSG_NON_RELIEE = "L'arrivée n'est pas reliée au départ par des chemins praticables"
 MSG_SANS_ITINERAIRE = "Aucun itinéraire praticable entre ces deux points"
 MSG_EN_COURS = "Une génération ou une opération sur les cartes est en cours"
 MSG_INATTENDUE = "Erreur inattendue pendant la génération"
+MSG_INATTENDUE_COTES = "Erreur inattendue pendant la recherche des côtes"
 MSG_DEPART_LOIN = "Aucun chemin praticable près du départ"
 MSG_ARRIVEE_LOIN = "Aucun chemin praticable près de l'arrivée"
 MSG_ILOT = (
     "Le départ est sur un îlot de chemins isolé : "
     "déplace-le de quelques centaines de mètres"
 )
+MSG_COTE_INTROUVABLE = "Cette côte n'a pas été retrouvée"
+MSG_COTE_NON_RELIEE = "Cette côte n'est pas reliée au départ par des chemins praticables"
 NOTICE_NO_OBJECTIVE = "Aucun point d'intérêt à portée de cette distance"
 NOTICE_OBJECTIVE_NOT_KEPT = (
     "Points d'intérêt à portée, mais aucune boucle qui les rejoint ne respecte la demande"
@@ -78,7 +95,10 @@ TOWARDS = {
     "o": "vers l'ouest",
     "no": "vers le nord-ouest",
 }
-JOBS_KEPT = 2
+JOBS_KEPT = 2  # de chaque type
+# Avec une côte : si le plus court tour prend cette part de la distance demandée, les boucles
+# se ressemblent forcément (voir `Vias.tight`).
+TIGHT_SHARE = 0.6
 # Marge autour de l'emprise de la demande pour la couche des chemins.
 WAYS_MARGIN_KM = 0.5
 
@@ -96,13 +116,28 @@ def _km(x: float) -> str:
     return f"{x:.0f}" if float(x).is_integer() else f"{x:.1f}".replace(".", ",")
 
 
+def _imposed(req: RouteRequest) -> bool:
+    """Des points de passage ou une côte : toutes les propositions y passent."""
+    return bool(req.via) or req.climb is not None
+
+
 def _by_points(req: RouteRequest) -> str:
     n = len(req.via)
-    return "par ton point de passage" if n == 1 else f"par tes {n} points"
+    points = "par ton point de passage" if n == 1 else f"par tes {n} points"
+    if req.climb is None:
+        return points
+    return f"{points} et cette côte" if n else "par cette côte"
+
+
+def _climb_and_points(req: RouteRequest) -> str:
+    return f"Cette côte et {'ton point de passage' if len(req.via) == 1 else 'tes points'} sont"
 
 
 def _too_far(req: RouteRequest) -> str:
-    these = "Ce point est" if len(req.via) == 1 else "Ces points sont"
+    if req.climb is not None:
+        these = _climb_and_points(req) if req.via else "Cette côte est"
+    else:
+        these = "Ce point est" if len(req.via) == 1 else "Ces points sont"
     return f"{these} trop loin de ton départ pour une boucle"
 
 
@@ -111,38 +146,55 @@ def _floor(km: float) -> int:
     return math.floor(round(km, 1))
 
 
-def _check_crow(req: RouteRequest) -> None:
-    """Refuse avant tout chargement des points hors d'atteinte même à vol d'oiseau."""
-    if req.kind != "loop" or not req.via:
-        return
+def _check_crow(req: RouteRequest) -> RouteResult | None:
+    """Refuse avant tout chargement des points ou une côte hors d'atteinte même à vol
+    d'oiseau : par une erreur si ce sont les points, par une réponse sans proposition si
+    c'est la côte (partir de plus près y remédie) ; None si tout est à portée."""
+    if req.kind != "loop" or not _imposed(req):
+        return None
     assert req.distance_km is not None
     limit = (1 + DISTANCE_TOL) * req.distance_km
+    tour = crow_tour_km(req.start, req.via, None, req.climb)
+    if tour <= limit:
+        return None
+
+    def climb_refused(message: str) -> RouteResult:
+        return RouteResult(proposals=[], message=message, too_far=True)
+
+    if tour > (1 + DISTANCE_TOL) * DISTANCE_MAX_KM:
+        if req.climb is not None:
+            return climb_refused(_too_far(req))
+        raise ParcoursError(_too_far(req))
     start = (req.start.lat, req.start.lon)
     there = [2 * haversine_m(start, (p.lat, p.lon)) / 1000 for p in req.via]
-    tour = crow_tour_km(req.start, req.via, None)
-    if tour <= limit:
-        return
-    if tour > (1 + DISTANCE_TOL) * DISTANCE_MAX_KM:
-        raise ParcoursError(_too_far(req))
-    farthest = max(there)
+    farthest = max(there, default=0.0)
+    climb = 0.0 if req.climb is None else crow_tour_km(req.start, [], None, req.climb)
+    if climb > limit and climb >= farthest:
+        return climb_refused(f"Cette côte est trop loin : il faut plus de {_floor(climb)} km")
     if farthest > limit:
         n = there.index(farthest) + 1
         raise ParcoursError(
             f"Le point {n} est trop loin : il faut plus de {_floor(farthest)} km"
         )
-    raise ParcoursError(
-        "Tes points sont trop éloignés les uns des autres : "
-        f"il faut plus de {_floor(tour)} km"
-    )
+    need = f"il faut plus de {_floor(tour)} km"
+    if req.climb is not None:
+        each = "l'un de l'autre" if len(req.via) == 1 else "les uns des autres"
+        return climb_refused(f"{_climb_and_points(req)} trop éloignés {each} : {need}")
+    raise ParcoursError(f"Tes points sont trop éloignés les uns des autres : {need}")
 
 
 def _no_proposal_message(req: RouteRequest) -> str:
     if req.kind == "a_to_b":
-        return f"Aucun itinéraire praticable {_by_points(req)}" if req.via else MSG_SANS_ITINERAIRE
+        if _imposed(req):
+            return f"Aucun itinéraire praticable {_by_points(req)}"
+        return MSG_SANS_ITINERAIRE
     assert req.distance_km is not None
     loop = f"Aucune boucle de {_km(req.distance_km)} km"
-    if req.via:
-        less = "retire-le" if len(req.via) == 1 else "retire un point"
+    if _imposed(req):
+        if not req.via:
+            less = "retire-la"
+        else:
+            less = "retire-le" if len(req.via) == 1 and req.climb is None else "retire un point"
         return f"{loop} {_by_points(req)} ; essaie une autre distance ou {less}"
     if req.direction is not None:
         towards = TOWARDS[req.direction]
@@ -176,7 +228,7 @@ def d_plus_notice(req: RouteRequest, proposals: list[RouteProposal]) -> str | No
         return None  # c'est la distance qui manque, pas le D+
     best = min(ups, key=lambda up: abs(up - target))
     where = "depuis ce départ"
-    if req.via:
+    if _imposed(req):
         where = _by_points(req)
     elif req.direction is not None:
         where = TOWARDS[req.direction]
@@ -220,6 +272,95 @@ def _leave_islet(full: Graph, p: LatLon, goal_m: float) -> int:
         raise ParcoursError(MSG_ILOT) from None
 
 
+def _linked_climb(
+    full: Graph, graph: Graph, req: RouteRequest, cancelled: Callable[[], bool]
+) -> Climb | None:
+    """Côte choisie par l'athlète, dans le réseau relié au départ (`graph`) ; sinon, dit si
+    elle n'existe pas ou si elle n'est pas reliée."""
+    if req.climb is None:
+        return None
+    found = find_climb(graph, req.climb, cancelled)
+    if found is None:
+        known = find_climb(full, req.climb, cancelled) is not None
+        raise ParcoursError(MSG_COTE_NON_RELIEE if known else MSG_COTE_INTROUVABLE)
+    return found
+
+
+@contextmanager
+def _opened(store: ZoneStore | None) -> Iterator[ZoneStore]:
+    """`store`, ou le cache des zones de l'application, fermé ensuite."""
+    if store is not None:
+        yield store
+        return
+    own = default_store()
+    try:
+        yield own
+    finally:
+        own.close()
+
+
+@contextmanager
+def _zone_in(
+    bbox: Bbox,
+    store: ZoneStore | None,
+    graphs: GraphCache | None,
+    stage: Callable[[Stage], None],
+    detail: Callable[[str | None], None],
+    cancelled: Callable[[], bool],
+) -> Iterator[ZoneGraph]:
+    """Graphe de l'emprise : celui du job précédent s'il la contient, sinon construit ; rendu
+    ensuite pour le prochain. Passe par les étapes « zone » et « graphe »."""
+    stage("zone")
+    graphs = graphs if graphs is not None else GraphCache()
+    zone, token = graphs.take(bbox)
+    if zone is None:
+        with _opened(store) as maps:
+            osm, elevation = maps.load(bbox, progress=detail, cancelled=cancelled)
+        _check_cancelled(cancelled)
+        stage("graphe")
+        full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
+        zone = ZoneGraph(bbox, full, osm.pois, osm.complete)
+    else:
+        stage("graphe")
+    try:
+        yield zone
+    finally:
+        graphs.give(zone, token)
+
+
+def _stages(
+    progress: Callable[[Stage], None], detail: Callable[[str | None], None]
+) -> Callable[[Stage], None]:
+    def stage(s: Stage) -> None:
+        progress(s)
+        detail(None)
+
+    return stage
+
+
+def find_climbs(
+    req: ClimbsRequest,
+    *,
+    store: ZoneStore | None = None,
+    progress: Callable[[Stage], None] = lambda stage: None,
+    detail: Callable[[str | None], None] = lambda text: None,
+    cancelled: Callable[[], bool] = lambda: False,
+    graphs: GraphCache | None = None,
+) -> ClimbsResult:
+    """Côtes autour d'un endroit ; mêmes paramètres que `generate_routes`.
+
+    Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
+    """
+    _check_cancelled(cancelled)
+    stage = _stages(progress, detail)
+    with _zone_in(climbs_bbox(req), store, graphs, stage, detail, cancelled) as zone:
+        _check_cancelled(cancelled)
+        stage("cotes")
+        climbs = climbs_around(zone.graph, req.center, req.radius_km, cancelled)
+    message = None if climbs else f"Aucune côte à {_km(req.radius_km)} km"
+    return ClimbsResult(climbs=climbs, message=message)
+
+
 def generate_routes(
     req: RouteRequest,
     *,
@@ -243,38 +384,12 @@ def generate_routes(
     `graphs` : graphe de la génération précédente, réutilisé si sa zone contient celle-ci.
     Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
-    if store is None:
-        own = default_store()
-        try:
-            return generate_routes(
-                req, store=own, progress=progress, detail=detail, cancelled=cancelled, seed=seed,
-                ways=ways, loop_search=loop_search, graphs=graphs,
-            )
-        finally:
-            own.close()
-
-    def stage(s: Stage) -> None:
-        progress(s)
-        detail(None)
-
     _check_cancelled(cancelled)
-    _check_crow(req)
-    stage("zone")
-    bbox = request_bbox(req)
-    graphs = graphs if graphs is not None else GraphCache()
-    zone, token = graphs.take(bbox)
-    if zone is None:
-        osm, elevation = store.load(bbox, progress=detail, cancelled=cancelled)
-        _check_cancelled(cancelled)
-        stage("graphe")
-        full = build_graph(osm, elevation, ForestIndex(osm.forests), cancelled=cancelled)
-        zone = ZoneGraph(bbox, full, osm.pois, osm.complete)
-    else:
-        stage("graphe")
-    try:
+    if (refused := _check_crow(req)) is not None:
+        return refused, {}
+    stage = _stages(progress, detail)
+    with _zone_in(request_bbox(req), store, graphs, stage, detail, cancelled) as zone:
         return _routes_in(zone, req, stage, cancelled, seed, ways, loop_search or find_loops)
-    finally:
-        graphs.give(zone, token)
 
 
 def _routes_in(
@@ -306,13 +421,14 @@ def _routes_in(
         if end is not None and end not in graph.nodes:
             raise ParcoursError(MSG_NON_RELIEE)
         snapped = [_snap_via(full, graph, p, n) for n, p in enumerate(req.via, 1)]
-        vias = find_vias(graph, start, snapped, end)
     finally:
         ways(LazyWays(full, linked, ways_bbox(req)))
 
     _check_cancelled(cancelled)
     stage("recherche")
     deadline = time.monotonic() + (SEARCH_LIMIT_S if end is None else SEARCH_BUDGET_S)
+    climb = _linked_climb(full, graph, req, cancelled)
+    vias = find_vias(graph, start, snapped, end, climb)
     stats: dict = {}
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
@@ -324,6 +440,9 @@ def _routes_in(
                 return _too_short(tour, req), {}
             if tour is not None and _too_long(tour, req):
                 short = _too_short(tour, req)  # peut-être : la recherche tranchera
+            if tour is not None and climb is not None:
+                share = tour[1].distance_km / req.distance_km
+                vias = replace(vias, tight=share >= TIGHT_SHARE)
         sector = sector_of(req.direction, req.distance_km)
         imposed = {k: v for k, v in (("vias", vias), ("sector", sector)) if v is not None}
         cands = loop_search(
@@ -345,8 +464,8 @@ def _routes_in(
         gpx[proposal.id] = text
     message = None if proposals else _no_proposal_message(req)
     notice = d_plus_notice(req, proposals)
-    # Les points de passage remplacent les points d'intérêt : rien à en dire.
-    if notice is None and req.pois and req.kind == "loop" and not req.via:
+    # Les points de passage et la côte remplacent les points d'intérêt : rien à en dire.
+    if notice is None and req.pois and req.kind == "loop" and not _imposed(req):
         if not zone.complete:
             notice = NOTICE_OLD_MAPS
         elif proposals and not any(p.objective for p in proposals):
@@ -364,13 +483,13 @@ def _too_long(tour: Candidate, req: RouteRequest, error: float = 0.0) -> bool:
 
 
 def _too_short(tour: Candidate, req: RouteRequest) -> RouteResult:
-    """Réponse à une distance trop courte pour passer par tous les points, avec celle qu'il
-    faut demander."""
+    """Réponse à une distance trop courte pour passer par tous les points et la côte, avec
+    celle qu'il faut demander."""
     need = announced_km(tour[1].distance_km)
     if need > DISTANCE_MAX_KM:
-        return RouteResult(proposals=[], message=_too_far(req))
+        return RouteResult(proposals=[], message=_too_far(req), too_far=True)
     message = f"Il faut au moins {_km(need)} km pour passer {_by_points(req)}"
-    return RouteResult(proposals=[], message=message, min_distance_km=need)
+    return RouteResult(proposals=[], message=message, min_distance_km=need, too_far=True)
 
 
 @dataclass
@@ -380,7 +499,8 @@ class JobState:
     stage: Stage | None = None
     detail: str | None = None  # progression du téléchargement dans l'étape « zone »
     error: str | None = None
-    result: RouteResult | None = None
+    result: RouteResult | ClimbsResult | None = None
+    kind: JobKind = "routes"
     ways: bool = False  # couche des chemins disponible (dernier job, graphe construit)
 
 
@@ -393,8 +513,17 @@ class _Job:
     ways: LazyWays | None = None
 
 
+def _unexpected(kind: JobKind) -> str:
+    return MSG_INATTENDUE if kind == "routes" else MSG_INATTENDUE_COTES
+
+
+# Ce qu'un job rend : résultat, GPX et noms de fichiers par id de proposition.
+_Output = tuple[RouteResult | ClimbsResult, dict[str, str], dict[str, str]]
+
+
 class ParcoursRunner:
-    """Génère dans un thread démon ; seuls le dernier job et le précédent sont connus."""
+    """Travaille dans un thread démon ; seuls les deux derniers jobs de chaque type sont
+    connus."""
 
     def __init__(self, store_factory: Callable[[], ZoneStore] = default_store):
         self._factory = store_factory
@@ -406,23 +535,33 @@ class ParcoursRunner:
 
     def start(self, req: RouteRequest) -> str:
         """Annule le job en cours et lance la génération ; renvoie l'id du nouveau job."""
-        job = _Job(JobState(id=uuid.uuid4().hex[:12], status="running"))
+        return self._launch("routes", lambda job: self._generate(job, req))
+
+    def start_climbs(self, req: ClimbsRequest) -> str:
+        """Annule le job en cours et lance la recherche de côtes ; renvoie l'id du nouveau
+        job. Les boucles déjà trouvées et leur GPX restent disponibles."""
+        return self._launch("climbs", lambda job: self._discover(job, req))
+
+    def _launch(self, kind: JobKind, work: Callable[[_Job], _Output]) -> str:
+        job = _Job(JobState(id=uuid.uuid4().hex[:12], status="running", kind=kind))
         with self._lock:
+            same = [old for old in self._jobs.values() if old.state.kind == kind]
             for old in self._jobs.values():
                 old.cancel.set()
-                old.gpx = {}  # le GPX et les chemins ne sont gardés que pour le dernier job
+                old.ways = None  # retient le graphe entier : seulement pour le dernier job
+            for old in same:
+                old.gpx = {}
                 old.filenames = {}
-                old.ways = None
+            for old in same[: len(same) + 1 - JOBS_KEPT]:
+                del self._jobs[old.state.id]
             self._jobs[job.state.id] = job
-            while len(self._jobs) > JOBS_KEPT:
-                del self._jobs[next(iter(self._jobs))]
             self._active += 1
         try:
             threading.Thread(
-                target=self._run, args=(job, req), name="parcours", daemon=True
+                target=self._run, args=(job, work), name="parcours", daemon=True
             ).start()
         except BaseException:
-            self._finish(job, "error", error=MSG_INATTENDUE)
+            self._finish(job, "error", error=_unexpected(kind))
             raise
         return job.state.id
 
@@ -444,7 +583,7 @@ class ParcoursRunner:
         job: _Job,
         status: JobStatus,
         error: str | None = None,
-        result: RouteResult | None = None,
+        result: RouteResult | ClimbsResult | None = None,
         gpx: dict[str, str] | None = None,
         filenames: dict[str, str] | None = None,
     ) -> None:
@@ -461,40 +600,52 @@ class ParcoursRunner:
             job.gpx = gpx or {}
             job.filenames = filenames or {}
 
-    def _generate(self, job: _Job, req: RouteRequest) -> tuple[RouteResult, dict[str, str]]:
+    @contextmanager
+    def _followed(self, job: _Job) -> Iterator[dict]:
+        """Ce que les deux recherches reçoivent : cartes, suivi, annulation, graphe gardé."""
         store = self._factory()
         try:
-            return generate_routes(
-                req,
-                store=store,
-                progress=lambda stage: self._set_stage(job, stage),
-                detail=lambda text: self._set_detail(job, text),
-                cancelled=job.cancel.is_set,
-                ways=lambda layer: self._set_ways(job, layer),
-                graphs=self._graphs,
-            )
+            yield {
+                "store": store,
+                "progress": lambda stage: self._set_stage(job, stage),
+                "detail": lambda text: self._set_detail(job, text),
+                "cancelled": job.cancel.is_set,
+                "graphs": self._graphs,
+            }
         finally:
             store.close()
 
-    def _run(self, job: _Job, req: RouteRequest) -> None:
+    def _generate(self, job: _Job, req: RouteRequest) -> _Output:
+        with self._followed(job) as follow:
+            result, gpx = generate_routes(
+                req, ways=lambda layer: self._set_ways(job, layer), **follow
+            )
+        filenames = {
+            p.id: gpx_filename(req.kind, p.distance_km, p.d_plus_m) for p in result.proposals
+        }
+        return result, gpx, filenames
+
+    def _discover(self, job: _Job, req: ClimbsRequest) -> _Output:
+        with self._followed(job) as follow:
+            return find_climbs(req, **follow), {}, {}
+
+    def _run(self, job: _Job, work: Callable[[_Job], _Output]) -> None:
+        unexpected = _unexpected(job.state.kind)
         try:
-            result, gpx = self._generate(job, req)
+            result, gpx, filenames = work(job)
         except JobCancelled:
             self._finish(job, "cancelled")
         except CoachError as exc:
             self._finish(job, "error", error=str(exc))
         except Exception:
-            log.exception("Génération de parcours échouée")
-            self._finish(job, "error", error=MSG_INATTENDUE)
+            log.exception("Recherche de parcours échouée")
+            self._finish(job, "error", error=unexpected)
         except BaseException:
             # SystemExit, KeyboardInterrupt… : le job est clos (compteur `_active`) puis on relaie.
-            log.exception("Génération de parcours interrompue")
-            self._finish(job, "error", error=MSG_INATTENDUE)
+            log.exception("Recherche de parcours interrompue")
+            self._finish(job, "error", error=unexpected)
             raise
         else:
-            filenames = {
-                p.id: gpx_filename(req.kind, p.distance_km, p.d_plus_m) for p in result.proposals
-            }
             self._finish(job, "done", result=result, gpx=gpx, filenames=filenames)
 
     def state(self, job_id: str) -> JobState | None:
@@ -531,7 +682,7 @@ class ParcoursRunner:
         return None if found is None else found[1]
 
     def gpx_file(self, job_id: str, proposal_id: str) -> tuple[str, str] | None:
-        """(nom de fichier, texte GPX) d'une proposition du dernier job, ou None."""
+        """(nom de fichier, texte GPX) d'une proposition de la dernière génération, ou None."""
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or proposal_id not in job.gpx:
@@ -540,7 +691,7 @@ class ParcoursRunner:
             return name, job.gpx[proposal_id]
 
     def busy(self) -> bool:
-        """Vrai tant qu'une génération ou une opération sur les packs tourne."""
+        """Vrai tant qu'une recherche ou une opération sur les packs tourne."""
         with self._lock:
             return self._active > 0
 

@@ -4,7 +4,14 @@ import pytest
 from coach.api.deps import hash_pin
 from coach.config import load_settings, save_settings
 from coach.parcours import geocode
-from coach.parcours.models import BuildRequest, ParcoursError, RouteRequest, RouteResult
+from coach.parcours.models import (
+    BuildRequest,
+    ClimbsRequest,
+    ClimbsResult,
+    ParcoursError,
+    RouteRequest,
+    RouteResult,
+)
 from coach.parcours.trace import to_gpx
 from coach.parcours.ways import PathSection, WaysLayer
 from coach.services.packs import PackJob
@@ -26,6 +33,10 @@ class FakeRunner:
     def start(self, req):
         self.requests.append(req)
         return "j1"
+
+    def start_climbs(self, req):
+        self.requests.append(req)
+        return "c1"
 
     def state(self, job_id):
         return self.states.get(job_id)
@@ -84,6 +95,42 @@ def test_job_request_accepts_points_and_direction(make_client, runner):
     assert c.post("/api/parcours/jobs", json={**LOOP, "via": points * 6}).status_code == 422
 
 
+def test_job_request_accepts_a_climb(make_client, runner):
+    c = make_client(parcours_runner=runner)
+    climb = {
+        "bottom": {"lat": 45.91, "lon": 6.1}, "top": {"lat": 45.92, "lon": 6.1}, "length_m": 1200,
+    }
+    assert c.post("/api/parcours/jobs", json={**LOOP, "climb": climb}).status_code == 202
+    assert runner.requests[0].climb.model_dump() == climb
+
+
+def test_post_climbs(make_client, runner):
+    c = make_client(parcours_runner=runner)
+    r = c.post("/api/parcours/climbs", json={"center": {"lat": 45.9, "lon": 6.1}, "radius_km": 8})
+    assert r.status_code == 202 and r.json() == {"id": "c1"}
+    assert isinstance(runner.requests[0], ClimbsRequest) and runner.requests[0].radius_km == 8
+    c.post("/api/parcours/climbs", json={"center": {"lat": 45.9, "lon": 6.1}})
+    assert runner.requests[1].radius_km == 5
+
+
+@pytest.mark.parametrize("radius", [1, 11, "loin"])
+def test_climbs_radius_is_checked(make_client, runner, radius):
+    c = make_client(parcours_runner=runner)
+    body = {"center": {"lat": 45.9, "lon": 6.1}, "radius_km": radius}
+    r = c.post("/api/parcours/climbs", json=body)
+    assert r.status_code == 422 and r.json()["code"] == "invalid" and runner.requests == []
+
+
+def test_job_state_has_its_kind(make_client, runner):
+    result = ClimbsResult(climbs=[], message="Aucune côte à 5 km")
+    runner.states["c1"] = JobState(id="c1", kind="climbs", status="done", result=result)
+    c = make_client(parcours_runner=runner)
+    body = c.get("/api/parcours/jobs/c1").json()
+    assert body["kind"] == "climbs"
+    assert body["result"] == {"climbs": [], "message": "Aucune côte à 5 km"}
+    assert c.get("/api/parcours/jobs/j1").json()["kind"] == "routes"
+
+
 def test_job_state_gives_the_minimum_distance(make_client, runner):
     result = RouteResult(proposals=[], message="Il faut au moins 14 km", min_distance_km=14)
     runner.states["j2"] = JobState(id="j2", status="done", result=result)
@@ -104,9 +151,11 @@ def test_get_job_state(make_client, runner):
     r = c.get("/api/parcours/jobs/j1")
     assert r.status_code == 200
     assert r.json() == {
-        "id": "j1", "status": "done", "stage": None, "detail": None, "error": None,
+        "id": "j1", "kind": "routes", "status": "done", "stage": None, "detail": None,
+        "error": None,
         "result": {
             "proposals": [], "message": "rien", "notice": None, "min_distance_km": None,
+            "too_far": False,
         },
         "ways": False,
     }
@@ -169,6 +218,7 @@ def test_parcours_requires_pin_in_lan(make_client, runner):
     c = make_client(lan=True, parcours_runner=runner)
     assert c.get("/api/parcours/jobs/j1").json()["code"] == "pin_required"
     assert c.post("/api/parcours/jobs", json=LOOP).status_code == 401
+    assert c.post("/api/parcours/climbs", json={"center": LOOP["start"]}).status_code == 401
     assert c.get("/api/parcours/geocode?q=Annecy").status_code == 401
     c.post("/api/auth/pin", json={"pin": "1234"})
     assert c.get("/api/parcours/jobs/j1").status_code == 200

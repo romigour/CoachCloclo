@@ -96,7 +96,7 @@ def crossed_paths():
 
 def test_shortest_tour_leaves_the_shortest_path_when_the_loop_gains():
     g = crossed_paths()
-    _, c = shortest_tour(g, 1, loop_req(8), find_vias(g, 1, [4]), soon(), never)
+    _, c = shortest_tour(g, 1, loop_req(5), find_vias(g, 1, [4]), soon(), never)
     assert c.distance_km == pytest.approx(2 * (1.40 + 1.94), abs=0.05)  # pas 7,26
 
 
@@ -113,11 +113,19 @@ def test_shortest_tour_when_the_only_other_access_is_long():
     assert c.distance_km == pytest.approx(1.2 + 3.0 + 3.2, abs=0.05) and c.reused_share == 0
 
 
+def test_shortest_tour_is_not_refined_when_the_distance_is_enough(monkeypatch):
+    """Le temps de recherche va aux boucles, pas à un minimum qui ne servira pas."""
+    monkeypatch.setattr(tours._Tours, "tight", lambda *a: pytest.fail("tour raffiné pour rien"))
+    g = crossed_paths()
+    _, c = shortest_tour(g, 1, loop_req(8), find_vias(g, 1, [4]), soon(), never)
+    assert c.distance_km == pytest.approx(7.26, abs=0.05)
+
+
 def test_shortest_tour_out_of_time_is_still_given(monkeypatch):
     """Beaucoup de points sur une grande carte : un tour un peu trop long vaut mieux que rien."""
     monkeypatch.setattr(tours, "TIGHT_TIME_S", 0.0)
     g, points = big_grid(), [node(15, 22), node(20, 20), node(11, 17)]
-    path, c = shortest_tour(g, BIG_CENTER, loop_req(8), find_vias(g, BIG_CENTER, points),
+    path, c = shortest_tour(g, BIG_CENTER, loop_req(3), find_vias(g, BIG_CENTER, points),
                             soon(), never)
     assert set(points) <= set(nodes_of(g, path, BIG_CENTER)) and not c.rejected
 

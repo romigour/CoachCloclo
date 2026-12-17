@@ -253,30 +253,35 @@ def shortest_tour(
     cancelled: Callable[[], bool],
 ) -> Candidate | None:
     """Plus courte boucle trouvée qui passe par tous les points et respecte les règles de
-    reprise, trop longue de `TOUR_ERROR` au plus ; None si aucun des `TOUR_ORDERS` meilleurs
-    ordres n'en donne une."""
+    reprise ; None si aucun des `TOUR_ORDERS` meilleurs ordres n'en donne une.
+
+    Faite une liaison après l'autre, elle suffit quand la distance demandée la dépasse.
+    Sinon elle est raffinée, et n'est plus trop longue que de `TOUR_ERROR` au plus."""
     tours = _Tours(graph, start, start, req, vias, deadline, cancelled)
     if tours.late():
         return None
     orders = tours.orders(tours.lengths(SHORTEST))
-    stop = time.monotonic() + TIGHT_TIME_S
     best: Candidate | None = None
+
+    def beaten(length: float) -> bool:
+        return best is not None and length / 1000 >= best[1].distance_km
+
     for length, stops in orders:
-        if best is not None and length / 1000 >= best[1].distance_km:
-            break  # aucun ordre suivant ne peut faire moins
-        for path, c in tours.tight(stops, stop):
-            if best is None or c.distance_km < best[1].distance_km:
-                best = (path, c)
-    if best is not None:
-        return best
-    # Faute de temps (beaucoup de points) : une liaison après l'autre, un peu plus long.
-    for _, stops in orders:
-        path = tours.join(stops, SHORTEST)
+        path = None if beaten(length) else tours.join(stops, SHORTEST)
         if path is not None:
             c = check(graph, path, req, vias=vias)
-            if not c.rejected:
-                return path, c
-    return None
+            if not c.rejected and not beaten(c.distance_km * 1000):
+                best = (path, c)
+    if best is not None and best[1].distance_km <= req.distance_km:
+        return best
+    stop = time.monotonic() + TIGHT_TIME_S
+    for length, stops in orders:
+        if beaten(length):
+            break  # aucun ordre suivant ne peut faire moins
+        for path, c in tours.tight(stops, stop):
+            if not beaten(c.distance_km * 1000):
+                best = (path, c)
+    return best
 
 
 def tour_loops(

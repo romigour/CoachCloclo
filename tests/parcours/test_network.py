@@ -20,6 +20,7 @@ from tests.parcours.helpers import (
     BIG_CENTER,
     CENTER,
     big_grid,
+    climb_along,
     dead_end,
     foothill,
     hills,
@@ -301,6 +302,21 @@ def test_network_is_unchanged_without_via_nor_side(seed):
     assert size(build(loop_req(6))) == pytest.approx((149, 12922, 172), rel=0.2)
 
 
+@pytest.mark.parametrize("seed", [1, 2])
+def test_network_is_unchanged_without_climb(seed):
+    """Valeurs relevées sur la version 1.13.0, avec des points imposés et sans côte ; à 20 %
+    près, comme au-dessus."""
+
+    def build(req):
+        g = hills()
+        vias = find_vias(g, CENTER, [grid_node(6, 10), grid_node(13, 8)])
+        end = time.monotonic() + 60
+        return build_network(g, CENTER, req, end, never, Random(seed), vias=vias)
+
+    assert size(build(loop_req(6, d_plus=200))) == pytest.approx((61, 2128, 64), rel=0.2)
+    assert size(build(loop_req(6))) == pytest.approx((142, 12298, 165), rel=0.2)
+
+
 def test_vias_are_points_even_very_close_to_the_start():
     g = big_grid([way(9999, [node(15, 15), 99], [(3000, 3000), (3080, 3060)]),
                   way(9998, [99, node(16, 15)], [(3080, 3060), (3000, 3200)])])
@@ -370,3 +386,44 @@ def test_no_second_way_at_the_end_of_a_dead_end():
     g, _ = dead_end(600)
     net = net_of(g, BIG_CENTER, loop_req(9), vias=find_vias(g, BIG_CENTER, [99]))
     assert len(net.home[99]) == 1
+
+
+# -- côte imposée --------------------------------------------------------------------
+
+# Côte en baïonnette : du bas au haut, la colonne 6 serait plus courte de 400 m.
+BAYONET = [grid_node(10, 6), *(grid_node(i, 7) for i in range(10, 15)), grid_node(14, 6)]
+
+
+def imposed(start=CENTER, nodes=BAYONET):
+    g = hills()
+    climb = climb_along(g, nodes)
+    return g, climb, find_vias(g, start, [], climb=climb)
+
+
+@pytest.mark.parametrize("goal", [{"d_plus": 250}, {"mode": "flat"}])
+@pytest.mark.parametrize("start", [CENTER, BAYONET[0], BAYONET[-1]], ids=["loin", "bas", "haut"])
+def test_imposed_climb_is_the_only_leg_between_its_ends(start, goal):
+    g, climb, vias = imposed(start)
+    net = net_of(g, start, loop_req(8, **goal), vias=vias)
+    ways = [leg.path for leg in all_legs(net) if (leg.a, leg.b) == (climb.bottom, climb.top)]
+    assert ways == [climb.steps]
+
+
+@pytest.mark.parametrize("goal", [{"d_plus": 250}, {"mode": "flat"}])
+def test_other_legs_avoid_the_imposed_climb(goal):
+    g, climb, vias = imposed()
+    net = net_of(g, CENTER, loop_req(8, **goal), vias=vias)
+    assert len(vias.avoid) == len(climb.steps)
+    # À 400 m au plus de la portée (2,8 km), le contournement n'est plus cherché.
+    others = [
+        leg for leg in all_legs(net) if leg.path != climb.steps and leg.length_m <= 2000
+    ]
+    assert len(others) > 100 and not any(leg.edges & vias.avoid for leg in others)
+
+
+def test_way_to_the_bottom_of_the_climb():
+    g, climb, vias = imposed()
+    net = net_of(g, CENTER, loop_req(8, d_plus=250), vias=vias)
+    assert set(net.to_via) == {climb.bottom}  # le haut ne s'atteint que par la côte
+    # 800 m par la rue du centre, mais elle finit sur la côte : on la contourne.
+    assert net.to_via[climb.bottom][CENTER] == pytest.approx(1200, rel=0.01)

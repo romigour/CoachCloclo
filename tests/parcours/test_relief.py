@@ -18,6 +18,7 @@ from tests.parcours.helpers import (
     CENTER,
     VIEW,
     big_grid,
+    climb_along,
     hills,
     loop_req,
     mk_check,
@@ -229,12 +230,19 @@ def test_cancelled():
 # -- points imposés et côté choisi ---------------------------------------------------
 
 VIAS = Vias((grid_node(10, 15),), frozenset())
+CLIMB = climb_along(hills(), [grid_node(i, 6) for i in range(10, 15)])
+UP = Vias((CLIMB.bottom, CLIMB.top), frozenset(), CLIMB)  # une côte seule, sans autre point
 EAST = Sector(90, 300)
 
 
-@pytest.mark.parametrize("asked", [{"vias": VIAS}, {"sector": EAST}, {"vias": VIAS, "sector": EAST}])
+@pytest.mark.parametrize(
+    "asked",
+    [{"vias": VIAS}, {"sector": EAST}, {"vias": VIAS, "sector": EAST}, {"vias": UP}],
+    ids=["point", "direction", "point et direction", "côte"],
+)
 def test_circle_is_never_used_with_vias_or_a_direction(monkeypatch, asked):
-    """La recherche en cercle ne sait ni passer par un point, ni tenir une direction."""
+    """La recherche en cercle ne sait ni passer par un point ou une côte, ni tenir une
+    direction."""
     steps = Steps(monkeypatch, again=1)
     out = find(hills(), CENTER, loop_req(6, d_plus=100), **asked)
     assert steps.calls == ["network", "chain", "tours", "repeats", "chain"] and len(out) == 1

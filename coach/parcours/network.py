@@ -76,6 +76,9 @@ VIA_REACH = 1.0  # chemins cherchés vers un point imposé, en part de la distan
 STEM_SHARE = 0.8
 STEM_PENALTY = 20.0  # poids des tronçons à éviter : même une route passe avant
 SECOND_LIMIT = 1.3  # ces liaisons peuvent être plus longues que les autres
+# Poids des tronçons de la côte choisie pour les autres liaisons : la descendre pour la
+# remonter gâcherait la boucle.
+CLIMB_PENALTY = 20.0
 # -- montées refaites --
 REPEAT_MAX = 60
 REPEAT_MIN_UP_M = 40.0
@@ -436,7 +439,9 @@ class _Builder:
             x, y = proj.to_xy(*graph.nodes[n])
             if math.hypot(x, y) <= zone:
                 self.xy[n] = (x, y)
-        self.router = _Router.of_graph(graph, self.xy, self._cost, cancelled)
+        self.climb = vias.climb if vias is not None else None
+        self.avoid = vias.avoid if vias is not None else frozenset()
+        self.router = _Router.of_graph(graph, self.xy, self._route_cost, cancelled)
         self.back_m = max(HOME_SHARE * self.goal_m, self.limit_m)
         reach = self.back_m if vias is None else VIA_REACH * self.goal_m
         self.back = self.router.reversed().tree(start, reach)
@@ -444,6 +449,13 @@ class _Builder:
 
     def _cost(self, eid: int, fwd: bool) -> float:
         return _base_cost(self.g, eid, fwd, self.params)
+
+    def _penalty(self, eid: int) -> float:
+        return CLIMB_PENALTY if eid in self.avoid else 1.0
+
+    def _route_cost(self, eid: int, fwd: bool) -> float:
+        """Coût pour choisir un chemin, qui s'écarte de la côte choisie."""
+        return self._cost(eid, fwd) * self._penalty(eid)
 
     def _choose(self, targets: Sequence[int]) -> dict[tuple[int, int], Climb]:
         """Remplit `net.points`, les plus utiles d'abord ; rend les côtes retenues."""
@@ -472,7 +484,12 @@ class _Builder:
             room = max(MAX_POINTS + 1 - len(chosen), 0)
             chosen.update(dict.fromkeys(self.rng.sample(rest, min(room, len(rest)))))
         self.net.points = list(chosen)[: (FLAT_POINTS if self.flat else MAX_POINTS) + 1]
-        return {(c.bottom, c.top): c for c in climbs}
+        # Une côte qui recouvre celle qui est choisie la ferait monter deux fois.
+        apart = (c for c in climbs if not any(eid in self.avoid for eid, _ in c.steps))
+        legs = {(c.bottom, c.top): c for c in apart}
+        if self.climb is not None:
+            legs[self.climb.bottom, self.climb.top] = self.climb
+        return legs
 
     def _climb_leg(self, c: Climb) -> Leg:
         cost = sum(self._cost(eid, fwd) for eid, fwd in c.steps)
@@ -497,7 +514,7 @@ class _Builder:
         """Seconde liaison départ ↔ point, par le chemin le plus court en profil « doux »
         (routes calmes admises), quand elle fait gagner au moins DIRECT_GAIN."""
         profile, edges = PROFILES["soft"], self.g.edges
-        soft = self.router.weighed(lambda eid: profile[edges[eid].cls])
+        soft = self.router.weighed(lambda eid: profile[edges[eid].cls] * self._penalty(eid))
         tree = soft.tree(self.start, self.limit_m)
         normal = {leg.b: leg.length_m for leg in self.net.legs.get(self.start, [])}
         for n in self.net.points[1:]:
@@ -515,6 +532,8 @@ class _Builder:
                 self._add_path(n, self.start, length, back)
 
     def _add_path(self, a: int, b: int, length: float, path: list[Step]) -> None:
+        if self.climb is not None and (a, b) == (self.climb.bottom, self.climb.top):
+            return  # du bas au haut, seulement par la côte
         cost = sum(self._cost(eid, fwd) for eid, fwd in path)
         if cost < math.inf:
             up = sum(self.g.edge_up(eid, fwd) for eid, fwd in path)
@@ -547,7 +566,7 @@ class _Builder:
 
     def _ways_to_vias(self) -> None:
         arriving = self.small.reversed()
-        for v in self.net.vias.nodes:
+        for v in (stop.entry for stop in self.net.vias.stops):
             if v not in self.net.home:
                 continue
             length = arriving.tree(v, VIA_REACH * self.goal_m).length
@@ -601,7 +620,7 @@ class _Builder:
                 self._add_path(m, v, length, [(eid, not fwd) for eid, fwd in reversed(path)])
 
     def _per_m(self, eid: int) -> float:
-        return self._cost(eid, True) / max(self.g.edges[eid].length_m, 1e-9)
+        return self._route_cost(eid, True) / max(self.g.edges[eid].length_m, 1e-9)
 
     def build(self, targets: Sequence[int]) -> Network:
         if time.monotonic() > self.deadline:

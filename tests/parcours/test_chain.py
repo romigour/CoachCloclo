@@ -31,6 +31,7 @@ from tests.parcours.helpers import (
     CENTER,
     VIEW,
     big_grid,
+    climb_along,
     dead_end,
     far_hills,
     hills,
@@ -357,8 +358,8 @@ def node(i: int, j: int) -> int:
     return grid_node(i, j, BIG)
 
 
-def run_with(g, start, req, via=(), sector=None, *, pool=5, seed=1, **kw):
-    vias = find_vias(g, start, via)
+def run_with(g, start, req, via=(), sector=None, *, climb=None, pool=5, seed=1, **kw):
+    vias = find_vias(g, start, via, climb=climb)
     rng = Random(seed)
     net = build_network(g, start, req, time.monotonic() + 30, never, rng, vias=vias, sector=sector)
     return chain_loops(g, net, req, {}, [], rng, time.monotonic() + 30, never, pool=pool, **kw)
@@ -425,3 +426,97 @@ def test_via_too_far_gives_nothing():
     g = big_grid()
     res = run_with(g, BIG_CENTER, loop_req(3), [node(15, 25)])  # 2 km à l'aller
     assert res.conforming == [] and res.near == []
+
+
+# -- côte imposée --------------------------------------------------------------------
+
+# Colonne 6 des collines : 800 m et 120 m de D+, à 800 m du centre.
+CLIMB = [grid_node(i, 6) for i in range(10, 15)]
+
+
+def goes_up(climb, path) -> bool:
+    steps, n = list(climb.steps), len(climb.steps)
+    return any(path[i : i + n] == steps for i in range(len(path)))
+
+
+@pytest.mark.parametrize("goal", [{"d_plus": 300}, {"mode": "max"}, {"mode": "flat"}])
+def test_every_loop_goes_up_the_climb(goal):
+    g = hills()
+    climb = climb_along(g, CLIMB)
+    res = run_with(g, CENTER, loop_req(8, **goal), climb=climb)
+    assert len(res.conforming) >= 2
+    for path, c in res.conforming + res.near:
+        assert goes_up(climb, path) and not c.rejected
+
+
+def test_climb_and_points():
+    g, via = hills(), [grid_node(6, 12), grid_node(12, 6)]  # le second est sur la côte
+    climb = climb_along(g, CLIMB)
+    res = run_with(g, CENTER, loop_req(9, d_plus=400), via, climb=climb)
+    assert res.conforming
+    for path, _ in res.conforming:
+        assert goes_up(climb, path) and set(via) <= set(nodes_of(g, path, CENTER))
+
+
+@pytest.mark.parametrize("where", [0, -1, 2], ids=["bas", "haut", "milieu"])
+def test_start_on_the_climb(where):
+    g = hills()
+    climb = climb_along(g, CLIMB)
+    res = run_with(g, CLIMB[where], loop_req(8, d_plus=350), climb=climb)
+    assert res.conforming
+    for path, c in res.conforming:
+        assert goes_up(climb, path) and not c.rejected
+
+
+def test_climb_in_a_dead_end():
+    """Le seul retour est la côte elle-même : elle est redescendue."""
+    g, _ = dead_end(600)
+    climb = climb_along(g, [node(15, 29), 99])
+    res = run_with(g, BIG_CENTER, loop_req(10), climb=climb)
+    assert res.conforming and all(goes_up(climb, path) for path, _ in res.conforming)
+
+
+def served(monkeypatch, g, vias) -> list[list[tuple[float, bool]]]:
+    """(longueur, tout est vu) des suites servies par chaque appel de `_options`, quand leur
+    valeur est leur longueur."""
+    out = []
+    real = chain._Beam._options
+
+    def options(self, chains):
+        found = list(real(self, chains))
+        out.append([
+            (length, c.seen | self.legs.seen(leg) == self.legs.every)
+            for c, leg, length, _, _ in found
+        ])
+        return iter(found)
+
+    monkeypatch.setattr(chain._Beam, "_value", lambda self, leg, length, up, cost: length)
+    monkeypatch.setattr(chain._Beam, "_options", options)
+    monkeypatch.setattr(chain, "BEAM", 60)
+    rng, req = Random(1), loop_req(8, d_plus=300)
+    net = build_network(g, CENTER, req, time.monotonic() + 30, never, rng, vias=vias)
+    chain_loops(g, net, req, {}, [], rng, time.monotonic() + 30, never, pool=5)
+    return out
+
+
+@pytest.mark.parametrize("cells", [[], [(6, 10), (13, 8)]])
+def test_chains_are_served_by_value_without_climb(monkeypatch, cells):
+    g = hills()
+    rounds = served(monkeypatch, g, find_vias(g, CENTER, [grid_node(i, j) for i, j in cells]))
+    assert len(rounds) > 2
+    for lengths in ([length for length, _ in r] for r in rounds):
+        assert lengths == sorted(lengths)
+
+
+def test_chains_with_the_climb_keep_their_place(monkeypatch):
+    """Les suites qui ont monté la côte, plus longues donc moins bonnes ici, sont servies en
+    alternance avec les autres : jamais évincées. Dans chaque groupe, la meilleure d'abord."""
+    g = hills()
+    rounds = served(monkeypatch, g, find_vias(g, CENTER, [], climb=climb_along(g, CLIMB)))
+    mixed = [r for r in rounds if 5 <= sum(up for _, up in r) <= len(r) - 5]
+    assert mixed
+    for r in mixed:
+        assert sum(up for _, up in r[:10]) == 5
+        for side in (True, False):
+            lengths = [length for length, up in r if up is side]
+            assert lengths == sorted(lengths)

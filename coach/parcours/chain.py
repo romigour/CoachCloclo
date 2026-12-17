@@ -95,7 +95,7 @@ class _Chain:
     cost: float = 0.0
     reused: float = 0.0
     goal: int | None = None  # nœud d'objectif traversé
-    seen: int = 0  # points imposés déjà vus, un bit chacun
+    seen: int = 0  # arrêts imposés déjà vus, un bit chacun
 
 
 @dataclass(slots=True, eq=False)
@@ -136,39 +136,53 @@ class _Legs:
         self._back: dict[tuple[int, int], tuple[float, float, float]] = {}
 
     def _vias(self, net: Network, home: dict[int, Leg]) -> None:
-        """Points imposés : ceux que voit chaque liaison, et le reste à parcourir."""
-        vias = net.vias
-        nodes = vias.nodes if vias is not None else ()
+        """Arrêts imposés (les points, puis la côte) : ceux que voit chaque liaison, et le
+        reste à parcourir."""
+        vias = self.vias = net.vias
+        stops = vias.stops if vias is not None else ()
         self.forced = vias.forced if vias is not None else frozenset()
-        self.bit = {n: 1 << i for i, n in enumerate(nodes)}
-        self.every = (1 << len(nodes)) - 1
+        self.imposed = frozenset(vias.nodes) if vias is not None else frozenset()
+        has_climb = vias is not None and vias.climb is not None
+        self.climb_bit = 1 << (len(stops) - 1) if has_climb else 0
+        self.bit = {s.entry: 1 << i for i, s in enumerate(stops) if 1 << i != self.climb_bit}
+        self.every = (1 << len(stops)) - 1
         self._seen: dict[int, int] = {}
-        if not nodes:
+        if not stops:
             return
         points = sorted(home)
         column = {n: i for i, n in enumerate(points)}
         self.masks = np.array([self.seen(x) for x in self.all], dtype=np.int64)
         self.ends = np.array([column[x.b] for x in self.all], dtype=np.int64)
-        # ahead[vus, point] : longueur pour voir les points restants puis rentrer. Chaque
-        # ligne se déduit de celles où un point de plus est vu.
-        ways = [net.to_via.get(v, {}) for v in nodes]
+        # ahead[vus, point] : longueur pour voir les arrêts restants puis rentrer. Chaque
+        # ligne se déduit de celles où un arrêt de plus est vu.
+        ways = [net.to_via.get(s.entry, {}) for s in stops]
         to = np.array([[way.get(p, np.inf) for p in points] for way in ways])
         self.ahead = np.full((self.every + 1, len(points)), np.inf)
         self.ahead[self.every] = [home[p].length_m for p in points]
         for seen in range(self.every - 1, -1, -1):
-            for i, v in enumerate(nodes):
-                if not seen >> i & 1 and v in column:
-                    then = self.ahead[seen | 1 << i, column[v]]
-                    self.ahead[seen] = np.minimum(self.ahead[seen], to[i] + then)
+            for i, stop in enumerate(stops):
+                after = seen | 1 << i
+                if after == seen:
+                    continue
+                if stop.exit in column:
+                    then = self.ahead[after, column[stop.exit]]
+                elif stop.exit == net.start and after == self.every:
+                    then = 0.0  # la côte finit au départ : la boucle aussi
+                else:
+                    continue
+                self.ahead[seen] = np.minimum(self.ahead[seen], to[i] + stop.inner + then)
 
     def seen(self, leg: Leg) -> int:
-        """Points imposés que voit la liaison, en chemin compris."""
+        """Arrêts imposés que voit la liaison, en chemin compris ; la côte, seulement si elle
+        la monte en entier."""
         found = self._seen.get(leg.id)
         if found is None:
             found = 0
             for eid, _ in leg.path if self.bit else ():
                 e = self.g.edges[eid]
                 found |= self.bit.get(e.u, 0) | self.bit.get(e.v, 0)
+            if self.climb_bit and self.vias.climbs_it(leg.path):
+                found |= self.climb_bit
             self._seen[leg.id] = found
         return found
 
@@ -193,7 +207,7 @@ class _Legs:
         """(longueur, D+) retirés au raccord de `a` à `b` ; None si le raccord est refusé.
         L'aller-retour vers un objectif ou un point imposé est gardé, s'il est court."""
         one_way, up, avoidable = self.backtrack(a, b)
-        if a.b in self.targets or a.b in self.bit:
+        if a.b in self.targets or a.b in self.imposed:
             return (0.0, 0.0) if avoidable <= SPUR_MAX_M else None
         if 2 * one_way > BACKTRACK_MAX * b.length_m or one_way > BACKTRACK_MAX * a.length_m:
             return None
@@ -239,6 +253,18 @@ class _Legs:
         return max(total, 0.0)
 
 
+def _in_turn(groups: np.ndarray) -> np.ndarray:
+    """Ordre qui prend le premier de chaque groupe, puis le deuxième de chacun, etc.
+
+    Les meilleures suites vont vers les meilleures côtes, rarement vers celle qui est
+    imposée : rangées par valeur seule, elles évinceraient celles qui y passent."""
+    rank = np.empty(len(groups), dtype=np.int64)
+    for g in np.unique(groups):
+        same = groups == g
+        rank[same] = np.arange(np.count_nonzero(same))
+    return np.argsort(rank, kind="stable")
+
+
 class _Beam:
     def __init__(self, net: Network, legs: _Legs, req: RouteRequest, rng: random.Random,
                  deadline: float, cancelled: Callable[[], bool], redo: bool,
@@ -272,7 +298,7 @@ class _Beam:
 
     def _options(self, chains: list[_Chain]) -> Iterator[tuple[_Chain, Leg, float, float, float]]:
         """Suites possibles d'un pas de plus (suite, liaison, longueur, D+, coût), de la
-        meilleure à la moins bonne."""
+        meilleure à la moins bonne ; avec une côte, à tour de rôle selon ce qu'elles ont vu."""
         t = self.legs
         spans = [t.slices.get(c.legs[-1].b if c.legs else self.net.start, (0, 0)) for c in chains]
         counts = np.array([b - a for a, b in spans])
@@ -297,6 +323,9 @@ class _Beam:
         fits = np.flatnonzero((length > 0) & (length + left <= LENGTH_MAX * self.goal_m))
         value = self._value(leg[fits], length[fits], up[fits], cost[fits])
         order = fits[np.argsort(value, kind="stable")]
+        if t.climb_bit:
+            seen = np.array([c.seen for c in chains])[owner[order]] | t.masks[leg[order]]
+            order = order[_in_turn(np.bitwise_count(seen))]
         for k in range(0, len(order), POLL):
             if self.cancelled():
                 raise JobCancelled()

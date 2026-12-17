@@ -10,7 +10,7 @@ from PIL import Image
 
 from coach.parcours.elevation import tiles_for_bbox
 from coach.parcours.geo import LocalProjection, haversine_m
-from coach.parcours.models import LatLon, RouteRequest, ZoneUnavailable
+from coach.parcours.models import ClimbRef, ClimbsRequest, LatLon, RouteRequest, ZoneUnavailable
 from coach.parcours.osm import OsmData
 from coach.parcours.poi import Poi
 from coach.parcours.zone import (
@@ -23,6 +23,7 @@ from coach.parcours.zone import (
     ZoneStore,
     carreaux,
     _fusionner,
+    climbs_bbox,
     request_bbox,
 )
 from coach.version import app_version
@@ -173,6 +174,28 @@ def test_direction_never_shrinks_a_small_zone():
 
 def test_a_to_b_bbox_contains_vias():
     req = RouteRequest(kind="a_to_b", start=_at(0, 0), end=_at(4, 0), via=[_at(2, 5)])
+    assert _sides_km(request_bbox(req)) == pytest.approx((7, 6, 2, 2), abs=0.03)
+
+
+@pytest.mark.parametrize("lat", [48.0, 60.0])
+def test_climbs_bbox_has_a_margin(lat):
+    south, west, north, east = climbs_bbox(ClimbsRequest(center=LatLon(lat=lat, lon=6.0), radius_km=5))
+    center = (lat, 6.0)
+    for edge in ((south, 6.0), (north, 6.0), (lat, west), (lat, east)):
+        assert 7000 - 1 <= haversine_m(center, edge) <= 7000 + 25  # un peu plus large en longitude
+
+
+def _climb(bottom, top):
+    return ClimbRef(bottom=LatLon(**_at(*bottom)), top=LatLon(**_at(*top)), length_m=1200)
+
+
+def test_request_bbox_holds_the_whole_climb():
+    req = loop(6).model_copy(update={"climb": _climb((5, 0), (6, 4))})
+    assert _sides_km(request_bbox(req)) == pytest.approx((6, 8, 3, 3), abs=0.03)
+
+
+def test_a_to_b_bbox_holds_the_whole_climb():
+    req = RouteRequest(kind="a_to_b", start=_at(0, 0), end=_at(4, 0), climb=_climb((2, 4), (2, 5)))
     assert _sides_km(request_bbox(req)) == pytest.approx((7, 6, 2, 2), abs=0.03)
 
 

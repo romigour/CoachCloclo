@@ -5,6 +5,8 @@ from pydantic import ValidationError
 
 from coach.parcours.geo import LocalProjection
 from coach.parcours.models import (
+    ClimbRef,
+    ClimbsRequest,
     ElevationGoal,
     LatLon,
     RouteRequest,
@@ -116,3 +118,56 @@ def test_crow_tour_of_ten_points_is_exact():
 
 def test_result_has_no_minimum_by_default():
     assert RouteResult(proposals=[]).min_distance_km is None
+
+
+# -- côte choisie --------------------------------------------------------------------
+
+
+def climb(bottom: LatLon, top: LatLon, length_m: float = 900) -> ClimbRef:
+    return ClimbRef(bottom=bottom, top=top, length_m=length_m)
+
+
+def test_request_without_climb_is_still_valid():
+    req = RouteRequest(kind="loop", start=P, distance_km=10)
+    assert req.climb is None
+    assert RouteResult(proposals=[]).too_far is False
+
+
+def test_climb_counts_as_a_point():
+    points = [east(0.1 * i) for i in range(1, 11)]
+    ref = climb(east(1), east(1, 0.5))
+    req = RouteRequest(kind="loop", start=P, distance_km=10, via=points[:9], climb=ref)
+    assert req.climb == ref
+    with pytest.raises(ValidationError, match="10 points de passage au plus, côte comprise"):
+        RouteRequest(kind="loop", start=P, distance_km=10, via=points, climb=ref)
+
+
+@pytest.mark.parametrize("length", [0, -5, 20_001])
+def test_climb_length_bounds(length):
+    with pytest.raises(ValidationError):
+        climb(east(1), east(2), length)
+
+
+def test_crow_tour_goes_up_the_climb():
+    ref = climb(east(3), east(3, 4))
+    assert crow_tour_km(P, [], None, ref) == pytest.approx(3 + 4 + 5, rel=1e-3)
+    assert crow_tour_km(P, [], east(0, 4), ref) == pytest.approx(3 + 4 + 3, rel=1e-3)
+
+
+def test_crow_tour_does_not_count_a_point_on_the_climb_twice():
+    ref = climb(east(3), east(3, 4))
+    assert crow_tour_km(P, [east(3, 2)], None, ref) == pytest.approx(12, rel=1e-3)
+
+
+def test_a_to_b_with_a_climb_counts_the_detour():
+    with pytest.raises(ValidationError, match="Le trajet est trop long"):
+        RouteRequest(kind="a_to_b", start=P, end=east(5), climb=climb(east(25), east(26)))
+
+
+def test_climbs_radius_bounds():
+    assert ClimbsRequest(center=P).radius_km == 5
+    for radius in (2, 10):
+        assert ClimbsRequest(center=P, radius_km=radius).radius_km == radius
+    for radius in (1.9, 10.1):
+        with pytest.raises(ValidationError):
+            ClimbsRequest(center=P, radius_km=radius)

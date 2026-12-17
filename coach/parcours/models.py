@@ -13,7 +13,9 @@ DISTANCE_MIN_KM = 3.0
 DISTANCE_MAX_KM = 60.0
 # Rapport entre la distance réelle d'un A→B et la distance à vol d'oiseau.
 FACTEUR_DETOUR = 1.5
-VIA_MAX = 10  # points de passage d'une demande
+VIA_MAX = 10  # points de passage d'une demande, côte comprise
+CLIMB_MAX_M = 20_000.0
+CLIMBS_RADIUS_MIN_KM, CLIMBS_RADIUS_MAX_KM = 2.0, 10.0
 
 
 class JobCancelled(Exception):
@@ -53,9 +55,21 @@ RouteKind = Literal["loop", "a_to_b"]
 Direction = Literal["n", "ne", "e", "se", "s", "so", "o", "no"]
 
 
-def crow_tour_km(start: LatLon, via: list[LatLon], end: LatLon | None) -> float:
+class ClimbRef(BaseModel):
+    """Côte choisie par l'athlète, décrite sans identifiant du serveur : sa longueur la
+    distingue d'une autre côte qui aurait le même bas et le même haut."""
+
+    bottom: LatLon
+    top: LatLon
+    length_m: float = Field(gt=0, le=CLIMB_MAX_M)
+
+
+def crow_tour_km(
+    start: LatLon, via: list[LatLon], end: LatLon | None, climb: ClimbRef | None = None
+) -> float:
     """Plus court tour à vol d'oiseau du départ à l'arrivée (au départ si elle est nulle)
-    par tous les points : aucun chemin ne peut faire moins."""
+    par tous les points et les deux bouts de la côte : aucun chemin ne peut faire moins."""
+    via = [*via, climb.bottom, climb.top] if climb is not None else via
     places = [start, *via, end if end is not None else start]
     dist = {
         (i, j): haversine_m((a.lat, a.lon), (b.lat, b.lon))
@@ -78,9 +92,12 @@ class RouteRequest(BaseModel):
     # Points imposés : toutes les propositions y passent, dans l'ordre le plus commode.
     via: list[LatLon] = Field(default=[], max_length=VIA_MAX)
     direction: Direction | None = None  # côté où part la boucle
+    climb: ClimbRef | None = None  # côte que toutes les propositions montent en entier
 
     @model_validator(mode="after")
     def _coherence(self):
+        if self.climb is not None and len(self.via) >= VIA_MAX:
+            raise ValueError(f"{VIA_MAX} points de passage au plus, côte comprise.")
         if self.kind == "loop":
             d = self.distance_km
             if d is None or not DISTANCE_MIN_KM <= d <= DISTANCE_MAX_KM:
@@ -93,7 +110,7 @@ class RouteRequest(BaseModel):
                 raise ValueError("L'arrivée est requise pour un trajet A→B.")
             if self.direction is not None:
                 raise ValueError("Une direction ne vaut que pour une boucle.")
-            vol_oiseau_km = crow_tour_km(self.start, self.via, self.end)
+            vol_oiseau_km = crow_tour_km(self.start, self.via, self.end, self.climb)
             if vol_oiseau_km * FACTEUR_DETOUR > DISTANCE_MAX_KM:
                 raise ValueError(
                     f"Le trajet est trop long : au plus {DISTANCE_MAX_KM:g} km "
@@ -157,5 +174,36 @@ class RouteResult(BaseModel):
     proposals: list[RouteProposal]
     message: str | None = None
     notice: str | None = None  # remarque affichée avec les propositions (D+, points d'intérêt)
-    # Distance trop courte pour les points de passage : celle qu'il faut au moins demander.
+    # Distance trop courte pour les points de passage ou la côte : celle qu'il faut au moins
+    # demander (nulle si aucune ne convient).
     min_distance_km: float | None = None
+    too_far: bool = False  # points ou côte trop loin du départ pour la distance demandée
+
+
+class ClimbsRequest(BaseModel):
+    """Côtes dont le bas est à `radius_km` au plus du centre, à vol d'oiseau."""
+
+    center: LatLon
+    radius_km: float = Field(default=5, ge=CLIMBS_RADIUS_MIN_KM, le=CLIMBS_RADIUS_MAX_KM)
+
+
+class ClimbView(BaseModel):
+    """Côte prête à afficher."""
+
+    id: str
+    name: str
+    length_m: int
+    up_m: int
+    grade: float
+    car_free_share: float
+    forest_share: float
+    distance_km: float  # du bas au centre, à vol d'oiseau
+    bottom: LatLon
+    top: LatLon
+    geometry: list[tuple[float, float]]  # (lat, lon), du bas vers le haut
+    profile: list[ProfilePoint]
+
+
+class ClimbsResult(BaseModel):
+    climbs: list[ClimbView]  # les plus proches du centre d'abord
+    message: str | None = None

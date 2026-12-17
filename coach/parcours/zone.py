@@ -29,7 +29,13 @@ import numpy as np
 from coach.config import data_dir
 from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tiles_for_bbox
 from coach.parcours.geo import BEARINGS, R_TERRE_M
-from coach.parcours.models import JobCancelled, LatLon, RouteRequest, ZoneUnavailable
+from coach.parcours.models import (
+    ClimbsRequest,
+    JobCancelled,
+    LatLon,
+    RouteRequest,
+    ZoneUnavailable,
+)
 from coach.parcours.osm import SATURE, OsmData, OsmWay, overpass_query, parse_overpass
 from coach.parcours.poi import Poi
 from coach.version import app_version
@@ -43,7 +49,9 @@ OSM_FORMAT = 2
 LOOP_SIDE_MIN_KM = 6.0
 LOOP_SIDE_MAX_KM = 30.0
 A_TO_B_MARGIN_KM = 2.0
-VIA_MARGIN_KM = 2.0  # autour des points de passage d'une boucle
+VIA_MARGIN_KM = 2.0  # autour des points de passage et de la côte d'une boucle
+# Autour du rayon où l'on cherche des côtes : sans elle, celles du bord seraient coupées.
+CLIMBS_MARGIN_KM = 2.0
 DIRECTION_REACH = 0.4  # emprise du côté choisi, en part de la distance
 
 # Serveurs Overpass essayés dans cet ordre à chaque tour.
@@ -104,8 +112,16 @@ def dlon_km(km: float, lat: float) -> float:
     return km / (_KM_PAR_DEGRE * math.cos(math.radians(lat)))
 
 
+def climbs_bbox(req: ClimbsRequest) -> Bbox:
+    """Emprise à charger pour relever les côtes autour d'un centre."""
+    return _around([req.center], req.radius_km + CLIMBS_MARGIN_KM)
+
+
 def request_bbox(req: RouteRequest) -> Bbox:
     """Emprise (sud, ouest, nord, est) à charger pour la requête."""
+    places = list(req.via)
+    if req.climb is not None:
+        places += [req.climb.bottom, req.climb.top]
     if req.kind == "loop":
         side = min(max(req.distance_km / 2, LOOP_SIDE_MIN_KM), LOOP_SIDE_MAX_KM)
         lat, lon = req.start.lat, req.start.lon
@@ -113,10 +129,10 @@ def request_bbox(req: RouteRequest) -> Bbox:
         box = (lat - dlat, lon - dlon, lat + dlat, lon + dlon)
         if req.direction is not None:
             box = _union(box, _ahead(req.start, req.direction, req.distance_km))
-        if req.via:
-            box = _union(box, _around([req.start, *req.via], VIA_MARGIN_KM))
+        if places:
+            box = _union(box, _around([req.start, *places], VIA_MARGIN_KM))
         return box
-    return _around([req.start, req.end, *req.via], A_TO_B_MARGIN_KM)
+    return _around([req.start, req.end, *places], A_TO_B_MARGIN_KM)
 
 
 def _around(places: list[LatLon], margin_km: float) -> Bbox:

@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from coach.parcours.orders import best_orders
+from coach.parcours.orders import Stop, best_orders, best_stops
 
 
 def scene(n: int, seed: int = 1):
@@ -55,3 +55,61 @@ def test_unreachable_point_gives_no_order():
     for a in (0, 1):
         dist[a, 2] = math.inf
     assert best_orders(dist, 0, [1, 2], 0) == []
+
+
+# -- arrêts à deux bouts -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("end", [0, -1])
+def test_stops_without_climb_give_the_same_orders(seed, end):
+    dist, nodes = scene(5, seed), [1, 2, 3, 4, 5]
+    orders = best_orders(dist, 0, nodes, end, 3)
+    found = best_stops(dist, 0, [Stop(n, n) for n in nodes], end, 3)
+    assert found == [(length, (0, *order, end)) for length, order in orders]
+
+
+def brute_force(dist, start, stops, end):
+    """Longueurs de tous les ordres, chaque arrêt pris de l'entrée à la sortie."""
+    out = []
+    for order in itertools.permutations(stops):
+        at, total = start, 0.0
+        for stop in order:
+            total += dist[at, stop.entry] + stop.inner
+            at = stop.exit
+        out.append(total + dist[at, end])
+    return sorted(out)
+
+
+@pytest.mark.parametrize("end", [0, -1])
+def test_climb_is_entered_at_the_bottom(end):
+    dist = scene(5)
+    stops = [Stop(1, 1), Stop(2, 2), Stop(3, 3), Stop(4, 5, 0.7)]
+    found = best_stops(dist, 0, stops, end, 3)
+    assert [length for length, _ in found] == pytest.approx(brute_force(dist, 0, stops, end)[:3])
+    for _, nodes in found:
+        assert nodes[0] == 0 and nodes[-1] == end and sorted(nodes[1:-1]) == [1, 2, 3, 4, 5]
+        assert nodes[nodes.index(4) + 1] == 5
+
+
+def test_both_ways_round_a_climb_are_kept():
+    # En ligne : le point 1 à gauche du départ, la côte (2 → 3) à droite.
+    at = {0: 0.0, 1: -1.0, 2: 1.0, 3: 4.0}
+    dist = {(a, b): abs(at[a] - at[b]) for a in at for b in at}
+    dist[3, 1] = 9.0  # redescendre vers le point 1 est plus long que l'inverse
+    found = best_stops(dist, 0, [Stop(1, 1), Stop(2, 3, 3.0)], 0, 2)
+    assert found == [(1 + 2 + 3 + 4, (0, 1, 2, 3, 0)), (1 + 3 + 9 + 1, (0, 2, 3, 1, 0))]
+
+
+def test_climb_at_the_start_or_the_end():
+    dist = scene(2)
+    up = best_stops(dist, 0, [Stop(0, 1, 5.0)], 0)
+    assert up == [(pytest.approx(5 + dist[1, 0]), (0, 1, 0))]
+    down = best_stops(dist, 0, [Stop(1, 0, 5.0)], 0)
+    assert down == [(pytest.approx(dist[0, 1] + 5), (0, 1, 0))]
+
+
+def test_no_stop():
+    dist = scene(1)
+    assert best_stops(dist, 0, [], 0) == [(0.0, (0, 0))]
+    assert best_stops(dist, 0, [], -1) == [(dist[0, -1], (0, -1))]

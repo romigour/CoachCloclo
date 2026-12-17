@@ -1,5 +1,9 @@
 import type { Climb, ClimbRef } from "./api";
 
+/** Rayon d'une recherche : miroir de `CLIMBS_RADIUS_MIN_KM` et `CLIMBS_RADIUS_MAX_KM` (coach/parcours/models.py). */
+export const RADIUS_MIN_KM = 2;
+export const RADIUS_MAX_KM = 10;
+
 export type ClimbFilters = { steep: boolean; long: boolean; high: boolean; carFree: boolean };
 export const DEFAULT_FILTERS: ClimbFilters = { steep: false, long: false, high: true, carFree: true };
 
@@ -55,7 +59,7 @@ export const GRADE_BANDS: { from: number; label: string; color: string }[] = [
 ];
 
 export function gradeColor(grade: number): string {
-  return (GRADE_BANDS.findLast((b) => grade >= b.from) ?? GRADE_BANDS[0]).color;
+  return ([...GRADE_BANDS].reverse().find((b) => grade >= b.from) ?? GRADE_BANDS[0]).color;
 }
 
 const fmtTenth = (km: number) => `${km.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;

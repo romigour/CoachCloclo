@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
-  import { api, type Direction, type LatLon, type RouteRequest, type RouteResult, type WaysLayer } from "../lib/api";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import {
+    api, type ClimbsRequest, type ClimbsResult, type Direction, type LatLon, type RouteRequest, type RouteResult, type WaysLayer,
+  } from "../lib/api";
+  import { climbLabels, DEFAULT_FILTERS, pickClimbs, type ClimbSort } from "../lib/climbs";
   import { JobTracker } from "../lib/job.svelte";
   import {
-    decodeWays, directionTo, DIRECTIONS, distanceM, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary,
+    CLIMB_STEPS, decodeWays, directionTo, DIRECTIONS, distanceM, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary,
     requestZone, sectorView, stepIndex, STEPS, VIA_MAX, type ViaPoint,
   } from "../lib/parcours";
+  import type { ParcoursTab } from "../lib/parcoursTabs";
   import Icon from "../components/Icon.svelte";
+  import ClimbList from "../components/parcours/ClimbList.svelte";
+  import ClimbSearch from "../components/parcours/ClimbSearch.svelte";
+  import ParcoursTabs from "../components/parcours/ParcoursTabs.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
   import JobProgress from "../components/parcours/JobProgress.svelte";
@@ -16,6 +23,10 @@
   import SendToWatch from "../components/parcours/SendToWatch.svelte";
   import ElevationProfile from "../components/race/ElevationProfile.svelte";
   import { takePrefill } from "../lib/sessionRoute";
+
+  /** Onglet ouvert ; la page reste la même de l'un à l'autre, avec une seule carte et un départ commun. */
+  let { tab = "creer" }: { tab?: ParcoursTab } = $props();
+  const discover = $derived(tab === "cotes");
 
   const START_KEY = "parcours.start";
   const START_NAME_KEY = "parcours.startName";
@@ -59,6 +70,46 @@
   const lastRequest = $derived(loops.request);
   const running = $derived(loops.running);
   let cacheError = $state.raw<unknown>(null);
+
+  // --- Découvrir les côtes ---
+  const survey = new JobTracker<ClimbsRequest, ClimbsResult>({ key: "parcours.climbs", start: api.parcoursClimbs });
+  /** Centre choisi à la place du départ, sans déplacer celui-ci. */
+  let ownCenter = $state.raw<LatLon | null>(null);
+  let ownCenterName = $state<string | null>(null);
+  const center = $derived(ownCenter ?? start);
+  let radius = $state(5);
+  const found = $derived(survey.job?.status === "done" ? survey.job.result : null);
+  const samePlace = (a: LatLon, b: LatLon) => a.lat === b.lat && a.lon === b.lon;
+  /** Rien à montrer pour ce centre et ce rayon : une recherche est à lancer. */
+  const dirty = $derived(
+    !found || !center || !survey.request || survey.request.radius_km !== radius || !samePlace(survey.request.center, center),
+  );
+  let filters = $state.raw(DEFAULT_FILTERS);
+  let sort = $state<ClimbSort>("near");
+  const picked = $derived(pickClimbs(found?.climbs ?? [], filters, sort));
+  const labels = $derived(climbLabels(picked.climbs));
+  let climbId = $state<string | null>(null);
+  /** Côte choisie, tant que les filtres la montrent. */
+  const climb = $derived(picked.climbs.find((c) => c.id === climbId) ?? null);
+
+  function setCenter(p: LatLon, name: string | null = null) {
+    ownCenter = { lat: p.lat, lon: p.lon };
+    ownCenterName = name;
+  }
+  function centerOnStart() {
+    ownCenter = null;
+    ownCenterName = null;
+  }
+  function searchClimbs() {
+    if (!center) return;
+    cacheError = null;
+    cacheNote = "";
+    climbId = null;
+    mapMenu = null;
+    // Le serveur ne garde la couche des chemins que de sa dernière tâche.
+    if (job && paths?.jobId !== job.id) paths = { jobId: job.id, layer: null };
+    void survey.launch({ center: { lat: center.lat, lon: center.lon }, radius_km: radius });
+  }
   let cacheNote = $state("");
   let menuOpen = $state(false);
   let menuEl = $state<HTMLDivElement>();
@@ -82,6 +133,8 @@
   /** Retour au formulaire (« Modifier ») alors que des propositions sont affichées. */
   let editing = $state(false);
 
+  /** Liste vide, toujours la même : la carte n'est pas redessinée pour rien. */
+  const NONE: never[] = [];
   const shownEnd = $derived(kind === "a_to_b" ? end : null);
   /** Couche des chemins du générateur : chargée à la première activation, pour le job qui l'a produite
    * (`layer` null : introuvable, le bouton disparaît). */
@@ -148,17 +201,21 @@
   /** Points d'intérêt visés par la dernière demande : avec des points de passage, ils sont seulement indiqués. */
   const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length);
   const conforming = $derived(proposals.filter((p) => p.conforming).length);
-  const step = $derived(Math.max(stepIndex(job, STEPS), 0));
+  /** Tâche suivie dans l'onglet ouvert. */
+  const steps = $derived(discover ? CLIMB_STEPS : STEPS);
+  const step = $derived(Math.max(stepIndex(discover ? survey.job : job, steps), 0));
   const hint = $derived.by(() => {
+    if (discover) return center ? "Clique sur la carte : centrer ici, partir d'ici" : "Clique sur la carte pour placer le centre";
     if (!start) return "Clique sur la carte pour placer le départ";
     if (kind === "a_to_b" && !end) return "Clique sur la carte pour placer l'arrivée";
     return "Clique sur la carte : passer par là, partir de là…";
   });
   const errorText = $derived.by(() => {
-    const error = cacheError ?? loops.error;
-    if (error) return error instanceof Error ? error.message : "Erreur inattendue";
-    if (job?.status === "error") return job.error ?? "La génération a échoué";
-    if (job?.status === "cancelled") return "Génération annulée";
+    const { error, job } = discover ? survey : loops;
+    const raised = cacheError ?? error;
+    if (raised) return raised instanceof Error ? raised.message : "Erreur inattendue";
+    if (job?.status === "error") return job.error ?? (discover ? "La recherche a échoué" : "La génération a échoué");
+    if (job?.status === "cancelled") return discover ? "Recherche annulée" : "Génération annulée";
     return "";
   });
 
@@ -192,6 +249,10 @@
   let mapEl = $state<HTMLDivElement>();
   /** L'appui sur la carte a fermé le menu : le clic qui suit n'en rouvre pas un autre. */
   let menuClosed = false;
+  $effect(() => {
+    void tab;
+    untrack(() => (mapMenu = null)); // ses actions sont celles de l'autre onglet
+  });
 
   function pressed(e: PointerEvent) {
     outsideMenu(e);
@@ -207,6 +268,12 @@
       menuClosed = false;
       return;
     }
+    if (discover) {
+      if (survey.running) return;
+      if (center) mapMenu = { p, ...at };
+      else setCenter(p);
+      return;
+    }
     if (running) return;
     if (!start || (kind === "a_to_b" && !end)) {
       if (mode === "results") editing = true;
@@ -214,11 +281,21 @@
     } else mapMenu = { p, ...at };
   }
 
-  const menuTitle = $derived(
-    mapMenu && start ? `À ${fmtKm(distanceM([start.lat, start.lon], [mapMenu.p.lat, mapMenu.p.lon]) / 1000)} du départ` : "",
-  );
+  const menuTitle = $derived.by(() => {
+    const from = discover ? center : start;
+    if (!mapMenu || !from) return "";
+    const km = distanceM([from.lat, from.lon], [mapMenu.p.lat, mapMenu.p.lon]) / 1000;
+    return `À ${fmtKm(km)} du ${discover ? "centre" : "départ"}`;
+  });
   const menuItems = $derived.by(() => {
-    if (!mapMenu || !start) return [];
+    if (!mapMenu) return [];
+    if (discover) {
+      return [
+        { key: "climbs", label: "Centrer ici", icon: "mountain" as const },
+        { key: "start", label: "Partir d'ici", icon: "locate" as const, disabled: running },
+      ];
+    }
+    if (!start) return [];
     const side = DIRECTIONS.find((d) => d.key === directionTo(start!, mapMenu!.p))!;
     return [
       { key: "via", label: "Passer par ici", icon: "pin" as const, disabled: vias.length >= VIA_MAX },
@@ -226,6 +303,7 @@
       kind === "loop"
         ? { key: "direction", label: `Aller de ce côté · ${side.label.toLowerCase()}`, icon: "compass" as const }
         : { key: "end", label: "Arriver ici", icon: "flag" as const },
+      { key: "climbs", label: "Côtes autour d'ici", icon: "mountain" as const },
     ];
   });
 
@@ -238,12 +316,18 @@
   function choose(key: string) {
     const p = mapMenu?.p;
     closeMapMenu();
-    if (!p || !start) return;
+    if (!p) return;
+    if (key === "climbs") {
+      setCenter(p);
+      location.hash = "#/parcours/cotes";
+      return;
+    }
+    if (key !== "start" && !start) return;
     // De retour sur la page, le formulaire est vide : repartir des points que la carte montre.
     if (mode === "results" && !vias.length) vias = lastVias;
     if (key === "via") addVia(p);
     else if (key === "start") setStart(p);
-    else if (key === "direction") direction = directionTo(start, p);
+    else if (key === "direction") direction = directionTo(start!, p);
     else {
       end = p;
       endName = null;
@@ -319,9 +403,18 @@
     }
     loops.resume();
     lastVias = named(loops.request?.via);
+    survey.resume();
+    const last = survey.request;
+    if (last) {
+      radius = last.radius_km;
+      if (!start || !samePlace(last.center, start)) setCenter(last.center);
+    }
   });
 
-  onDestroy(() => loops.destroy());
+  onDestroy(() => {
+    loops.destroy();
+    survey.destroy();
+  });
 </script>
 
 <svelte:window onpointerdown={pressed} />
@@ -349,25 +442,27 @@
       {#if menuOpen}
         <div class="menu-pop" id="parcours-options">
           <a class="button small ghost" href="#/parcours/packs" onclick={() => (menuOpen = false)}>Packs de cartes…</a>
-          <button type="button" class="small ghost" onclick={clearCache} disabled={running}>Vider le cache des zones</button>
+          <button type="button" class="small ghost" onclick={clearCache} disabled={running || survey.running}>Vider le cache des zones</button>
         </div>
       {/if}
     </div>
   </div>
 </header>
 
+<ParcoursTabs {tab} />
+
 <div class="wrap">
 <div class="workspace">
-  <section class="panel" aria-label="Réglages et propositions">
+  <section class="panel" aria-label={discover ? "Recherche de côtes" : "Réglages et propositions"}>
     {#if errorText}<p class="notice error" role="alert">{errorText}</p>{/if}
 
-    {#if mode === "form" && editing && proposals.length}
+    {#if !discover && mode === "form" && editing && proposals.length}
       <button type="button" class="ghost back" onclick={() => (editing = false)}>
         <Icon name="prev" />Revenir aux {proposals.length} propositions
       </button>
     {/if}
 
-    <div class="form-wrap" hidden={mode !== "form"}>
+    <div class="form-wrap" hidden={discover || mode !== "form"}>
       <RouteForm
         bind:kind
         bind:distance
@@ -389,7 +484,39 @@
       />
     </div>
 
-    {#if mode === "running"}
+    {#if discover}
+      <div class="pane">
+        <ClimbSearch
+          {center}
+          centerName={ownCenter ? ownCenterName : "Ton départ"}
+          bind:radius
+          {dirty}
+          busy={survey.running}
+          oncenter={setCenter}
+          onreset={ownCenter && start ? centerOnStart : undefined}
+          onsearch={searchClimbs}
+        />
+        {#if survey.running}
+          <JobProgress job={survey.job} steps={CLIMB_STEPS} title="Recherche en cours" />
+          <p class="tip">Tu peux changer de page : la recherche continue et les côtes t'attendront ici.</p>
+        {:else if found && survey.request}
+          {#if found.climbs.length}
+            <ClimbList
+              climbs={picked.climbs}
+              {labels}
+              fallback={picked.fallback}
+              radiusKm={survey.request.radius_km}
+              bind:filters
+              bind:sort
+              selected={climb?.id ?? null}
+              onselect={(id) => (climbId = id)}
+            />
+          {:else}
+            <p class="empty-note">{found.message ?? "Aucune côte par ici."}</p>
+          {/if}
+        {/if}
+      </div>
+    {:else if mode === "running"}
       <div class="pane">
         {#if summary}
           <div class="request">
@@ -435,11 +562,12 @@
 
   <div class="mapcol">
     <div class="map" bind:this={mapEl}>
-      <RouteMap {start} end={shownEnd} {proposals} selected={selectedId} {zone} vias={shown.vias} {sector}
+      <RouteMap {start} end={discover ? null : shownEnd} proposals={discover ? NONE : proposals} selected={discover ? null : selectedId}
+        zone={discover ? null : zone} vias={discover ? NONE : shown.vias} sector={discover ? null : sector}
         onpick={clickMap} onmove={() => (mapMenu = null)} onselect={(id) => (selectedId = id)}
         cursorM={hoverKm === null ? null : profileKmToM(hoverKm, profileTotalKm, geometryM)}
-        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={shownWays} />
-      {#if pathsAvailable}
+        onhover={(m) => hoverAt(m === null ? null : mToProfileKm(m, geometryM, profileTotalKm))} ways={discover ? null : shownWays} />
+      {#if pathsAvailable && !discover}
         <div class="paths-ctl">
           <button type="button" class="paths-toggle" class:on={pathsOn} aria-pressed={pathsOn} onclick={togglePaths}>Chemins</button>
           {#if shownWays}<PathsLegend />{/if}
@@ -452,17 +580,17 @@
           {/key}
         </div>
       {/if}
-      {#if mode === "form"}
+      {#if discover ? !survey.running : mode === "form"}
         <p class="map-hint"><Icon name="pointer" size={16} />{hint}</p>
-      {:else if mode === "running"}
+      {:else if discover || mode === "running"}
         <div class="map-progress" aria-hidden="true">
-          <span>Étape {step + 1} sur {STEPS.length}</span>
-          <span class="bar"><span style:width="{((step + 0.5) / STEPS.length) * 100}%"></span></span>
+          <span>Étape {step + 1} sur {steps.length}</span>
+          <span class="bar"><span style:width="{((step + 0.5) / steps.length) * 100}%"></span></span>
         </div>
       {/if}
     </div>
 
-    {#if selected && job}
+    {#if selected && job && !discover}
       <section class="detail" aria-label="Proposition choisie">
         <div class="detail-head">
           <div class="title">
@@ -509,7 +637,7 @@
   /* panneau + carte côte à côte ; empilés (carte d'abord) quand la place manque */
   .wrap { container-type: inline-size; }
   .workspace {
-    display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); height: max(600px, calc(100vh - 150px));
+    display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); height: max(600px, calc(100vh - 205px));
     background: var(--surface); border: 1px solid var(--border); border-radius: 18px; overflow: hidden;
   }
   .panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow-y: auto; }

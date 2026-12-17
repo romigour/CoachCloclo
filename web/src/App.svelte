@@ -5,6 +5,7 @@
   import { loadZones, resetZones } from "./lib/zones.svelte";
   import { READONLY } from "./lib/mode";
   import { parseTab } from "./lib/stats/tabs";
+  import { parseParcoursTab } from "./lib/parcoursTabs";
   import ErrorBanner from "./components/ErrorBanner.svelte";
   import UpdateBanner from "./components/UpdateBanner.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -25,12 +26,13 @@
     : ["week", "program", "race", "stats", "goal", "setup", "proposal", "welcome", "parcours", "packs"];
   // anciennes adresses (Aujourd'hui, Programme) : fusionnées dans « Ma semaine »
   const ALIASES: Record<string, Route> = { today: "week", plan: "week" };
-  // sous-pages : #/parcours/packs → « packs » (une adresse « #/packs » nue n'existe pas)
-  const SUBPAGES: Record<string, Route> = { "parcours/packs": "packs" };
+  // sous-pages : #/parcours/packs → « packs » (une adresse « #/packs » nue n'existe pas) ; les côtes sont un onglet
+  const SUBPAGES: Record<string, Route> = { "parcours/packs": "packs", "parcours/cotes": "parcours" };
 
   let route = $state<Route | null>(parse());
   let raceGoalId = $state<number | null>(parseGoalId()); // #/race/{id} : objectif choisi depuis la page Objectifs
   let statsTab = $state(parseTab(location.hash)); // #/stats/{sous-page}
+  let parcoursTab = $state(parseParcoursTab(location.hash)); // #/parcours/{onglet}
   let status = $state<Status | null>(null);
   let garmin = $state<GarminState>("checking");
   let garminReads = 0; // numéro de la dernière lecture de l'état Garmin : une réponse plus ancienne est ignorée
@@ -173,6 +175,7 @@
     location.hash = hash;
     route = parse();
     statsTab = parseTab(location.hash);
+    parcoursTab = parseParcoursTab(location.hash);
   }
 
   async function start() {
@@ -314,6 +317,7 @@
       if (!READONLY && route === "setup" && garmin !== "checking") readGarmin();
       raceGoalId = parseGoalId();
       statsTab = parseTab(location.hash);
+      parcoursTab = parseParcoursTab(location.hash);
       error = null;
       if (READONLY && route !== "connection") guard();
     };
@@ -425,7 +429,7 @@
         {:else if !READONLY && route === "parcours"}
           <!-- Import dynamique gardé par READONLY : la page et Leaflet restent hors du build mobile. -->
           {#await import("./routes/Parcours.svelte") then { default: Parcours }}
-            <Parcours />
+            <Parcours tab={parcoursTab} />
           {:catch}
             <section class="card stack" role="alert">
               <p>Impossible de charger la page Parcours.</p>

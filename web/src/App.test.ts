@@ -1070,3 +1070,20 @@ test("la page Packs de cartes s'ouvre depuis #/parcours/packs, le menu Parcours 
   expect(await screen.findByText("Packs de cartes", { selector: "h1" })).toBeVisible();
   expect(screen.getByRole("link", { name: "Parcours" })).toHaveClass("active");
 });
+
+test("#/parcours/cotes ouvre Découvrir, menu Parcours actif ; retour arrière vers Créer", async () => {
+  syncInstant = true;
+  statusBody = { ...statusBody, ...noGoal };
+  location.hash = "#/parcours/cotes";
+  render(App);
+  const tab = (name: string) => screen.getByRole("link", { name });
+  expect(await screen.findByRole("link", { name: "Découvrir les côtes" })).toHaveAttribute("aria-current", "page");
+  expect(tab("Parcours")).toHaveClass("active");
+  const map = screen.getByRole("application", { name: "Carte du parcours" });
+  location.hash = "#/parcours";
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  await waitFor(() => expect(tab("Créer un parcours")).toHaveAttribute("aria-current", "page"));
+  expect(tab("Découvrir les côtes")).not.toHaveAttribute("aria-current");
+  expect(tab("Parcours")).toHaveClass("active");
+  expect(screen.getByRole("application", { name: "Carte du parcours" })).toBe(map); // même page, pas rechargée
+});

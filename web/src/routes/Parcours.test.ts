@@ -1094,7 +1094,7 @@ test("clic suivant : menu, « Passer par ici » ajoute un point", async () => {
   await clickMap(48.86, 2.43);
   expect(menu()).toHaveAccessibleName("À 2,2 km du départ");
   expect(within(menu()!).getAllByRole("menuitem").map((b) => b.textContent?.trim())).toEqual([
-    "Passer par ici", "Partir d'ici", "Aller de ce côté · nord",
+    "Passer par ici", "Partir d'ici", "Aller de ce côté · nord", "Côtes autour d'ici",
   ]);
   await fireEvent.click(screen.getByRole("menuitem", { name: "Passer par ici" }));
   expect(menu()).toBeNull();
@@ -1141,7 +1141,7 @@ test("aller simple : « Arriver ici » déplace l'arrivée, pas de direction", a
   expect(menu()).toBeNull();
   await clickMap(48.87, 2.48);
   expect(within(menu()!).getAllByRole("menuitem").map((b) => b.textContent?.trim())).toEqual([
-    "Passer par ici", "Partir d'ici", "Arriver ici",
+    "Passer par ici", "Partir d'ici", "Arriver ici", "Côtes autour d'ici",
   ]);
   await fireEvent.click(screen.getByRole("menuitem", { name: "Arriver ici" }));
   expect(map().dataset.end).toBe(JSON.stringify({ lat: 48.87, lon: 2.48 }));
@@ -1186,7 +1186,7 @@ test("menu au clavier : flèches et Entrée", async () => {
   expect(item("Partir d'ici")).toHaveFocus();
   await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
   await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
-  expect(item(/Aller de ce côté/)).toHaveFocus(); // la liste tourne en rond
+  expect(item("Côtes autour d'ici")).toHaveFocus(); // la liste tourne en rond
   await fireEvent.keyDown(document.activeElement!, { key: "Home" });
   await fireEvent.click(document.activeElement!); // Entrée sur un bouton = clic
   expect(screen.getByText("1 · Point placé sur la carte")).toBeInTheDocument();

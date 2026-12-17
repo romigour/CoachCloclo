@@ -3,6 +3,7 @@ Fontainebleau, aucun accès réseau) et tâche de fond annulable."""
 
 import gzip
 import json
+import math
 import re
 import shutil
 import threading
@@ -11,6 +12,7 @@ import time
 import pytest
 
 from coach.analysis.gpx import analyze_gpx
+from coach.parcours.geo import LocalProjection, haversine_m
 from coach.parcours.graph_cache import GraphCache
 from coach.parcours.models import (
     ElevationGoal,
@@ -29,6 +31,7 @@ from coach.services import parcours as svc
 from coach.services.parcours import JobState, ParcoursRunner, d_plus_notice, generate_routes
 from tests.fixtures.parcours.make_fixture import FIXTURE_DIR, FIXTURE_NOW, FIXTURE_START
 from tests.parcours.factories import FlatGrid, HillGrid, grid_node, grid_osm, make_poi, pt, way
+from tests.parcours.helpers import mk_check
 
 # Hors de la fixture : aucun chemin de la zone synthétique à moins de 300 m.
 FAR_POINT = pt(-2000, -2000)
@@ -547,6 +550,210 @@ def test_no_a_to_b_message(monkeypatch):
     res, _ = generate_routes(a_to_b_req(pt(-200, 0), pt(200, 0)), store=SyntheticStore())
     assert res.proposals == []
     assert res.message == "Aucun itinéraire praticable entre ces deux points"
+
+
+# -- points de passage et direction --------------------------------------------------
+
+
+class NoStore(SyntheticStore):
+    def load(self, bbox, progress=None, cancelled=lambda: False):
+        raise AssertionError("Rien ne doit être téléchargé")
+
+
+def via_req(km: float, *points, end=None, **kw) -> RouteRequest:
+    """Demande depuis le centre de la grille, par des points en mètres."""
+    via = [LatLon(lat=lat, lon=lon) for lat, lon in (pt(x, y) for x, y in points)]
+    lat, lon = SYNTH_START
+    start = LatLon(lat=lat, lon=lon)
+    if end is not None:
+        lat, lon = pt(*end)
+        return RouteRequest(kind="a_to_b", start=start, end=LatLon(lat=lat, lon=lon), via=via, **kw)
+    return RouteRequest(kind="loop", start=start, distance_km=km, via=via, **kw)
+
+
+def error_of(req, store=None) -> str:
+    with pytest.raises(ParcoursError) as e:
+        generate_routes(req, store=store or SyntheticStore(), seed=1)
+    return str(e.value)
+
+
+def passes_by(proposal, x: float, y: float) -> bool:
+    return any(haversine_m(p, pt(x, y)) < 15 for p in proposal.geometry) or any(
+        haversine_m((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), pt(x, y)) < 15
+        for a, b in zip(proposal.geometry, proposal.geometry[1:])
+        for t in (i / 100 for i in range(101))
+    )
+
+
+def test_loops_pass_by_every_point():
+    res, gpx = generate_routes(via_req(6, (2600, 2400), (1400, 2600)), store=SyntheticStore(), seed=1)
+    assert len(res.proposals) >= 3 and len(gpx) == len(res.proposals)
+    assert res.message is None and res.notice is None and res.min_distance_km is None
+    for p in res.proposals:
+        assert p.conforming and passes_by(p, 2600, 2400) and passes_by(p, 1400, 2600)
+
+
+def test_point_on_the_start_is_ignored():
+    res, _ = generate_routes(via_req(5, (2000, 2000)), store=SyntheticStore(), seed=1)
+    assert len(res.proposals) >= 3
+
+
+def test_far_point_is_named_before_loading():
+    req = via_req(10, (2600, 2400), (2000, 8200), (2000, 9000))  # 14 km au moins
+    assert error_of(req, NoStore()) == "Le point 3 est trop loin : il faut plus de 14 km"
+
+
+def test_points_too_spread_out_before_loading():
+    req = via_req(10, (2000, 6000), (2000, -2000))  # 8 km chacun, 16 km ensemble
+    assert error_of(req, NoStore()) == (
+        "Tes points sont trop éloignés les uns des autres : il faut plus de 16 km"
+    )
+
+
+def test_point_out_of_reach_of_any_loop():
+    assert error_of(via_req(60, (2000, 40_000)), NoStore()) == (
+        "Ce point est trop loin de ton départ pour une boucle"
+    )
+    far = [(2000, 18_000), (18_000, 2000), (2000, -14_000), (-14_000, 2000)]
+    assert error_of(via_req(60, *far), NoStore()) == (
+        "Ces points sont trop loin de ton départ pour une boucle"
+    )
+
+
+def test_point_without_any_path_nearby():
+    assert error_of(via_req(10, (2600, 2400), (4300, 2000))) == (
+        "Aucun chemin praticable près du point 2"
+    )
+
+
+def island(gap_m: float) -> OsmData:
+    """La grille et, à `gap_m` à l'est de son bord, un sentier sans lien avec elle."""
+    x = 3800 + gap_m
+    return OsmData(grid_osm().ways + [way(900, [9001, 9002], [(x, 1900), (x, 2100)])], [])
+
+
+def test_point_not_connected_to_the_start():
+    assert error_of(via_req(10, (4250, 2000)), SyntheticStore(island(450))) == (
+        "Le point 1 n'est pas relié au départ par des chemins praticables"
+    )
+
+
+def test_point_is_moved_to_the_connected_path_nearby():
+    res, _ = generate_routes(
+        via_req(8, (3900, 2000)), store=SyntheticStore(island(120)), seed=1
+    )
+    assert res.proposals and all(passes_by(p, 3800, 2000) for p in res.proposals)
+
+
+def test_too_short_distance_gives_the_minimum():
+    req = via_req(5, (3000, 2000), (2000, 3000), (1000, 2000))
+    res, _ = generate_routes(req, store=SyntheticStore(), seed=1)
+    assert res.proposals == [] and res.min_distance_km == 6
+    assert res.message == "Il faut au moins 6 km pour passer par tes 3 points"
+    again, _ = generate_routes(
+        req.model_copy(update={"distance_km": res.min_distance_km}), store=SyntheticStore(), seed=1
+    )
+    assert again.proposals and again.min_distance_km is None
+
+
+def test_too_short_distance_for_one_point():
+    res, _ = generate_routes(via_req(3, (3400, 2000)), store=SyntheticStore(), seed=1)
+    assert res.message == "Il faut au moins 3,2 km pour passer par ton point de passage"
+    assert res.min_distance_km == 3.2
+
+
+def test_minimum_beyond_the_longest_loop(monkeypatch):
+    tour = ([], mk_check(distance_km=63.4))
+    monkeypatch.setattr(svc, "shortest_tour", lambda *a, **k: tour)
+    res, _ = generate_routes(via_req(6, (2600, 2400), (1400, 2600)), store=SyntheticStore())
+    assert res.message == "Ces points sont trop loin de ton départ pour une boucle"
+    assert res.min_distance_km is None and res.proposals == []
+
+
+def test_search_goes_on_without_a_known_minimum(monkeypatch):
+    monkeypatch.setattr(svc, "shortest_tour", lambda *a, **k: None)
+    res, _ = generate_routes(via_req(6, (2600, 2400)), store=SyntheticStore(), seed=1)
+    assert res.proposals
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"direction": "e", "elevation": ElevationGoal(mode="target", d_plus_m=600)},
+         "Aucune boucle de 6 km avec 600 m de D+ vers l'est ; "
+         "essaie une autre direction ou un D+ plus bas"),
+        ({"direction": "no"},
+         "Aucune boucle de 6 km vers le nord-ouest ; "
+         "essaie une autre direction ou une autre distance"),
+        ({"points": [(2600, 2400), (1400, 2600)]},
+         "Aucune boucle de 6 km par tes 2 points ; essaie une autre distance ou retire un point"),
+        ({"points": [(2600, 2400)], "direction": "e"},
+         "Aucune boucle de 6 km par ton point de passage ; essaie une autre distance ou retire-le"),
+    ],
+)
+def test_no_loop_by_points_or_direction(monkeypatch, kw, message):
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: [])
+    res, _ = generate_routes(via_req(6, *kw.pop("points", ()), **kw), store=SyntheticStore())
+    assert res.message == message
+
+
+def test_search_receives_points_and_side(monkeypatch):
+    seen = {}
+
+    def spy(graph, start, req, deadline, cancelled, rng, pois=None, stats=None, **k):
+        seen.update(k)
+        return []
+
+    monkeypatch.setattr(svc, "find_loops", spy)
+    generate_routes(via_req(6, (2600, 2400), direction="n"), store=SyntheticStore())
+    assert seen["vias"].nodes == (grid_node(12, 13),) and seen["sector"].bearing_deg == 0
+    seen.clear()
+    # Demande simple : la recherche garde la signature que connaît l'évaluation.
+    generate_routes(via_req(6), store=SyntheticStore())
+    assert seen == {}
+
+
+def test_direction_is_kept():
+    res, _ = generate_routes(via_req(6, direction="o"), store=SyntheticStore(), seed=1)
+    assert len(res.proposals) >= 3
+    for p in res.proposals:
+        lat, lon = max(p.geometry, key=lambda q: haversine_m(q, SYNTH_START))
+        x, y = LocalProjection(SYNTH_START).to_xy(lat, lon)
+        assert x < 0 and abs(y) <= math.tan(math.radians(61)) * -x
+
+
+def test_poi_on_the_way_is_listed_with_points():
+    store = SyntheticStore(_synth_osm(with_poi=True))
+    poi = store.osm.pois[0]
+    res, _ = generate_routes(
+        via_req(6, (2600, 2400)).model_copy(
+            update={"pois": True, "via": [LatLon(lat=poi.lat, lon=poi.lon)]}
+        ),
+        store=store, seed=1,
+    )
+    assert res.proposals and res.notice is None
+    for p in res.proposals:
+        assert p.objective is None and [x.category for x in p.pois] == [poi.category]
+
+
+def test_d_plus_notice_says_where():
+    req = via_req(20, (2600, 2400), elevation=ElevationGoal(mode="target", d_plus_m=600))
+    assert d_plus_notice(req, [_prop(400)]) == "600 m visés : 400 m au mieux par ton point de passage"
+    req = via_req(20, direction="e", elevation=ElevationGoal(mode="target", d_plus_m=600))
+    assert d_plus_notice(req, [_prop(400)]) == "600 m visés : 400 m au mieux vers l'est"
+
+
+def test_a_to_b_by_points():
+    req = via_req(0, (2400, 3000), end=(3400, 2200))
+    res, _ = generate_routes(req, store=SyntheticStore(), seed=1)
+    assert res.proposals and all(passes_by(p, 2400, 3000) for p in res.proposals)
+
+
+def test_no_a_to_b_by_points_message(monkeypatch):
+    monkeypatch.setattr(svc, "via_routes", lambda *a, **k: [])
+    req = via_req(0, (2400, 3000), (2600, 2400), end=(3400, 2200))
+    res, _ = generate_routes(req, store=SyntheticStore())
+    assert res.message == "Aucun itinéraire praticable par tes 2 points"
 
 
 # -- generate_routes : couche des chemins ----------------------------------------------

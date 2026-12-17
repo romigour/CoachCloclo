@@ -6,6 +6,7 @@ précédent).
 """
 
 import logging
+import math
 import random
 import threading
 import time
@@ -17,6 +18,7 @@ from typing import Literal
 
 from coach.export.garmin_course import gpx_to_course
 from coach.garmin.port import GarminPort, GarminRejected
+from coach.parcours.geo import haversine_m, sector_of
 from coach.parcours.graph import (
     Graph,
     SnapTooFar,
@@ -27,17 +29,21 @@ from coach.parcours.graph import (
 )
 from coach.parcours.graph_cache import GraphCache, ZoneGraph
 from coach.parcours.models import (
+    DISTANCE_MAX_KM,
     JobCancelled,
     LatLon,
     ParcoursError,
     RouteProposal,
     RouteRequest,
     RouteResult,
+    crow_tour_km,
 )
 from coach.parcours.osm import ForestIndex
 from coach.parcours.relief import SEARCH_LIMIT_S, find_loops
 from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b
+from coach.parcours.tours import announced_km, shortest_tour, via_routes
 from coach.parcours.trace import DISTANCE_TOL, _beyond, gpx_filename, to_proposal
+from coach.parcours.via import Vias, find_vias
 from coach.parcours.ways import LazyWays, WaysLayer
 from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
 from coach.services import CoachError
@@ -62,6 +68,16 @@ NOTICE_OBJECTIVE_NOT_KEPT = (
     "Points d'intérêt à portée, mais aucune boucle qui les rejoint ne respecte la demande"
 )
 NOTICE_OLD_MAPS = "Cartes anciennes utilisées : points d'intérêt indisponibles"
+TOWARDS = {
+    "n": "vers le nord",
+    "ne": "vers le nord-est",
+    "e": "vers l'est",
+    "se": "vers le sud-est",
+    "s": "vers le sud",
+    "so": "vers le sud-ouest",
+    "o": "vers l'ouest",
+    "no": "vers le nord-ouest",
+}
 JOBS_KEPT = 2
 # Marge autour de l'emprise de la demande pour la couche des chemins.
 WAYS_MARGIN_KM = 0.5
@@ -80,11 +96,63 @@ def _km(x: float) -> str:
     return f"{x:.0f}" if float(x).is_integer() else f"{x:.1f}".replace(".", ",")
 
 
+def _by_points(req: RouteRequest) -> str:
+    n = len(req.via)
+    return "par ton point de passage" if n == 1 else f"par tes {n} points"
+
+
+def _too_far(req: RouteRequest) -> str:
+    these = "Ce point est" if len(req.via) == 1 else "Ces points sont"
+    return f"{these} trop loin de ton départ pour une boucle"
+
+
+def _floor(km: float) -> int:
+    """Kilomètre inférieur, à 50 m près (13,99 km font 14)."""
+    return math.floor(round(km, 1))
+
+
+def _check_crow(req: RouteRequest) -> None:
+    """Refuse avant tout chargement des points hors d'atteinte même à vol d'oiseau."""
+    if req.kind != "loop" or not req.via:
+        return
+    assert req.distance_km is not None
+    limit = (1 + DISTANCE_TOL) * req.distance_km
+    start = (req.start.lat, req.start.lon)
+    there = [2 * haversine_m(start, (p.lat, p.lon)) / 1000 for p in req.via]
+    tour = crow_tour_km(req.start, req.via, None)
+    if tour <= limit:
+        return
+    if tour > (1 + DISTANCE_TOL) * DISTANCE_MAX_KM:
+        raise ParcoursError(_too_far(req))
+    farthest = max(there)
+    if farthest > limit:
+        n = there.index(farthest) + 1
+        raise ParcoursError(
+            f"Le point {n} est trop loin : il faut plus de {_floor(farthest)} km"
+        )
+    raise ParcoursError(
+        "Tes points sont trop éloignés les uns des autres : "
+        f"il faut plus de {_floor(tour)} km"
+    )
+
+
 def _no_proposal_message(req: RouteRequest) -> str:
     if req.kind == "a_to_b":
-        return MSG_SANS_ITINERAIRE
+        return f"Aucun itinéraire praticable {_by_points(req)}" if req.via else MSG_SANS_ITINERAIRE
     assert req.distance_km is not None
-    msg = f"Aucune boucle de {_km(req.distance_km)} km ici ; essaie une autre distance"
+    loop = f"Aucune boucle de {_km(req.distance_km)} km"
+    if req.via:
+        less = "retire-le" if len(req.via) == 1 else "retire un point"
+        return f"{loop} {_by_points(req)} ; essaie une autre distance ou {less}"
+    if req.direction is not None:
+        towards = TOWARDS[req.direction]
+        if req.elevation.mode == "target":
+            return (
+                f"{loop} avec {req.elevation.d_plus_m} m de D+ {towards} ; "
+                "essaie une autre direction ou un D+ plus bas"
+            )
+        return f"{loop} {towards} ; essaie une autre direction ou une autre distance"
+    msg = f"{loop} ici ; essaie une autre distance"
     if req.terrain.car_free:
         msg += " ou décoche Sans voiture"
     return msg
@@ -107,7 +175,12 @@ def d_plus_notice(req: RouteRequest, proposals: list[RouteProposal]) -> str | No
     if not ups:
         return None  # c'est la distance qui manque, pas le D+
     best = min(ups, key=lambda up: abs(up - target))
-    return f"{target} m visés : {best} m au mieux depuis ce départ"
+    where = "depuis ce départ"
+    if req.via:
+        where = _by_points(req)
+    elif req.direction is not None:
+        where = TOWARDS[req.direction]
+    return f"{target} m visés : {best} m au mieux {where}"
 
 
 def _check_cancelled(cancelled: Callable[[], bool]) -> None:
@@ -120,6 +193,18 @@ def _snap(graph: Graph, p: LatLon, message: str) -> int:
         return snap(graph, (p.lat, p.lon))
     except SnapTooFar:
         raise ParcoursError(message) from None
+
+
+def _snap_via(full: Graph, graph: Graph, p: LatLon, n: int) -> int:
+    """Accroche du point de passage `n` sur le chemin le plus proche parmi ceux reliés au
+    départ (`graph`) ; sinon, dit s'il n'y a aucun chemin ou s'il n'est pas relié."""
+    try:
+        return snap(graph, (p.lat, p.lon))
+    except SnapTooFar:
+        _snap(full, p, f"Aucun chemin praticable près du point {n}")
+        raise ParcoursError(
+            f"Le point {n} n'est pas relié au départ par des chemins praticables"
+        ) from None
 
 
 def _leave_islet(full: Graph, p: LatLon, goal_m: float) -> int:
@@ -173,6 +258,7 @@ def generate_routes(
         detail(None)
 
     _check_cancelled(cancelled)
+    _check_crow(req)
     stage("zone")
     bbox = request_bbox(req)
     graphs = graphs if graphs is not None else GraphCache()
@@ -219,6 +305,8 @@ def _routes_in(
                 graph = linked = component_with(full, start)
         if end is not None and end not in graph.nodes:
             raise ParcoursError(MSG_NON_RELIEE)
+        snapped = [_snap_via(full, graph, p, n) for n, p in enumerate(req.via, 1)]
+        vias = find_vias(graph, start, snapped, end)
     finally:
         ways(LazyWays(full, linked, ways_bbox(req)))
 
@@ -229,9 +317,18 @@ def _routes_in(
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
         pois = zone.pois if req.pois else None
+        if vias is not None:
+            short = _too_short(graph, start, req, vias, deadline, cancelled)
+            if short is not None:
+                return short, {}
+        sector = sector_of(req.direction, req.distance_km)
+        imposed = {k: v for k, v in (("vias", vias), ("sector", sector)) if v is not None}
         cands = loop_search(
-            graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats
+            graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats,
+            **imposed,
         )
+    elif vias is not None:
+        cands = via_routes(graph, start, end, req, deadline, cancelled, vias)
     else:
         cands = search_a_to_b(graph, start, end, req, deadline, cancelled)
 
@@ -243,7 +340,8 @@ def _routes_in(
         gpx[proposal.id] = text
     message = None if proposals else _no_proposal_message(req)
     notice = d_plus_notice(req, proposals)
-    if notice is None and req.pois and req.kind == "loop":
+    # Les points de passage remplacent les points d'intérêt : rien à en dire.
+    if notice is None and req.pois and req.kind == "loop" and not req.via:
         if not zone.complete:
             notice = NOTICE_OLD_MAPS
         elif proposals and not any(p.objective for p in proposals):
@@ -252,6 +350,28 @@ def _routes_in(
             in_range = stats.get("objective_targets", 0) > 0
             notice = NOTICE_OBJECTIVE_NOT_KEPT if in_range else NOTICE_NO_OBJECTIVE
     return RouteResult(proposals=proposals, message=message, notice=notice), gpx
+
+
+def _too_short(
+    graph: Graph,
+    start: int,
+    req: RouteRequest,
+    vias: Vias,
+    deadline: float,
+    cancelled: Callable[[], bool],
+) -> RouteResult | None:
+    """Réponse à une distance trop courte pour passer par tous les points, avec celle qu'il
+    faut demander ; None si la recherche peut commencer."""
+    tour = shortest_tour(graph, start, req, vias, deadline, cancelled)
+    if tour is None or not _beyond(
+        max(tour[1].distance_km - req.distance_km, 0.0), DISTANCE_TOL * req.distance_km
+    ):
+        return None
+    need = announced_km(tour[1].distance_km)
+    if need > DISTANCE_MAX_KM:
+        return RouteResult(proposals=[], message=_too_far(req))
+    message = f"Il faut au moins {_km(need)} km pour passer {_by_points(req)}"
+    return RouteResult(proposals=[], message=message, min_distance_km=need)
 
 
 @dataclass

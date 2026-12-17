@@ -77,7 +77,7 @@ def test_shortest_tour_to_a_dead_end():
 
 @pytest.mark.parametrize(
     "km, announced",
-    [(13.64, 14), (4.6, 4.6), (4.61, 4.7), (17.86, 18), (12.0, 12), (12.04, 12.1), (2.1, 3)],
+    [(13.64, 14), (4.6, 4.6), (4.61, 4.7), (17.86, 18), (12.0, 12), (6.01, 6), (2.1, 3)],
 )
 def test_announced_km(km, announced):
     assert announced_km(km) == pytest.approx(announced)

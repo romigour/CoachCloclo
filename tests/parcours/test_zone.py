@@ -154,7 +154,12 @@ def test_bbox_is_unchanged_by_a_via_already_inside():
 
 @pytest.mark.parametrize(
     "direction, sides",
-    [("e", (5, 8, 5, 5)), ("s", (5, 5, 8, 5)), ("ne", (5.66, 5.66, 5, 5)), ("so", (5, 5, 5.66, 5.66))],
+    [
+        ("e", (5, 8, 5, 5)),
+        ("s", (5, 5, 8, 5)),
+        ("ne", (5.66, 5.66, 5, 5)),
+        ("so", (5, 5, 5.66, 5.66)),
+    ],
 )
 def test_direction_extends_the_chosen_side(direction, sides):
     req = loop(20).model_copy(update={"direction": direction})

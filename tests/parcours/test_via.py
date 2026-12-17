@@ -195,4 +195,5 @@ def test_visits_all():
     path = walk(g, big_row(15, 15, 29))
     assert visits_all(g, path, BIG_CENTER, None)
     assert visits_all(g, path, BIG_CENTER, find_vias(g, BIG_CENTER, [node(15, 20), node(15, 29)]))
-    assert not visits_all(g, path, BIG_CENTER, find_vias(g, BIG_CENTER, [node(15, 20), node(14, 20)]))
+    off = find_vias(g, BIG_CENTER, [node(15, 20), node(14, 20)])
+    assert not visits_all(g, path, BIG_CENTER, off)

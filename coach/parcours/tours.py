@@ -52,6 +52,7 @@ TOUR_ORDERS = 3  # ordres de passage essayés, les plus courts d'abord
 # les variantes d'un aller simple.
 VIA_OVERLAP_FROM = 3
 VIA_OVERLAP_MAX = 0.7
+ROUND_DOWN = 0.01  # 6,01 km s'annoncent « 6 km », que la tolérance couvre largement
 
 # -- dosage --
 SHORTEST, NICEST = 0.0, 1.0  # exposant des préférences : 0 = la longueur seule compte
@@ -77,7 +78,7 @@ def via_overlap_max(vias: Vias | None) -> float:
 def announced_km(shortest_km: float) -> float:
     """Distance à demander pour que le plus court tour y tienne : au km près s'il reste
     dans la tolérance, sinon au dixième (4,6 km annoncés « 5 km » ne donneraient rien)."""
-    whole = math.ceil(round(shortest_km, 2))
+    whole = math.ceil(round(shortest_km / (1 + ROUND_DOWN), 2))
     if shortest_km >= whole * (1 - DISTANCE_TOL):
         return max(float(whole), DISTANCE_MIN_KM)
     return max(math.ceil(round(shortest_km * 10, 2)) / 10, DISTANCE_MIN_KM)
@@ -237,7 +238,10 @@ def tour_loops(
     jusqu'à `want` conformes avec celles de `kept`, dont elles diffèrent.
 
     Hors tolérance (le D+ n'est pas visé ici), elles sont rendues aussi."""
-    return _TourLoops(graph, start, req, deadline, cancelled, rng, vias, sector, pois, kept, want).run()
+    search = _TourLoops(
+        graph, start, req, deadline, cancelled, rng, vias, sector, pois, kept, want
+    )
+    return search.run()
 
 
 class _TourLoops:

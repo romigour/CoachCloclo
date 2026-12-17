@@ -7,9 +7,12 @@ import pytest
 
 from coach.parcours import relief
 from coach.parcours.chain import ChainResult
+from coach.parcours.geo import Sector
 from coach.parcours.models import JobCancelled
 from coach.parcours.relief import find_loops
-from coach.parcours.search import overlap, search_loops
+from coach.parcours.search import keeps_side, overlap, search_loops, visits_all
+from coach.parcours.via import Vias, find_vias
+from tests.parcours.factories import grid_node
 from tests.parcours.helpers import (
     BIG_CENTER,
     CENTER,
@@ -39,17 +42,22 @@ def fakes(n: int, first: int = 0, **kw):
 class Steps:
     """Étapes remplacées par des doublures qui notent leur appel."""
 
-    def __init__(self, monkeypatch, chain=0, circle=0, again=0, near=0, circle_off=0):
+    def __init__(
+        self, monkeypatch, chain=0, circle=0, again=0, near=0, circle_off=0, tours=0, tours_off=0
+    ):
         self.calls: list[str] = []
         self.deadlines: dict[str, float] = {}
         self.kept: list = []
 
         def network(graph, start, req, deadline, *a, **k):
+            self.network = k
             self.calls.append("network")
             self.deadlines["network"] = deadline
 
-        def chain_loops(*a, kept=(), redo=False, **k):
+        def chain_loops(graph, net, req, targets, pois, rng, deadline, *a, kept=(), redo=False, **k):
             self.calls.append("chain")
+            self.deadlines.setdefault("chain", deadline)
+            self.targets, self.pois = targets, pois
             if redo:
                 self.kept = list(kept)
                 return ChainResult(fakes(again, 60, repeated_climbs=[("X", 2)]), [])
@@ -60,11 +68,17 @@ class Steps:
             self.deadlines["circle"] = deadline
             return fakes(circle, 20) + fakes(circle_off, 30, conforming=False, distance_km=5.5)
 
+        def tour_loops(graph, start, req, deadline, *a, **k):
+            self.calls.append("tours")
+            self.deadlines["tours"] = deadline
+            self.tours = k
+            return fakes(tours, 80) + fakes(tours_off, 90, conforming=False, d_plus_m=60)
+
         def add_repeats(*a, **k):
             self.calls.append("repeats")
             return 1
 
-        for f in (chain_loops, search_loops, add_repeats):
+        for f in (chain_loops, search_loops, add_repeats, tour_loops):
             monkeypatch.setattr(relief, f.__name__, f)
         monkeypatch.setattr(relief, "build_network", network)
 
@@ -210,3 +224,96 @@ def test_cancelled():
         find_loops(
             hills(), CENTER, loop_req(6), time.monotonic() + 9, lambda: True, Random(1)
         )
+
+
+# -- points imposés et côté choisi ---------------------------------------------------
+
+VIAS = Vias((grid_node(10, 15),), frozenset())
+EAST = Sector(90, 300)
+
+
+@pytest.mark.parametrize("asked", [{"vias": VIAS}, {"sector": EAST}, {"vias": VIAS, "sector": EAST}])
+def test_circle_is_never_used_with_vias_or_a_direction(monkeypatch, asked):
+    """La recherche en cercle ne sait ni passer par un point, ni tenir une direction."""
+    steps = Steps(monkeypatch, again=1)
+    out = find(hills(), CENTER, loop_req(6, d_plus=100), **asked)
+    assert steps.calls == ["network", "chain", "tours", "repeats", "chain"] and len(out) == 1
+    for k in (steps.network, steps.tours):
+        assert (k["vias"], k["sector"]) == (asked.get("vias"), asked.get("sector"))
+
+
+def test_tours_complete_a_short_chain(monkeypatch):
+    steps = Steps(monkeypatch, chain=1, tours=2)
+    out = find(hills(), CENTER, loop_req(6, d_plus=100), vias=VIAS)
+    assert steps.calls == ["network", "chain", "tours"] and len(out) == 3
+    assert len(steps.tours["kept"]) == 1 and steps.tours["want"] == 3
+
+
+def test_tours_have_their_share_of_the_time(monkeypatch):
+    steps = Steps(monkeypatch)
+    end = time.monotonic() + 12
+    find_loops(hills(), CENTER, loop_req(6, d_plus=100), end, never, Random(1), vias=VIAS)
+    assert steps.deadlines["chain"] == pytest.approx(end - 4, abs=0.2)
+    assert steps.deadlines["tours"] == pytest.approx(end - 2, abs=0.2)
+
+
+def test_tours_off_tolerance_fill_up_to_three(monkeypatch):
+    steps = Steps(monkeypatch, chain=1, tours_off=4)
+    out = find(hills(), CENTER, loop_req(6, d_plus=100), vias=VIAS)
+    assert "tours" in steps.calls
+    assert [c.conforming for _, c in out] == [True, False, False]
+
+
+def test_tour_like_a_chained_loop_is_not_shown_twice(monkeypatch):
+    Steps(monkeypatch, chain=1)
+    monkeypatch.setattr(relief, "tour_loops", lambda *a, **k: fakes(2))  # la 1re est la même
+    out = find(hills(), CENTER, loop_req(6, d_plus=100), vias=VIAS)
+    assert sorted(p for p, _ in out) == [[(0, True)], [(1, True)]]
+
+
+def test_very_large_zone_uses_tours(monkeypatch):
+    monkeypatch.setattr(relief, "RELIEF_MAX_NODES", 100)
+    steps = Steps(monkeypatch, tours=2, tours_off=3)
+    out = find(hills(), CENTER, loop_req(6, d_plus=100), sector=EAST)
+    assert steps.calls == ["tours"] and [c.conforming for _, c in out] == [True, True, False]
+
+
+def test_vias_replace_objectives(monkeypatch):
+    steps, stats = Steps(monkeypatch, chain=3), {}
+    vias = find_vias(big_grid(), BIG_CENTER, [grid_node(15, 20, 30)])
+    find(big_grid(), BIG_CENTER, loop_req(8), pois=[VIEW], stats=stats, vias=vias)
+    assert steps.targets == {} and stats["objective_targets"] == 0
+    assert steps.pois == [VIEW]  # pour les indiquer sur le parcours
+
+
+def test_objectives_are_on_the_chosen_side(monkeypatch):
+    """Le belvédère est au nord-est."""
+    steps = Steps(monkeypatch, chain=3)
+    find(big_grid(), BIG_CENTER, loop_req(8), pois=[VIEW], sector=Sector(90, 300))
+    assert len(steps.targets) == 1
+    find(big_grid(), BIG_CENTER, loop_req(8), pois=[VIEW], sector=Sector(270, 300))
+    assert steps.targets == {}
+
+
+def test_three_vias_allow_closer_loops(monkeypatch):
+    """Boucles communes à 60 % : admises dès 3 points, pas avant."""
+
+    def alike(n):  # 10 tronçons de même longueur chacune, dont 6 communs à toutes
+        return [([(e, True) for e in (*range(6), *range(10 * i + 10, 10 * i + 14))],
+                 mk_check(conforming=False)) for i in range(n)]
+
+    Steps(monkeypatch)
+    monkeypatch.setattr(relief, "tour_loops", lambda *a, **k: alike(3))
+    three = Vias((1, 2, 3), frozenset())
+    assert len(find(big_grid(), BIG_CENTER, loop_req(6, d_plus=100), vias=three)) == 3
+    assert len(find(big_grid(), BIG_CENTER, loop_req(6, d_plus=100), vias=VIAS)) == 1
+
+
+def test_loops_by_vias_towards_a_side():
+    g = hills()
+    vias = find_vias(g, CENTER, [grid_node(13, 12)])
+    out = find(g, CENTER, loop_req(7, d_plus=250), vias=vias, sector=Sector(0, 400))
+    assert len(out) >= 3
+    for path, c in out:
+        assert c.conforming and visits_all(g, path, CENTER, vias)
+        assert keeps_side(g, path, CENTER, Sector(0, 400))

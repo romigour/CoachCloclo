@@ -71,6 +71,27 @@ def test_job_request_accepts_pois(make_client, runner):
     assert runner.requests[1].pois is False
 
 
+def test_job_request_accepts_points_and_direction(make_client, runner):
+    c = make_client(parcours_runner=runner)
+    points = [{"lat": 45.91, "lon": 6.1}, {"lat": 45.9, "lon": 6.12}]
+    r = c.post("/api/parcours/jobs", json={**LOOP, "via": points, "direction": "no"})
+    assert r.status_code == 202
+    assert [p.model_dump() for p in runner.requests[0].via] == points
+    assert runner.requests[0].direction == "no"
+    # Corps envoyé par la version précédente.
+    assert c.post("/api/parcours/jobs", json=LOOP).status_code == 202
+    assert runner.requests[1].via == [] and runner.requests[1].direction is None
+    assert c.post("/api/parcours/jobs", json={**LOOP, "via": points * 6}).status_code == 422
+
+
+def test_job_state_gives_the_minimum_distance(make_client, runner):
+    result = RouteResult(proposals=[], message="Il faut au moins 14 km", min_distance_km=14)
+    runner.states["j2"] = JobState(id="j2", status="done", result=result)
+    c = make_client(parcours_runner=runner)
+    assert c.get("/api/parcours/jobs/j2").json()["result"]["min_distance_km"] == 14
+    assert c.get("/api/parcours/jobs/j1").json()["result"]["min_distance_km"] is None
+
+
 def test_post_job_validation_422(make_client, runner):
     c = make_client(parcours_runner=runner)
     r = c.post("/api/parcours/jobs", json={**LOOP, "distance_km": 2})
@@ -84,7 +105,10 @@ def test_get_job_state(make_client, runner):
     assert r.status_code == 200
     assert r.json() == {
         "id": "j1", "status": "done", "stage": None, "detail": None, "error": None,
-        "result": {"proposals": [], "message": "rien", "notice": None}, "ways": False,
+        "result": {
+            "proposals": [], "message": "rien", "notice": None, "min_distance_km": None,
+        },
+        "ways": False,
     }
 
 

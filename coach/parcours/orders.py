@@ -40,7 +40,9 @@ def best_orders(
             )
     everything = (1 << n) - 1
     ends = sorted(
-        (length + dist[nodes[i], end], ranks) for i in range(n) for length, ranks in best[everything, i]
+        (length + dist[nodes[i], end], ranks)
+        for i in range(n)
+        for length, ranks in best[everything, i]
     )
     out: list[tuple[float, tuple[int, ...]]] = []
     known: set[tuple[int, ...]] = set()

@@ -657,9 +657,10 @@ def chain_loops(
         raise JobCancelled()
     now = time.monotonic()
     legs = _Legs(graph, net, redo, targets)
+    imposed = net.vias is not None or net.sector is not None
     beam = _Beam(
         net, legs, req, rng, now + BEAM_TIME_SHARE * (deadline - now), cancelled, redo,
-        last=now + BEAM_TIME_MAX * (deadline - now), enough=pool,
+        last=now + BEAM_TIME_MAX * (deadline - now), enough=pool if imposed else 0,
     )
     loops = beam.run()
     picker = _Picker(graph, net, req, targets, pois, deadline, cancelled, redo, pool, kept)

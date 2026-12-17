@@ -10,7 +10,8 @@ import heapq
 import math
 import random
 import time
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 
 import numpy as np
 
@@ -53,6 +54,14 @@ TOUR_ORDERS = 3  # ordres de passage essayés, les plus courts d'abord
 VIA_OVERLAP_FROM = 3
 VIA_OVERLAP_MAX = 0.7
 ROUND_DOWN = 0.01  # 6,01 km s'annoncent « 6 km », que la tolérance couvre largement
+
+# -- plus court tour --
+# Reprendre un tronçon coûte de plus en plus cher : le premier tour accepté ne s'écarte des
+# plus courts chemins que là où il le faut. Les deux derniers poids forcent les détours.
+SHARE_PENALTIES = (*(k / 10 for k in range(12)), 4.0, 20.0)
+SHARE_MEMORY = 0.05  # surcoût gardé, à chaque passe, par un tronçon encore repris
+TIGHT_TIME_S = 1.5  # temps laissé au plus court tour
+TOUR_ERROR = 0.05  # il est au plus trop long d'autant (mesuré : 4 % au pire)
 
 # -- dosage --
 SHORTEST, NICEST = 0.0, 1.0  # exposant des préférences : 0 = la longueur seule compte
@@ -152,6 +161,47 @@ class _Tours:
         path = cut_lollipops(self.g, path, self.start, self.nodes) if path else path
         return path if path and visits_all(self.g, path, self.start, self.vias) else None
 
+    def tight(self, stops: Sequence[int], deadline: float = math.inf) -> Iterator[Candidate]:
+        """Boucles acceptées par le contrôle, au plus près des plus courts chemins.
+
+        Toutes les liaisons sont cherchées ensemble : celles qui se partagent un tronçon
+        s'en écartent peu à peu, la moins gênée d'abord. Les faire l'une après l'autre
+        laisserait la première prendre le seul chemin dont la dernière a besoin."""
+        pairs = list(zip(stops, stops[1:]))
+        legs: list[list[Step]] = [[] for _ in pairs]
+        past: dict[int, float] = {}
+        shared: set[int] = set()
+        for penalty in SHARE_PENALTIES:
+            for i, (a, b) in enumerate(pairs):
+                if legs[i] and not any(e in shared for e, _ in legs[i]):
+                    continue  # rien ne la gêne : elle est déjà au plus court
+                if self.late() or time.monotonic() > deadline:
+                    return
+                used = dict(past)
+                for e, n in self._uses(legs[:i] + legs[i + 1 :]).items():
+                    used[e] = used.get(e, 0.0) + penalty * n
+                leg = _astar(
+                    self.g, a, b, _params(self.req, "neutral", 0.0, used),
+                    self.costs(SHORTEST), self.deadline, self.cancelled,
+                )
+                if leg is None:
+                    return
+                legs[i] = leg
+            shared = {e for e, n in self._uses(legs).items() if n > 1}
+            for e in shared:
+                past[e] = past.get(e, 0.0) + SHARE_MEMORY
+            path = cut_lollipops(self.g, [s for leg in legs for s in leg], self.start, self.nodes)
+            if path and visits_all(self.g, path, self.start, self.vias):
+                c = check(self.g, path, self.req, vias=self.vias)
+                if not c.rejected:
+                    yield path, c
+            if not shared:
+                return  # plus rien à écarter
+
+    def _uses(self, legs: Sequence[list[Step]]) -> Counter[int]:
+        """Nombre de liaisons par tronçon, hors seul accès à un point."""
+        return Counter(e for leg in legs for e in {e for e, _ in leg} if e not in self.forced)
+
     def lengths(self, taste: float) -> dict[tuple[int, int], float]:
         """Longueur (m) du meilleur chemin entre deux arrêts, infinie s'il n'y en a pas."""
         stops = list(dict.fromkeys((self.start, *self.nodes, self.end)))
@@ -202,22 +252,31 @@ def shortest_tour(
     deadline: float,
     cancelled: Callable[[], bool],
 ) -> Candidate | None:
-    """Plus courte boucle qui passe par tous les points et respecte les règles de reprise ;
-    None si aucun des `TOUR_ORDERS` meilleurs ordres n'en donne une."""
+    """Plus courte boucle trouvée qui passe par tous les points et respecte les règles de
+    reprise, trop longue de `TOUR_ERROR` au plus ; None si aucun des `TOUR_ORDERS` meilleurs
+    ordres n'en donne une."""
     tours = _Tours(graph, start, start, req, vias, deadline, cancelled)
     if tours.late():
         return None
+    orders = tours.orders(tours.lengths(SHORTEST))
+    stop = time.monotonic() + TIGHT_TIME_S
     best: Candidate | None = None
-    for length, stops in tours.orders(tours.lengths(SHORTEST)):
+    for length, stops in orders:
         if best is not None and length / 1000 >= best[1].distance_km:
             break  # aucun ordre suivant ne peut faire moins
+        for path, c in tours.tight(stops, stop):
+            if best is None or c.distance_km < best[1].distance_km:
+                best = (path, c)
+    if best is not None:
+        return best
+    # Faute de temps (beaucoup de points) : une liaison après l'autre, un peu plus long.
+    for _, stops in orders:
         path = tours.join(stops, SHORTEST)
-        if path is None:
-            continue
-        c = check(graph, path, req, vias=vias)
-        if not c.rejected and (best is None or c.distance_km < best[1].distance_km):
-            best = (path, c)
-    return best
+        if path is not None:
+            c = check(graph, path, req, vias=vias)
+            if not c.rejected:
+                return path, c
+    return None
 
 
 def tour_loops(
@@ -286,18 +345,31 @@ class _TourLoops:
             if self._full() or length > (1 + TOUR_FIT) * self.goal_m:
                 return
             low, high, taste = SHORTEST, NICEST, NICEST
-            for attempt in range(2 + DOSE_TRIES):
+            for attempt in range(1 + DOSE_TRIES):
                 path = self.tours.join(stops, taste)
                 if path is None:
                     break
                 gap = self._gap(path)
                 if abs(gap) <= TOUR_FIT and self._add(path):
                     break
-                if (attempt == 0 and gap < 0) or (attempt == 1 and gap > TOUR_FIT):
-                    break  # trop court au plus agréable, ou trop long au plus court
+                if attempt == 0 and gap < 0:
+                    break  # trop court au plus agréable
+                if attempt == 0 and not self._tight(stops):
+                    break  # trop long même au plus court, ou trouvé
                 if attempt > 0:
                     low, high = (low, taste) if gap > 0 else (taste, high)
-                taste = SHORTEST if attempt == 0 else (low + high) / 2
+                taste = (low + high) / 2
+
+    def _tight(self, stops: Sequence[int]) -> bool:
+        """Garde les plus courts tours qui ont la bonne distance ; vrai s'il n'y en a pas et
+        qu'ils sont plus courts que demandé, donc à allonger."""
+        stop = time.monotonic() + TIGHT_TIME_S
+        shorter = found = False
+        for path, _ in self.tours.tight(stops, stop):
+            gap = self._gap(path)
+            shorter |= gap < 0
+            found |= abs(gap) <= TOUR_FIT and self._add(path)
+        return shorter and not found
 
     def _with_free_point(self) -> None:
         """Le tour agréable, allongé d'un point libre entre deux arrêts."""

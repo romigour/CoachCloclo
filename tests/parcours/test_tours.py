@@ -6,8 +6,11 @@ from random import Random
 
 import pytest
 
+from coach.parcours import tours
 from coach.parcours.geo import LocalProjection, Sector, haversine_m
+from coach.parcours.graph import build_graph
 from coach.parcours.models import ElevationGoal, JobCancelled, LatLon, RouteRequest
+from coach.parcours.osm import OsmData
 from coach.parcours.search import keeps_side, overlap, visits_all
 from coach.parcours.tours import (
     announced_km,
@@ -17,7 +20,7 @@ from coach.parcours.tours import (
     via_routes,
 )
 from coach.parcours.via import Vias, find_vias
-from tests.parcours.factories import grid_node
+from tests.parcours.factories import FlatGrid, grid_node, way
 from tests.parcours.helpers import (
     BIG,
     BIG_CENTER,
@@ -73,6 +76,50 @@ def test_shortest_tour_to_a_dead_end():
     vias = find_vias(g, BIG_CENTER, [99])
     _, c = shortest_tour(g, BIG_CENTER, loop_req(12), vias, soon(), never)
     assert not c.rejected and c.distance_km == pytest.approx(2 * (2.8 + 1.5) + 0.4, abs=0.05)
+
+
+def crossed_paths():
+    """Départ 1, point 4 à 2,8 km. Le plus court chemin (1-2-3-4) prend un bout de chacun des
+    deux accès 1-2-4 et 1-3-4 : parti par lui, on ne revient que par un long retour."""
+    return build_graph(
+        OsmData(
+            ways=[
+                way(1, [1, 2, 3, 4], [(0, 0), (1400, 100), (1600, -100), (3000, 0)]),
+                way(2, [1, 5, 3], [(0, 0), (800, -600), (1600, -100)]),
+                way(3, [2, 6, 4], [(1400, 100), (2200, 600), (3000, 0)]),
+            ],
+            forests=[],
+        ),
+        FlatGrid(200),
+    )
+
+
+def test_shortest_tour_leaves_the_shortest_path_when_the_loop_gains():
+    g = crossed_paths()
+    _, c = shortest_tour(g, 1, loop_req(8), find_vias(g, 1, [4]), soon(), never)
+    assert c.distance_km == pytest.approx(2 * (1.40 + 1.94), abs=0.05)  # pas 7,26
+
+
+def test_shortest_tour_when_the_only_other_access_is_long():
+    """Reprendre le sentier de 400 m coûte moins que le détour de 2,6 km, même pénalisé,
+    mais le contrôle le refuse."""
+    edge, back = node(15, BIG - 1), node(10, BIG - 1)
+    g = big_grid([
+        way(9999, [edge, 99], [(5800, 3000), (6200, 3000)]),
+        way(9998, [99, 97, 96, back], [(6200, 3000), (7300, 3000), (7300, 2000), (5800, 2000)]),
+    ])
+    start = node(15, 23)
+    _, c = shortest_tour(g, start, loop_req(5), find_vias(g, start, [99]), soon(), never)
+    assert c.distance_km == pytest.approx(1.2 + 3.0 + 3.2, abs=0.05) and c.reused_share == 0
+
+
+def test_shortest_tour_out_of_time_is_still_given(monkeypatch):
+    """Beaucoup de points sur une grande carte : un tour un peu trop long vaut mieux que rien."""
+    monkeypatch.setattr(tours, "TIGHT_TIME_S", 0.0)
+    g, points = big_grid(), [node(15, 22), node(20, 20), node(11, 17)]
+    path, c = shortest_tour(g, BIG_CENTER, loop_req(8), find_vias(g, BIG_CENTER, points),
+                            soon(), never)
+    assert set(points) <= set(nodes_of(g, path, BIG_CENTER)) and not c.rejected
 
 
 @pytest.mark.parametrize(

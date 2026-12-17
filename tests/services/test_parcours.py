@@ -24,7 +24,7 @@ from coach.parcours.models import (
     TerrainPrefs,
 )
 from coach.parcours.osm import OsmData, classify
-from coach.parcours.zone import JobCancelled, ZoneStore
+from coach.parcours.zone import JobCancelled, ZoneStore, request_bbox
 from coach.services import CoachError
 from coach.parcours import ways as ways_mod
 from coach.services import parcours as svc
@@ -660,6 +660,34 @@ def test_too_short_distance_for_one_point():
     res, _ = generate_routes(via_req(3, (3400, 2000)), store=SyntheticStore(), seed=1)
     assert res.message == "Il faut au moins 3,2 km pour passer par ton point de passage"
     assert res.min_distance_km == 3.2
+
+
+@pytest.mark.parametrize("km, point", [
+    (3.8, 10608470266), (3.9, 7566118799), (3.7, 2004490502),
+])
+def test_feasible_distance_is_not_refused_on_a_real_map(fixture_store, km, point):
+    """Points pris à Fontainebleau, où un minimum surestimé refusait ces distances."""
+    osm, _ = fixture_store().load(request_bbox(loop_req(5)), lambda _: None)
+    lat, lon = next(p for w in osm.ways for n, p in zip(w.nodes, w.coords) if n == point)
+    req = loop_req(km).model_copy(update={"via": [LatLon(lat=lat, lon=lon)]})
+    res, _ = generate_routes(req, store=fixture_store(), seed=1)
+    assert res.min_distance_km is None
+    assert any(p.conforming for p in res.proposals)
+
+
+def test_uncertain_minimum_does_not_prevent_the_search(monkeypatch):
+    """Le plus court tour est une estimation, au plus trop longue de quelques pour cent."""
+    tour = ([], mk_check(distance_km=6.5))
+    monkeypatch.setattr(svc, "shortest_tour", lambda *a, **k: tour)
+    res, _ = generate_routes(via_req(6, (2600, 2400)), store=SyntheticStore(), seed=1)
+    assert res.proposals and res.min_distance_km is None and res.message is None
+
+
+def test_certain_minimum_is_given_without_search(monkeypatch):
+    searched = []
+    monkeypatch.setattr(svc, "find_loops", lambda *a, **k: searched.append(1) or [])
+    res, _ = generate_routes(via_req(4, (3400, 3000)), store=SyntheticStore(), seed=1)
+    assert res.min_distance_km and not searched
 
 
 def test_minimum_beyond_the_longest_loop(monkeypatch):

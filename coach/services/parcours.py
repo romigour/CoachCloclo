@@ -40,10 +40,10 @@ from coach.parcours.models import (
 )
 from coach.parcours.osm import ForestIndex
 from coach.parcours.relief import SEARCH_LIMIT_S, find_loops
-from coach.parcours.search import SEARCH_BUDGET_S, search_a_to_b
-from coach.parcours.tours import announced_km, shortest_tour, via_routes
+from coach.parcours.search import SEARCH_BUDGET_S, Candidate, search_a_to_b
+from coach.parcours.tours import TOUR_ERROR, announced_km, shortest_tour, via_routes
 from coach.parcours.trace import DISTANCE_TOL, _beyond, gpx_filename, to_proposal
-from coach.parcours.via import Vias, find_vias
+from coach.parcours.via import find_vias
 from coach.parcours.ways import LazyWays, WaysLayer
 from coach.parcours.zone import Bbox, ZoneStore, default_store, dlat_km, dlon_km, request_bbox
 from coach.services import CoachError
@@ -317,16 +317,21 @@ def _routes_in(
     if end is None:
         # Points d'intérêt : boucles seulement, et seulement si l'option est cochée.
         pois = zone.pois if req.pois else None
+        short = None
         if vias is not None:
-            short = _too_short(graph, start, req, vias, deadline, cancelled)
-            if short is not None:
-                return short, {}
+            tour = shortest_tour(graph, start, req, vias, deadline, cancelled)
+            if tour is not None and _too_long(tour, req, TOUR_ERROR):
+                return _too_short(tour, req), {}
+            if tour is not None and _too_long(tour, req):
+                short = _too_short(tour, req)  # peut-être : la recherche tranchera
         sector = sector_of(req.direction, req.distance_km)
         imposed = {k: v for k, v in (("vias", vias), ("sector", sector)) if v is not None}
         cands = loop_search(
             graph, start, req, deadline, cancelled, random.Random(seed), pois, stats=stats,
             **imposed,
         )
+        if not cands and short is not None:
+            return short, {}
     elif vias is not None:
         cands = via_routes(graph, start, end, req, deadline, cancelled, vias)
     else:
@@ -352,21 +357,15 @@ def _routes_in(
     return RouteResult(proposals=proposals, message=message, notice=notice), gpx
 
 
-def _too_short(
-    graph: Graph,
-    start: int,
-    req: RouteRequest,
-    vias: Vias,
-    deadline: float,
-    cancelled: Callable[[], bool],
-) -> RouteResult | None:
+def _too_long(tour: Candidate, req: RouteRequest, error: float = 0.0) -> bool:
+    """Le plus court tour, même trop long de `error`, dépasse la distance demandée."""
+    over = tour[1].distance_km / (1 + error) - req.distance_km
+    return _beyond(max(over, 0.0), DISTANCE_TOL * req.distance_km)
+
+
+def _too_short(tour: Candidate, req: RouteRequest) -> RouteResult:
     """Réponse à une distance trop courte pour passer par tous les points, avec celle qu'il
-    faut demander ; None si la recherche peut commencer."""
-    tour = shortest_tour(graph, start, req, vias, deadline, cancelled)
-    if tour is None or not _beyond(
-        max(tour[1].distance_km - req.distance_km, 0.0), DISTANCE_TOL * req.distance_km
-    ):
-        return None
+    faut demander."""
     need = announced_km(tour[1].distance_km)
     if need > DISTANCE_MAX_KM:
         return RouteResult(proposals=[], message=_too_far(req))

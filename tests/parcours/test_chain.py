@@ -235,9 +235,13 @@ def test_loops_already_controlled_are_kept_at_the_deadline(monkeypatch):
     assert all(any(overlap(g, p, q) > LOOP_OVERLAP_MAX for q in kept) for p, _ in good)
 
 
-@pytest.mark.parametrize(("per_round", "rounds"), [(1, 60), (0, 80)])
-def test_chaining_goes_on_while_few_loops_are_closed(monkeypatch, per_round, rounds):
-    """60 % du temps pour enchaîner, 80 % si presque rien n'est encore fermé."""
+@pytest.mark.parametrize(
+    ("imposed", "per_round", "rounds"),
+    [("via", 1, 60), ("via", 0, 80), ("sector", 0, 80), (None, 0, 60)],
+)
+def test_chaining_goes_on_while_few_loops_are_closed(monkeypatch, imposed, per_round, rounds):
+    """60 % du temps pour enchaîner ; avec des points ou un côté imposés, 80 % si presque
+    rien n'est encore fermé. Sans eux, rien ne change."""
     now, done = [0.0], []
 
     def extend(self, chains):
@@ -248,7 +252,14 @@ def test_chaining_goes_on_while_few_loops_are_closed(monkeypatch, per_round, rou
 
     g = hills(60, 1600)
     req = loop_req(8, d_plus=500)
-    net = build_network(g, CENTER, req, time.monotonic() + 30, never, Random(1))
+    sides = {
+        "via": {"vias": find_vias(g, CENTER, [grid_node(6, 10)])},
+        "sector": {"sector": Sector(90, 500)},
+        None: {},
+    }
+    net = build_network(
+        g, CENTER, req, time.monotonic() + 30, never, Random(1), **sides[imposed]
+    )
     monkeypatch.setattr(chain, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(chain._Beam, "_extend", extend)
     monkeypatch.setattr(chain._Beam, "_close", lambda self, chain: None)

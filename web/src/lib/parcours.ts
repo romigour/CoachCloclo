@@ -1,4 +1,4 @@
-import type { CostClass, JobState, LatLon, PathSection, RouteProposal, RouteRequest, WaysLayer, WaysPayload } from "./api";
+import type { CostClass, Direction, JobState, LatLon, PathSection, RouteProposal, RouteRequest, WaysLayer, WaysPayload } from "./api";
 
 /** Couleur du tracé choisi : un orange qui ressort sur la forêt, l'eau et le bâti. */
 export const ROUTE_COLOR = "#e2571e";
@@ -75,7 +75,33 @@ export const STEPS: { key: NonNullable<JobState["stage"]>; done: string; todo: s
   { key: "recherche", done: "Parcours trouvés", todo: "Recherche des parcours" },
 ];
 
-/** Résumé d'une demande : « Boucle de 10 km » et « plat · sans voiture · par un point d'intérêt ». */
+/** Point de passage : son nom s'il vient de la recherche de lieu, nul s'il est placé sur la carte. */
+export type ViaPoint = LatLon & { name: string | null };
+/** Miroir de `VIA_MAX` (coach/parcours/models.py). */
+export const VIA_MAX = 10;
+
+/** Directions d'une boucle, dans le sens horaire ; caps en degrés (miroir de `BEARINGS`, coach/parcours/geo.py). */
+export const DIRECTIONS: { key: Direction; label: string; toward: string; bearing: number }[] = [
+  { key: "n", label: "Nord", toward: "vers le nord", bearing: 0 },
+  { key: "ne", label: "Nord-est", toward: "vers le nord-est", bearing: 45 },
+  { key: "e", label: "Est", toward: "vers l'est", bearing: 90 },
+  { key: "se", label: "Sud-est", toward: "vers le sud-est", bearing: 135 },
+  { key: "s", label: "Sud", toward: "vers le sud", bearing: 180 },
+  { key: "so", label: "Sud-ouest", toward: "vers le sud-ouest", bearing: 225 },
+  { key: "o", label: "Ouest", toward: "vers l'ouest", bearing: 270 },
+  { key: "no", label: "Nord-ouest", toward: "vers le nord-ouest", bearing: 315 },
+];
+
+/** Direction de `from` vers `to` : la plus proche des huit. */
+export function directionTo(from: LatLon, to: LatLon): Direction {
+  return DIRECTIONS[Math.round(bearing([from.lat, from.lon], [to.lat, to.lon]) / 45) % 8].key;
+}
+
+/** « 48,84 ; 2,43 ». */
+export const fmtPoint = (p: LatLon): string =>
+  `${p.lat.toLocaleString("fr-FR", { maximumFractionDigits: 5 })} ; ${p.lon.toLocaleString("fr-FR", { maximumFractionDigits: 5 })}`;
+
+/** Résumé d'une demande : « Boucle de 10 km » et « plat · vers l'est · 2 points · sans voiture ». */
 export function requestSummary(req: RouteRequest): { title: string; detail: string } {
   const title =
     req.kind === "loop" && req.distance_km != null
@@ -83,21 +109,51 @@ export function requestSummary(req: RouteRequest): { title: string; detail: stri
       : "Aller simple";
   const e = req.elevation;
   const parts = [e.mode === "flat" ? "plat" : e.mode === "max" ? "dénivelé max" : `D+ ${e.d_plus_m ?? 0} m visés`];
+  const toward = req.kind === "loop" ? DIRECTIONS.find((d) => d.key === req.direction)?.toward : undefined;
+  if (toward) parts.push(toward);
+  const points = req.via?.length ?? 0;
+  if (points) parts.push(`${points} point${points > 1 ? "s" : ""}`);
   if (req.terrain.car_free) parts.push("sans voiture");
   if (req.terrain.forest) parts.push("forêt");
-  if (req.kind === "loop" && req.pois) parts.push("par un point d'intérêt"); // ignoré en A→B
+  // ignoré en A→B, et remplacé par les points de passage
+  if (req.kind === "loop" && req.pois && !points) parts.push("par un point d'intérêt");
   return { title, detail: parts.join(" · ") };
 }
 
+/** Emprise d'une zone : coins (sud, ouest) et (nord, est). */
+export type Zone = [[number, number], [number, number]];
+const KM_PER_DEG = (Math.PI / 180) * 6371.0088;
+const dLat = (km: number) => km / KM_PER_DEG;
+const dLon = (km: number, lat: number) => km / (KM_PER_DEG * Math.cos((lat * Math.PI) / 180));
+/** Autour des points de passage (km), et portée du côté choisi en part de la distance. */
+const VIA_MARGIN_KM = 2;
+export const DIRECTION_REACH = 0.4;
+
 /** Emprise chargée pour une boucle : miroir de `request_bbox` (coach/parcours/zone.py). */
-export function loopZone(start: LatLon, distanceKm: number): [[number, number], [number, number]] {
-  const KM_PER_DEG = (Math.PI / 180) * 6371.0088;
-  const side = Math.min(Math.max(distanceKm / 2, 6), 30);
-  const dlat = side / 2 / KM_PER_DEG;
-  const dlon = side / 2 / (KM_PER_DEG * Math.cos((start.lat * Math.PI) / 180));
+export function requestZone(req: Pick<RouteRequest, "start" | "distance_km" | "via" | "direction">): Zone {
+  const { lat, lon } = req.start;
+  const km = req.distance_km ?? 0;
+  const half = Math.min(Math.max(km / 2, 6), 30) / 2;
+  const lats = [lat - dLat(half), lat + dLat(half)];
+  const lons = [lon - dLon(half, lat), lon + dLon(half, lat)];
+  const heading = DIRECTIONS.find((d) => d.key === req.direction)?.bearing;
+  if (heading !== undefined) {
+    const rad = (heading * Math.PI) / 180;
+    lats.push(lat + dLat(DIRECTION_REACH * km * Math.cos(rad)));
+    lons.push(lon + dLon(DIRECTION_REACH * km * Math.sin(rad), lat));
+  }
+  if (req.via?.length) {
+    const points = [req.start, ...req.via];
+    const south = Math.min(...points.map((p) => p.lat));
+    const north = Math.max(...points.map((p) => p.lat));
+    const dy = dLat(VIA_MARGIN_KM);
+    const dx = dLon(VIA_MARGIN_KM, Math.max(Math.abs(south), Math.abs(north)) + dy);
+    lats.push(south - dy, north + dy);
+    lons.push(Math.min(...points.map((p) => p.lon)) - dx, Math.max(...points.map((p) => p.lon)) + dx);
+  }
   return [
-    [start.lat - dlat, start.lon - dlon],
-    [start.lat + dlat, start.lon + dlon],
+    [Math.min(...lats), Math.min(...lons)],
+    [Math.max(...lats), Math.max(...lons)],
   ];
 }
 

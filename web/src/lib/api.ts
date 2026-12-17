@@ -598,6 +598,8 @@ export type GoalUpdate = { race_date?: string; target_time?: string; priority?: 
 
 /** Générateur de parcours : miroirs de `coach/parcours/models.py` et de l'état d'une génération. */
 export type LatLon = { lat: number; lon: number };
+/** Côté où part une boucle (SO et O : notation française). */
+export type Direction = "n" | "ne" | "e" | "se" | "s" | "so" | "o" | "no";
 export type RouteRequest = {
   kind: "loop" | "a_to_b";
   start: LatLon;
@@ -609,6 +611,10 @@ export type RouteRequest = {
   count: number;
   /** Boucle : passer par un point d'intérêt ; ignoré en A→B. */
   pois: boolean;
+  /** Points par lesquels passer, dans l'ordre de saisie (10 au plus). */
+  via?: LatLon[];
+  /** Boucle : côté où elle part ; ignoré en A→B. */
+  direction?: Direction | null;
 };
 /** Point d'intérêt vu en chemin ou objectif de la boucle. */
 export type RoutePoi = { name: string; category: string; label: string; lat: number; lon: number; km: number; objective: boolean };
@@ -642,6 +648,8 @@ export type RouteResult = {
   message: string | null;
   /** Avis au-dessus des propositions (D+ hors d'atteinte, points d'intérêt) ; nul sinon. */
   notice: string | null;
+  /** Distance à demander (km) quand celle de la demande ne permet pas de passer par tous les points. */
+  min_distance_km?: number | null;
 };
 export type JobState = {
   id: string;

@@ -943,3 +943,130 @@ test("Chemins : couche introuvable (404) → bouton masqué sans message", async
   expect(map().dataset.ways).toBe("");
   expect(screen.queryByText("Chemins introuvables")).toBeNull();
 });
+
+// --- points de passage et direction ---
+
+/** Ajoute un point de passage par la recherche de lieu. */
+async function addVia(name: string, lat: number, lon: number) {
+  geocode = () => json([{ name, lat, lon }]);
+  await fireEvent.click(screen.getByRole("button", { name: "Ajouter" }));
+  const field = screen.getByLabelText("Rechercher un point de passage");
+  await fireEvent.input(field, { target: { value: name } });
+  await fireEvent.keyDown(field, { key: "Enter" });
+  await flush();
+  await fireEvent.click(screen.getByRole("button", { name }));
+}
+
+test("passer par : lieu cherché ajouté, numéroté, envoyé dans la demande", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await addVia("Bord de l'étang", 48.85, 2.44);
+  expect(screen.getByText("1 · Bord de l'étang")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Rechercher un point de passage")).toBeNull();
+  expect(map().dataset.start).toBe(JSON.stringify({ lat: 48.84, lon: 2.43 })); // le départ ne bouge pas
+  await addVia("Moulin", 48.86, 2.45);
+  expect(screen.getByText("2 · Moulin")).toBeInTheDocument();
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ via: [{ lat: 48.85, lon: 2.44 }, { lat: 48.86, lon: 2.45 }] });
+  expect(screen.getByText("plat · 2 points · sans voiture")).toBeInTheDocument();
+});
+
+test("passer par : retirer le point 1 renumérote les suivants", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await addVia("Étang", 48.85, 2.44);
+  await addVia("Moulin", 48.86, 2.45);
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer le point 1" }));
+  expect(screen.getByText("1 · Moulin")).toBeInTheDocument();
+  expect(screen.queryByText(/Étang/)).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Effacer les points" }));
+  expect(screen.queryByText(/Moulin/)).toBeNull();
+});
+
+test("passer par : 10 points au plus", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  for (let i = 1; i <= 10; i++) await addVia(`Lieu ${i}`, 48.84 + i / 1000, 2.43);
+  expect(screen.getByText("10 · Lieu 10")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ajouter" })).toBeNull();
+  expect(screen.getByText("10 points au plus")).toBeInTheDocument();
+});
+
+test("passer par : points envoyés aussi en aller simple", async () => {
+  render(Parcours);
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  await clickMap(48.84, 2.43);
+  await clickMap(48.86, 2.47);
+  await addVia("Moulin", 48.85, 2.45);
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ kind: "a_to_b", via: [{ lat: 48.85, lon: 2.45 }], pois: false });
+});
+
+test("direction : envoyée en boucle, absente en aller simple, retrouvée au retour en boucle", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  const group = screen.getByRole("radiogroup", { name: "Direction" });
+  expect(within(group).getAllByRole("radio")).toHaveLength(9);
+  expect(within(group).getByLabelText("Peu importe")).toBeChecked();
+  const zone = map().dataset.zone;
+  await fireEvent.input(screen.getByLabelText(/Distance/), { target: { value: "20" } });
+  await fireEvent.click(within(group).getByLabelText("Nord-ouest"));
+  expect(map().dataset.zone).not.toBe(zone);
+  await fireEvent.click(screen.getByLabelText("Aller simple"));
+  expect(screen.queryByRole("radiogroup", { name: "Direction" })).toBeNull();
+  await clickMap(48.86, 2.47);
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).not.toHaveProperty("direction");
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  await fireEvent.click(screen.getByLabelText("Boucle"));
+  expect(screen.getByLabelText("Nord-ouest")).toBeChecked();
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ kind: "loop", direction: "no" });
+});
+
+test("points posés : option point d'intérêt désactivée, choix mémorisé intact", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await fireEvent.click(screen.getByLabelText("Passer par un point d'intérêt")); // décoché et mémorisé
+  await addVia("Moulin", 48.85, 2.45);
+  const pois = screen.getByLabelText("Passer par un point d'intérêt");
+  expect(pois).toBeDisabled();
+  expect(screen.getByText("Tes points de passage remplacent les points d'intérêt")).toBeInTheDocument();
+  expect(localStorage.getItem("parcours.pois")).toBe("0");
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toMatchObject({ pois: true }); // indiqués sur les fiches
+  await fireEvent.click(screen.getByRole("button", { name: "Modifier" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer le point 1" }));
+  expect(screen.getByLabelText("Passer par un point d'intérêt")).toBeEnabled();
+  expect(screen.getByLabelText("Passer par un point d'intérêt")).not.toBeChecked();
+});
+
+test("points posés : pas de mention « sans objectif » sur les fiches", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await addVia("Moulin", 48.85, 2.45);
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(cards()).toHaveLength(3);
+  expect(screen.queryByText("sans objectif")).toBeNull();
+});
+
+test("sans point ni direction : corps de la requête identique à aujourd'hui", async () => {
+  render(Parcours);
+  await clickMap(48.84, 2.43);
+  await addVia("Moulin", 48.85, 2.45);
+  await fireEvent.click(screen.getByLabelText("Est"));
+  await fireEvent.click(screen.getByRole("button", { name: "Retirer le point 1" }));
+  await fireEvent.click(screen.getByLabelText("Peu importe"));
+  await fireEvent.click(generateButton());
+  await flush();
+  expect(lastBody("/api/parcours/jobs")).toEqual({
+    kind: "loop", start: { lat: 48.84, lon: 2.43 }, distance_km: 10,
+    elevation: { mode: "flat" }, terrain: { car_free: true, forest: false }, count: 5, pois: true,
+  });
+});

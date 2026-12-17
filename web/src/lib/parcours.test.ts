@@ -3,6 +3,7 @@ import type { PathSection, RoutePoi, RouteProposal, RouteRequest } from "./api";
 import {
   alongM, bearing, distanceM, fmtKm, fmtShare, kmMarks, lengthM, mToProfileKm, nearestOnLine, pointAt, profileKmToM,
   decodeWays, groupPaths, natureLine, poiLine, poiMarkers, proposalTitle, PATH_CLASSES, pathStyle, pathWeight, repeatLine, requestSummary,
+  directionTo, DIRECTIONS, requestZone,
   ROUTE_COLOR, UNLINKED_COLOR,
 } from "./parcours";
 
@@ -170,4 +171,57 @@ test("résumé de la demande : option point d'intérêt pour les boucles seuleme
   expect(requestSummary({ ...loop, pois: false }).detail).toBe("plat · sans voiture");
   const aToB: RouteRequest = { ...loop, kind: "a_to_b", end: { lat: 48.8, lon: 6.2 }, distance_km: null };
   expect(requestSummary(aToB)).toEqual({ title: "Aller simple", detail: "plat · sans voiture" });
+});
+
+test("résumé de la demande : direction et points de passage", () => {
+  const loop: RouteRequest = {
+    kind: "loop", start: { lat: 48.7, lon: 6.2 }, distance_km: 20, elevation: { mode: "target", d_plus_m: 600 },
+    terrain: { car_free: true, forest: false }, count: 5, pois: true,
+  };
+  const p = { lat: 48.71, lon: 6.21 };
+  expect(requestSummary({ ...loop, direction: "no", via: [p, p] })).toEqual({
+    title: "Boucle de 20 km", detail: "D+ 600 m visés · vers le nord-ouest · 2 points · sans voiture",
+  });
+  expect(requestSummary({ ...loop, via: [p] }).detail).toBe("D+ 600 m visés · 1 point · sans voiture");
+  expect(requestSummary({ ...loop, direction: "e", via: [] }).detail).toBe(
+    "D+ 600 m visés · vers l'est · sans voiture · par un point d'intérêt",
+  );
+  // Aller simple : les points comptent, la direction est ignorée.
+  const aToB: RouteRequest = { ...loop, kind: "a_to_b", end: p, distance_km: null, elevation: { mode: "flat" } };
+  expect(requestSummary({ ...aToB, direction: "e", via: [p] }).detail).toBe("plat · 1 point · sans voiture");
+});
+
+/** Point à `eastKm`, `northKm` de (45, 5). */
+const KM_PER_DEG = (Math.PI / 180) * 6371.0088;
+const C = { lat: 45, lon: 5 };
+const at = (eastKm: number, northKm: number) => ({
+  lat: 45 + northKm / KM_PER_DEG, lon: 5 + eastKm / (KM_PER_DEG * Math.cos(Math.PI / 4)),
+});
+
+test("directionTo : la plus proche des huit", () => {
+  for (const d of DIRECTIONS) {
+    const rad = (d.bearing * Math.PI) / 180;
+    expect(directionTo(C, at(3 * Math.sin(rad), 3 * Math.cos(rad)))).toBe(d.key);
+  }
+  const rad350 = (350 * Math.PI) / 180;
+  expect(directionTo(C, at(3 * Math.sin(rad350), 3 * Math.cos(rad350)))).toBe("n");
+  expect(DIRECTIONS.map((d) => d.toward)).toContain("vers l'est");
+});
+
+test("requestZone : mêmes emprises que le serveur", () => {
+  /** Distances (nord, est, sud, ouest) du départ aux bords. */
+  const sides = ([[s, w], [n, e]]: [[number, number], [number, number]]) =>
+    [[n, 5], [45, e], [s, 5], [45, w]].map((p) => distanceM([45, 5], p as [number, number]) / 1000);
+  const close = (zone: [[number, number], [number, number]], want: number[]) =>
+    sides(zone).forEach((km, i) => expect(Math.abs(km - want[i])).toBeLessThan(0.03));
+  close(requestZone({ start: C, distance_km: 4 }), [3, 3, 3, 3]);
+  close(requestZone({ start: C, distance_km: 24 }), [6, 6, 6, 6]);
+  close(requestZone({ start: C, distance_km: 60 }), [15, 15, 15, 15]);
+  close(requestZone({ start: C, distance_km: 6, via: [at(6, 0)] }), [3, 8, 3, 3]);
+  close(requestZone({ start: C, distance_km: 24, via: [at(3, -3)] }), [6, 6, 6, 6]);
+  close(requestZone({ start: C, distance_km: 20, direction: "e" }), [5, 8, 5, 5]);
+  close(requestZone({ start: C, distance_km: 20, direction: "s" }), [5, 5, 8, 5]);
+  close(requestZone({ start: C, distance_km: 20, direction: "ne" }), [5.66, 5.66, 5, 5]);
+  close(requestZone({ start: C, distance_km: 20, direction: "so" }), [5, 5, 5.66, 5.66]);
+  close(requestZone({ start: C, distance_km: 4, direction: "n" }), [3, 3, 3, 3]);
 });

@@ -1,13 +1,18 @@
 <script lang="ts">
-  import { api, type LatLon, type Place, type RouteRequest } from "../../lib/api";
-  import { requestSummary } from "../../lib/parcours";
+  import type { Direction, LatLon, RouteRequest } from "../../lib/api";
+  import { fmtPoint, requestSummary, type ViaPoint } from "../../lib/parcours";
   import Icon from "../Icon.svelte";
+  import DirectionPicker from "./DirectionPicker.svelte";
+  import PlaceSearch from "./PlaceSearch.svelte";
+  import ViaList from "./ViaList.svelte";
 
   let {
     kind = $bindable("loop"),
     distance = $bindable(10),
     elevation = $bindable("flat"),
     dPlus = $bindable(150),
+    direction = $bindable(null),
+    vias = [],
     start,
     end,
     startName = null,
@@ -15,6 +20,8 @@
     busy,
     onpick,
     onstart,
+    onaddvia,
+    onremovevia,
     onreset,
     ongenerate,
   }: {
@@ -24,6 +31,10 @@
     /** Mode de dénivelé et D+ visé : réglables par la page (parcours prérempli depuis une séance). */
     elevation?: RouteRequest["elevation"]["mode"];
     dPlus?: number | null;
+    /** Côté où part la boucle (gardé, mais sans effet, en aller simple). */
+    direction?: Direction | null;
+    /** Points de passage, dans l'ordre de saisie. */
+    vias?: ViaPoint[];
     start: LatLon | null;
     end: LatLon | null;
     /** Nom du lieu choisi dans la recherche ; nul pour un point placé sur la carte. */
@@ -34,6 +45,8 @@
     onpick: (p: LatLon, name?: string) => void;
     /** « Ma position » : toujours le départ. */
     onstart: (p: LatLon) => void;
+    onaddvia: (p: LatLon, name: string) => void;
+    onremovevia: (index: number) => void;
     onreset: () => void;
     ongenerate: (req: RouteRequest) => void;
   } = $props();
@@ -93,7 +106,10 @@
       elevation: elevation === "target" ? { mode: "target", d_plus_m: dPlus } : { mode: elevation },
       terrain: { car_free: carFree, forest },
       count,
-      pois: loop && pois,
+      // Avec des points de passage, les points d'intérêt ne sont plus visés, seulement indiqués.
+      pois: loop && (pois || vias.length > 0),
+      ...(vias.length ? { via: vias.map(({ lat, lon }) => ({ lat, lon })) } : {}),
+      ...(loop && direction ? { direction } : {}),
     };
   }
   const summary = $derived.by(() => {
@@ -101,63 +117,6 @@
     const s = requestSummary(request());
     return `${s.title} · ${s.detail}`;
   });
-
-  // --- recherche d'un lieu : sur Entrée ou « Rechercher » seulement (la politique de
-  // Nominatim interdit l'autocomplétion pendant la frappe) ---
-  let query = $state("");
-  let places = $state<Place[]>([]);
-  let searchError = $state("");
-  let searches = 0; // numéro de la dernière recherche : une réponse plus ancienne est ignorée
-
-  function edit(e: Event) {
-    query = (e.currentTarget as HTMLInputElement).value;
-    searches++; // une réponse encore en vol ne concerne plus le texte saisi
-    places = [];
-    searchError = "";
-  }
-
-  async function searchPlaces() {
-    const q = query.trim();
-    const mine = ++searches;
-    places = [];
-    searchError = "";
-    if (q.length < 2) {
-      searchError = "Saisis au moins deux caractères";
-      return;
-    }
-    try {
-      const found = await api.parcoursGeocode(q);
-      if (mine !== searches) return;
-      places = found;
-      if (!found.length) searchError = "Aucun lieu trouvé";
-    } catch (err) {
-      if (mine === searches) searchError = err instanceof Error ? err.message : "Recherche indisponible";
-    }
-  }
-
-  /** Entrée lance la recherche (sans soumettre le formulaire) ; Échap ferme la liste des lieux. */
-  function searchKeys(e: KeyboardEvent) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      void searchPlaces();
-      return;
-    }
-    closeOnEscape(e);
-  }
-
-  /** Échap ferme la liste des lieux (sans vider le champ). */
-  function closeOnEscape(e: KeyboardEvent) {
-    if (e.key !== "Escape" || !places.length) return;
-    e.preventDefault();
-    searches++; // une réponse encore en vol ne rouvre pas la liste
-    places = [];
-  }
-
-  function choose(p: Place) {
-    onpick({ lat: p.lat, lon: p.lon }, p.name);
-    searches++; // la saisie suivante relance une recherche ; celle-ci est terminée
-    places = [];
-  }
 
   // --- « Ma position » ---
   let locating = $state(false);
@@ -184,9 +143,6 @@
     );
   }
 
-  const fmtPoint = (p: LatLon) =>
-    `${p.lat.toLocaleString("fr-FR", { maximumFractionDigits: 5 })} ; ${p.lon.toLocaleString("fr-FR", { maximumFractionDigits: 5 })}`;
-
   function submit(e: Event) {
     e.preventDefault();
     if (!ready || !start) return;
@@ -198,21 +154,8 @@
   <div class="body">
     <section class="step">
       <h2><span class="n" aria-hidden="true">1</span>{loop ? "Départ" : "Départ et arrivée"}</h2>
-      <div class="search">
-        <div class="field">
-          <Icon name="search" />
-          <label class="grow">
-            <span class="sr-only">Rechercher un lieu</span>
-            <input
-              type="search"
-              placeholder="Ville, adresse…"
-              value={query}
-              oninput={edit}
-              onkeydown={searchKeys}
-              autocomplete="off"
-            />
-          </label>
-          <button type="button" class="small soft" onclick={searchPlaces}>Rechercher</button>
+      <PlaceSearch label="Rechercher un lieu" onchoose={onpick}>
+        {#snippet tools()}
           <button
             type="button"
             class="small ghost locate"
@@ -224,18 +167,9 @@
           >
             <Icon name="locate" />
           </button>
-        </div>
-        {#if locateError}<p class="meta error">{locateError}</p>{/if}
-        {#if places.length}
-          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-          <ul class="plain places" onkeydown={closeOnEscape}>
-            {#each places as p (`${p.lat},${p.lon},${p.name}`)}
-              <li><button type="button" class="small ghost" onclick={() => choose(p)}>{p.name}</button></li>
-            {/each}
-          </ul>
-        {/if}
-        {#if searchError}<p class="meta error">{searchError}</p>{/if}
-      </div>
+        {/snippet}
+      </PlaceSearch>
+      {#if locateError}<p class="meta error">{locateError}</p>{/if}
 
       {#if start}
         <div class="points">
@@ -310,6 +244,9 @@
           </label>
         {/if}
       </div>
+
+      <ViaList {vias} onadd={onaddvia} onremove={onremovevia} />
+      {#if loop}<DirectionPicker bind:direction />{/if}
     </section>
 
     <section class="step">
@@ -332,7 +269,9 @@
         <div class="pref">
           <span class="what">
             <label for="parcours-pois">Passer par un point d'intérêt</label>
-            <span id="parcours-pois-hint">Un belvédère, un château, une cascade… à aller voir</span>
+            <span id="parcours-pois-hint">
+              {vias.length ? "Tes points de passage remplacent les points d'intérêt" : "Un belvédère, un château, une cascade… à aller voir"}
+            </span>
           </span>
           <input
             id="parcours-pois"
@@ -340,7 +279,8 @@
             role="switch"
             class="switch"
             aria-describedby="parcours-pois-hint"
-            checked={pois}
+            checked={pois && !vias.length}
+            disabled={vias.length > 0}
             onchange={(e) => setPois(e.currentTarget.checked)}
           />
         </div>
@@ -365,21 +305,6 @@
   }
   .sub { display: flex; flex-direction: column; gap: 8px; }
 
-  .search { position: relative; display: flex; flex-direction: column; gap: 4px; }
-  .field {
-    display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px 0 12px;
-    border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted);
-  }
-  .field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .grow { flex: 1 1 auto; min-width: 0; display: block; }
-  .field input { width: 100%; min-height: 40px; padding: 0; border: 0; background: transparent; outline: none; }
-  .field button { flex: none; }
-  .places {
-    position: absolute; top: 48px; left: 0; right: 0; z-index: 1100; padding: 4px;
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
-  }
-  .places button { width: 100%; justify-content: flex-start; text-align: left; height: auto; padding: 6px 10px; }
-
   .points { display: flex; flex-direction: column; gap: 6px; }
   .point { display: flex; align-items: center; gap: 10px; padding: 8px 4px 8px 14px; border-radius: 12px; background: var(--accent-soft); }
   .point .what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
@@ -389,7 +314,7 @@
   .dot.start { background: var(--accent); }
   .dot.end { background: var(--text); }
   /* « Ma position » : icône seule, juste après Rechercher */
-  .locate { width: 36px; min-height: 36px; padding: 0; border-color: transparent; color: var(--accent); }
+  .locate { flex: none; width: 36px; min-height: 36px; padding: 0; border-color: transparent; color: var(--accent); }
   .locate.busy :global(svg) { animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.3; } }
   @media (prefers-reduced-motion: reduce) { .locate.busy :global(svg) { animation: none; } }

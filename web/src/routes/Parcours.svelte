@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { api, ApiError, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
-  import { decodeWays, fmtKm, fmtShare, lengthM, loopZone, mToProfileKm, profileKmToM, requestSummary, STAGES, STEPS } from "../lib/parcours";
+  import { api, ApiError, type Direction, type JobState, type LatLon, type RouteRequest, type WaysLayer } from "../lib/api";
+  import { decodeWays, fmtKm, fmtShare, lengthM, mToProfileKm, profileKmToM, requestSummary, requestZone, STAGES, STEPS, VIA_MAX, type ViaPoint } from "../lib/parcours";
   import Icon from "../components/Icon.svelte";
   import RouteForm from "../components/parcours/RouteForm.svelte";
   import RouteMap from "../components/parcours/RouteMap.svelte";
@@ -73,6 +73,9 @@
   let startName = $state<string | null>(savedStart() ? savedStartName() : null);
   let end = $state<LatLon | null>(null);
   let endName = $state<string | null>(null);
+  /** Points de passage et direction : propres à la visite, jamais mémorisés. */
+  let vias = $state.raw<ViaPoint[]>([]);
+  let direction = $state<Direction | null>(null);
   let job = $state<JobState | null>(null);
   let starting = $state(false);
   let error = $state<unknown>(null);
@@ -150,8 +153,12 @@
   );
   const summary = $derived(lastRequest ? requestSummary(lastRequest) : null);
   const zone = $derived(
-    kind === "loop" && start && typeof distance === "number" && distance >= 3 && distance <= 60 ? loopZone(start, distance) : null,
+    kind === "loop" && start && typeof distance === "number" && distance >= 3 && distance <= 60
+      ? requestZone({ start, distance_km: distance, via: vias, direction })
+      : null,
   );
+  /** Points d'intérêt visés par la dernière demande : avec des points de passage, ils sont seulement indiqués. */
+  const poisAsked = $derived(!!lastRequest?.pois && !lastRequest.via?.length);
   const conforming = $derived(proposals.filter((p) => p.conforming).length);
   const stepIndex = $derived(job?.status === "running" && job.stage ? STEPS.findIndex((s) => s.key === job!.stage) : -1);
   const hint = $derived.by(() => {
@@ -186,7 +193,12 @@
     } else setStart(p, name ?? null);
   }
 
+  function addVia(p: LatLon, name: string | null = null) {
+    if (vias.length < VIA_MAX) vias = [...vias, { lat: p.lat, lon: p.lon, name }];
+  }
+
   function reset() {
+    vias = [];
     start = null;
     startName = null;
     end = null;
@@ -348,6 +360,8 @@
         bind:distance
         bind:elevation
         bind:dPlus
+        bind:direction
+        {vias}
         {start}
         end={shownEnd}
         {startName}
@@ -355,6 +369,8 @@
         busy={running}
         onpick={pick}
         onstart={(p) => setStart(p)}
+        onaddvia={addVia}
+        onremovevia={(i) => (vias = vias.filter((_, n) => n !== i))}
         onreset={reset}
         ongenerate={generate}
       />
@@ -404,7 +420,7 @@
           </div>
           <div class="cards" role="group" aria-label="Propositions">
             {#each proposals as p, i (p.id)}
-              <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} poisAsked={lastRequest?.pois ?? false} />
+              <ProposalCard proposal={p} index={i} selected={p.id === selectedId} onselect={() => (selectedId = p.id)} {poisAsked} />
             {/each}
           </div>
         {:else}

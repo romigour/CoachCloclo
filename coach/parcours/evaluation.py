@@ -2,6 +2,11 @@
 
 `evaluate` mesure les boucles avec et sans l'option points d'intérêt. `evaluate_relief`
 compare la génération par le relief à la recherche en cercle, et `verdict` juge le résultat.
+
+Aucune zone n'est gardée d'une génération à l'autre (pas de `graphs`) : chacune construit son
+graphe et le laisse. Un cas se mesure ainsi sur un graphe neuf, quel que soit l'ordre des cas,
+et la mémoire ne s'accumule pas. Les temps ne comptent que la recherche, construction exclue :
+ils restent comparables à ceux de l'application, qui garde la dernière zone.
 """
 
 from __future__ import annotations

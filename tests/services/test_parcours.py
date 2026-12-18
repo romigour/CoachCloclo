@@ -1,6 +1,7 @@
 """Service du générateur de parcours : de bout en bout sur une zone réelle (fixture
 Fontainebleau, aucun accès réseau) et tâche de fond annulable."""
 
+import gc
 import gzip
 import json
 import math
@@ -8,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -1470,6 +1472,36 @@ def test_graph_given_back_when_search_fails(monkeypatch, error):
         with pytest.raises(type(error)):
             generate_routes(req, store=store, graphs=graphs)
     assert store.loads == 1
+
+
+def _timers() -> set[threading.Thread]:
+    return {t for t in threading.enumerate() if isinstance(t, threading.Timer)}
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: generate_routes(loop_req(km=8, start=pt(2000, 2000)), store=SyntheticStore()),
+        lambda: find_climbs(climbs_req(2), store=SyntheticStore()),
+    ],
+    ids=["boucle", "cotes"],
+)
+def test_nothing_is_kept_without_graphs(monkeypatch, call):
+    """Sans `graphs`, l'appelant ne pourra jamais réutiliser la zone : rien ne la garde, ni
+    minuterie ni référence (l'évaluation en enchaîne des centaines)."""
+    built, build = [], svc.build_graph
+
+    def spy(*a, **k):
+        graph = build(*a, **k)
+        built.append(weakref.ref(graph))
+        return graph
+
+    monkeypatch.setattr(svc, "build_graph", spy)
+    before = _timers()
+    call()
+    gc.collect()
+    assert len(built) == 1 and built[0]() is None
+    assert _timers() <= before
 
 
 def test_concurrent_jobs_never_share_a_graph(monkeypatch):

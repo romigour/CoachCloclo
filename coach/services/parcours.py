@@ -309,10 +309,11 @@ def _zone_in(
     cancelled: Callable[[], bool],
 ) -> Iterator[ZoneGraph]:
     """Graphe de l'emprise : celui du job précédent s'il la contient, sinon construit ; rendu
-    ensuite pour le prochain. Passe par les étapes « zone » et « graphe »."""
+    ensuite pour le prochain. Sans `graphs`, construit et laissé : personne ne pourrait le
+    réutiliser, et le garder 15 minutes accumulerait les zones d'un appel à l'autre.
+    Passe par les étapes « zone » et « graphe »."""
     stage("zone")
-    graphs = graphs if graphs is not None else GraphCache()
-    zone, token = graphs.take(bbox)
+    zone, token = graphs.take(bbox) if graphs is not None else (None, 0)
     if zone is None:
         with _opened(store) as maps:
             osm, elevation = maps.load(bbox, progress=detail, cancelled=cancelled)
@@ -325,7 +326,8 @@ def _zone_in(
     try:
         yield zone
     finally:
-        graphs.give(zone, token)
+        if graphs is not None:
+            graphs.give(zone, token)
 
 
 def _stages(
@@ -381,7 +383,8 @@ def generate_routes(
     nouvelle étape. `ways` reçoit une fois la couche des chemins, dès que le graphe est
     construit, même si l'accroche ou l'isolement de la composante échoue ensuite.
     `loop_search` remplace la recherche de boucles (`find_loops`), pour l'évaluation.
-    `graphs` : graphe de la génération précédente, réutilisé si sa zone contient celle-ci.
+    `graphs` : graphe de la génération précédente, réutilisé si sa zone contient celle-ci ;
+    sans lui, le graphe construit n'est pas gardé après l'appel.
     Lève ParcoursError (message pour l'utilisateur) ou JobCancelled.
     """
     _check_cancelled(cancelled)

@@ -1,5 +1,8 @@
 """Évaluation des boucles : tableau par option et verdict de la génération par le relief."""
 
+import gc
+import weakref
+
 import pytest
 
 from coach.parcours.evaluation import (
@@ -12,6 +15,7 @@ from coach.parcours.evaluation import (
     to_table,
     verdict,
 )
+from coach.services import parcours as svc
 from tests.parcours.factories import pt
 from tests.services.test_parcours import SyntheticStore
 
@@ -21,6 +25,21 @@ def test_evaluate_on_synthetic_store():
     assert {r.pois for r in rows} == {False, True} and all(r.search_s >= 0 for r in rows)
     assert "grille" in to_table(rows)
     assert all(r.rank >= 1 for r in rows)
+
+
+def test_evaluation_keeps_no_graph(monkeypatch):
+    """Chaque génération laisse son graphe : la mémoire ne grossit pas d'un cas à l'autre."""
+    built, build = [], svc.build_graph
+
+    def spy(*a, **k):
+        graph = build(*a, **k)
+        built.append(weakref.ref(graph))
+        return graph
+
+    monkeypatch.setattr(svc, "build_graph", spy)
+    evaluate(SyntheticStore(), starts={"grille": pt(2000, 2000)}, kms=(6.0,))
+    gc.collect()
+    assert len(built) == 2 and all(ref() is None for ref in built)
 
 
 # -- verdict -------------------------------------------------------------------------

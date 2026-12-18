@@ -14,11 +14,17 @@ const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application
 const FULL = process.env.SHOTS_FULL === '1';
 const DESK = [1080, 675];
 const PHONE = [390, 844];
+// Départ de la génération suivie (lu dans PARCOURS_REQUEST) : l'écran Côtes l'affiche comme « Ton départ ».
+const START = (() => {
+  try { return JSON.stringify(JSON.parse(process.env.PARCOURS_REQUEST || '').start) ?? ''; } catch { return ''; }
+})();
 
 // hash : écran ; waitFor : sélecteur qui prouve le chargement ;
 // scrollTo : élément amené en haut ; clip : capture limitée à l'élément (avec marge).
-// click : texte exact d'un bouton à cliquer avant la capture (ouvre un formulaire, ne valide rien).
-// storage : clés posées dans sessionStorage avant d'ouvrir l'écran (la première est obligatoire).
+// click : texte exact d'un bouton à cliquer avant la capture (ouvre un formulaire, ne valide rien),
+//   ou 'css=…' : premier élément qui répond au sélecteur.
+// storage : clés posées dans sessionStorage avant d'ouvrir l'écran (la première est obligatoire) ;
+// local : de même dans localStorage (facultatives).
 // Un sélecteur peut être 'text=…' : premier élément dont le texte commence par …
 export const SHOTS = [
   { name: 'week', hash: '#/week', waitFor: 'main h1' },
@@ -31,14 +37,21 @@ export const SHOTS = [
   // Parcours : reprend une génération déjà lancée dans l'appli (PARCOURS_JOB = son id, lu dans
   // sessionStorage['parcours.job'] de l'onglet qui l'a lancée). Les générations vivent en mémoire de l'appli.
   { name: 'parcours', hash: '#/parcours', waitFor: 'text=Télécharger le GPX',
-    storage: { 'parcours.job': process.env.PARCOURS_JOB || '', 'parcours.request': process.env.PARCOURS_REQUEST || '' } },
+    storage: { 'parcours.job': process.env.PARCOURS_JOB || '', 'parcours.request': process.env.PARCOURS_REQUEST || '' },
+    local: { 'parcours.start': START } },
+  // Côtes : même principe avec un relevé déjà lancé (CLIMBS_JOB = sessionStorage['parcours.climbs.job']) ;
+  // la première côte de la liste est ouverte pour montrer sa fiche.
+  { name: 'cotes', hash: '#/parcours/cotes', waitFor: 'button.climb', click: 'css=button.climb',
+    storage: { 'parcours.climbs.job': process.env.CLIMBS_JOB || '', 'parcours.climbs.request': process.env.CLIMBS_REQUEST || '' },
+    local: { 'parcours.start': START } },
   { name: 'stats-top', hash: '#/stats', waitFor: 'main h1' },
   { name: 'stats-run', hash: '#/stats/progress', waitFor: 'main h1' },
   { name: 'stats-records', hash: '#/stats/races', waitFor: 'main h1', viewport: [1600, 900],
     clip: ['section[aria-labelledby="races-title"]', 'section[aria-labelledby="rec-title"]'] },
   { name: 'stats-dark', hash: '#/stats', waitFor: 'main h1', scheme: 'dark' },
-  { name: 'm-week', hash: '#/week', waitFor: 'main h1', viewport: PHONE, mobile: true, scrollTo: 'main' },
-  { name: 'm-stats', hash: '#/stats', waitFor: 'main h1', viewport: PHONE, mobile: true, scrollTo: 'main' },
+  // téléphone : barre fine en haut et onglets en bas, la page se lit sans défiler
+  { name: 'm-week', hash: '#/week', waitFor: 'main h1', viewport: PHONE, mobile: true },
+  { name: 'm-stats', hash: '#/stats', waitFor: 'main h1', viewport: PHONE, mobile: true },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,8 +127,9 @@ async function shoot(send, s) {
     if (!Object.values(s.storage)[0]) throw new Error(`${s.name} : storage incomplet (variable d'environnement manquante)`);
     await send('Page.navigate', { url: BASE + '/' });
     await sleep(500);
-    await evalJs(send, `(() => { const kv = ${JSON.stringify(s.storage)};
-      for (const k in kv) if (kv[k]) sessionStorage.setItem(k, kv[k]); })()`);
+    await evalJs(send, `(() => { const kv = ${JSON.stringify(s.storage)}, lv = ${JSON.stringify(s.local || {})};
+      for (const k in kv) if (kv[k]) sessionStorage.setItem(k, kv[k]);
+      for (const k in lv) if (lv[k]) localStorage.setItem(k, lv[k]); })()`);
   }
   await send('Page.navigate', { url: BASE + '/' + s.hash });
   const found = await evalJs(send, `(async () => { const f = ${FIND};
@@ -128,8 +142,10 @@ async function shoot(send, s) {
     await new Promise(r => setTimeout(r, 100)); } })()`);
   await sleep(1500);  // graphiques et requêtes secondaires
   if (s.click) {
-    const ok = await evalJs(send, `(() => { const b = [...document.querySelectorAll('button')]
-      .find(b => b.innerText.trim() === ${JSON.stringify(s.click)}); if (b) b.click(); return !!b; })()`);
+    const ok = await evalJs(send, `(() => { const c = ${JSON.stringify(s.click)};
+      const b = c.startsWith('css=') ? document.querySelector(c.slice(4))
+        : [...document.querySelectorAll('button')].find(b => b.innerText.trim() === c);
+      if (b) b.click(); return !!b; })()`);
     if (!ok) throw new Error(`${s.name} : bouton ${s.click} introuvable`);
     await sleep(800);
   }

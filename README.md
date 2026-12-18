@@ -64,6 +64,16 @@ Les boucles sont construites à partir du relief : l'application repère les cô
 
 Les points et la direction ne sont pas gardés d'une visite à l'autre.
 
+**Découvrir les côtes.** Cet onglet relève les montées autour d'un endroit : ton départ, ou un autre centre, choisi par la recherche de lieu, en glissant le repère sur la carte, ou par « Côtes autour d'ici » dans le menu de la carte. Changer de centre ne déplace pas ton départ. Le rayon va de 2 à 10 km (5 par défaut) et la distance affichée est celle du bas de la côte au centre, à vol d'oiseau. « Chercher les côtes » lance le relevé ; les filtres et le tri agissent ensuite aussitôt :
+
+- « Courtes et raides » (150 à 400 m, 8 % et plus), « Longues » (1 km et plus) et « Gros D+ » (100 m et plus) s'ajoutent ;
+- « Sans voiture » ne garde que les côtes sans voiture à 80 % au moins ;
+- si aucune côte ne répond, les 10 plus gros D+ de la zone sont affichés.
+
+Les couleurs, dans la liste et sur la carte, donnent la pente moyenne. Choisir une côte, dans l'une ou l'autre, ouvre sa fiche avec son profil. « Boucle qui y passe » l'ajoute à « Passer par » : toutes les propositions la montent alors en entier, du bas vers le haut. Une seule côte à la fois ; elle compte parmi les 10 points. Si elle est trop loin pour la distance demandée, l'application donne la distance qu'il faut et propose aussi « Partir du bas de la côte », utile quand tu t'y rends en voiture.
+
+Une seule recherche tourne à la fois : lancer un relevé arrête une génération en cours, et inversement. Les dernières boucles et les dernières côtes trouvées restent affichées quand tu changes d'onglet.
+
 La dernière zone calculée reste en mémoire 15 minutes : relancer une demande au même endroit est plus rapide.
 
 Aucune donnée n'est fournie avec l'application : les cartes (OpenStreetMap, via Overpass) et les altitudes (tuiles Tilezen) d'une zone sont téléchargées à la demande, puis gardées dans le dossier de données, sous `parcours/`. Le premier téléchargement d'une zone peut prendre une à deux minutes ; ensuite elle est relue depuis le disque et fonctionne hors ligne. Une boucle de 10 à 20 km se génère en quelques secondes ; une très grande boucle en ville dense (60 km autour de Vincennes, 440 000 voies) prend environ 40 s et 3,5 Go de mémoire. Le bouton « Vider le cache des zones » supprime ces fichiers. Les cartes affichent la mention « © contributeurs OpenStreetMap », obligatoire d'après la licence ODbL.

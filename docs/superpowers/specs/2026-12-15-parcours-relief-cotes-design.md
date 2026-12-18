@@ -229,7 +229,10 @@ En Cible avec au moins une boucle conforme, aucun message.
 
 - boucle simple : inchangée (voir les mesures, section 4) ;
 - points de passage : rectangle qui contient départ et points, plus 2 km de marge, réuni à l'emprise actuelle ;
-- direction : emprise actuelle prolongée de ce côté jusqu'à 0,4 × la distance.
+- direction : emprise actuelle prolongée de ce côté jusqu'à 0,4 × la distance ;
+- côte imposée : son bas et son haut sont traités comme deux points de passage ;
+- relevé des côtes : le rayon demandé plus 2 km de marge autour du centre, pour qu'une côte qui part du bord soit suivie
+  jusqu'à son sommet (précisé le 2026-12-17).
 
 Avant tout téléchargement, on compare la distance demandée au plus court tour à vol d'oiseau par le départ et les points.
 S'il est déjà trop long, la recherche ne part pas : « Le point 2 est trop loin : il faut plus de 24 km ». C'est un
@@ -347,10 +350,13 @@ Les autres séances s'ouvrent comme aujourd'hui dans Créer.
 
 - `RouteRequest` gagne `via: list[LatLon]` (0 à 10), `direction` (`n`, `ne`, `e`, `se`, `s`, `so`, `o`, `no` ou nul ;
   boucle seulement) et `climb: ClimbRef | None`. Une demande sans ces champs reste valide et donne une boucle simple.
-- `ClimbRef` : coordonnées du bas et du haut. Le serveur retrouve la côte du relevé dont les deux bouts sont à moins de
-  50 m ; sinon « Cette côte n'a pas été retrouvée ». Les identifiants de tronçons ne sortent jamais du serveur.
+- `ClimbRef` : coordonnées du bas et du haut, et longueur en mètres. Le serveur retrouve la côte du relevé dont les deux
+  bouts sont à moins de 50 m ; s'il y en a plusieurs, la plus proche en bouts et en longueur (deux montées partagent
+  souvent leurs deux bouts ; longueur ajoutée le 2026-12-17) ; sinon « Cette côte n'a pas été retrouvée ». Les
+  identifiants de tronçons ne sortent jamais du serveur.
 - `RouteProposal` gagne `repeated_climbs: list[{name, times}]`. `RouteResult` gagne `min_distance_km`, rempli quand la
-  distance est trop courte pour les points.
+  distance est trop courte pour les points, et `too_far`, vrai quand un point ou la côte est trop loin : l'écran propose
+  alors « Partir du bas de la côte », même sans distance minimale chiffrée.
 - Deux nouvelles demandes, lancées et suivies comme une génération (même moteur de tâches, mêmes étapes) :
   - `POST /api/parcours/climbs` : centre, rayon → côtes (nom, longueur, D+, pente, parts, distance, tracé simplifié,
     profil) ;

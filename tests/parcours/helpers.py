@@ -148,6 +148,21 @@ def big_grid(extra=()) -> Graph:
     return build_graph(osm, FlatGrid(200))
 
 
+def climb_behind_roads(roads: bool = True) -> tuple[Graph, Climb]:
+    """Grande grille sur des collines, rangées 11 à 19 en route principale autour du départ
+    BIG_CENTER (15, 15). La côte monte la colonne 26 de la rangée 14 à la 18 (800 m, +120 m).
+    Le plus court chemin vers le bas suit la route (2,4 km) ; celui qu'on préfère la contourne
+    par la rangée 10 (4 km). De même au retour du haut : 2,8 km, ou 3,6 km par la rangée 20.
+    Sans `roads`, rien que des chemins."""
+    road = {"highway": "primary"}
+
+    def tags(kind: str, i: int) -> dict[str, str] | None:
+        return road if roads and kind == "row" and 11 <= i <= 19 else None
+
+    g = build_graph(grid_osm(BIG, 200, tags), HillGrid(60, 1600))
+    return g, climb_along(g, big_column(26, 14, 18))
+
+
 def dead_end(length_m: float, stub: bool = False):
     """Grille 30 × 30 et sentier en cul-de-sac (nœud 99) de `length_m` vers l'est depuis le
     bord (5800, 3000) ; belvédère au bout. `stub` : bout de sentier de 60 m au-delà

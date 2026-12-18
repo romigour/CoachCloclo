@@ -114,7 +114,7 @@ class Network:
     start: int
     points: list[int]  # départ compris
     legs: dict[int, list[Leg]] = field(default_factory=dict)  # sans les retours au départ
-    home: dict[int, list[Leg]] = field(default_factory=dict)  # 1 ou 2 retours par nœud
+    home: dict[int, list[Leg]] = field(default_factory=dict)  # 1 à 3 retours par nœud
     vias: Vias | None = None  # points imposés : toute boucle doit y passer
     sector: Sector | None = None  # côté choisi
     # Point imposé → longueur du meilleur chemin vers lui, depuis chaque point.
@@ -531,6 +531,30 @@ class _Builder:
             ):
                 self._add_path(n, self.start, length, back)
 
+    def _shortest_to_climb(self) -> None:
+        """Côte imposée : liaisons les plus courtes du départ au bas et du haut au départ,
+        quand elles font gagner au moins DIRECT_GAIN. Les autres suivent les préférences :
+        loin de la côte, elles allongent tant le tour qu'aucune boucle ne tient plus dans
+        la distance demandée."""
+        c, start, reach = self.climb, self.start, VIA_REACH * self.goal_m
+        if c.bottom != start and c.bottom in self.router.pos:
+            leaving = self.router.weighed(self._penalty)
+            tree = leaving.tree(start, reach)
+            self._add_shorter(start, c.bottom, tree, leaving.pos[c.bottom], back=False)
+        if c.top != start and c.top in self.router.pos:
+            arriving = self.router.reversed().weighed(self._penalty)
+            tree = arriving.tree(start, reach)
+            self._add_shorter(c.top, start, tree, arriving.pos[c.top], back=True)
+
+    def _add_shorter(self, a: int, b: int, tree: _Tree, i: int, back: bool) -> None:
+        """Liaison de `a` à `b` par le chemin de `tree` à la position `i`, si elle fait
+        gagner au moins DIRECT_GAIN sur celles qui existent."""
+        length = tree.length[i]
+        table = self.net.home if b == self.start else self.net.legs
+        known = [leg.length_m for leg in table.get(a, []) if leg.b == b]
+        if length is not None and (not known or length <= (1 - DIRECT_GAIN) * min(known)):
+            self._add_path(a, b, length, tree.path(i, back=back))
+
     def _add_path(self, a: int, b: int, length: float, path: list[Step]) -> None:
         if self.climb is not None and (a, b) == (self.climb.bottom, self.climb.top):
             return  # du bas au haut, seulement par la côte
@@ -633,6 +657,8 @@ class _Builder:
         self.ahead = [math.hypot(*self.xy[n]) for n in self.small.ids]  # retour à vol d'oiseau
         self._legs_from(self.start, climbs)
         self._direct()
+        if self.climb is not None:
+            self._shortest_to_climb()
         if self.net.vias is not None:
             self._ways_to_vias()
         for n in self.net.points[1:]:

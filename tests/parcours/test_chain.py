@@ -32,6 +32,7 @@ from tests.parcours.helpers import (
     VIEW,
     big_grid,
     climb_along,
+    climb_behind_roads,
     dead_end,
     far_hills,
     hills,
@@ -474,6 +475,18 @@ def test_climb_in_a_dead_end():
     climb = climb_along(g, [node(15, 29), 99])
     res = run_with(g, BIG_CENTER, loop_req(10), climb=climb)
     assert res.conforming and all(goes_up(climb, path) for path, _ in res.conforming)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_far_climb_behind_a_road(seed):
+    """Les liaisons qu'on préfère contournent la route : par elles, le plus court tour fait
+    déjà la distance demandée (8,4 km pour 8,5), et la recherche ne trouvait qu'une boucle.
+    Le plus court chemin (6 km en tout) laisse la place d'en trouver au moins trois."""
+    g, climb = climb_behind_roads()
+    res = run_with(g, BIG_CENTER, loop_req(8.5, mode="max"), climb=climb, seed=seed)
+    assert len(res.conforming) >= 3
+    for path, c in res.conforming:
+        assert goes_up(climb, path) and not c.rejected
 
 
 def served(monkeypatch, g, vias) -> list[list[tuple[float, bool]]]:

@@ -25,7 +25,7 @@ Idées d'amélioration, dans l'ordre où elles ont été notées.
 - [x] Points de passage et direction : parcours par des endroits posés sur la carte, ou vers un côté
 - [x] Découvrir les côtes : relevé des montées autour d'un endroit, filtres, profil, et boucle qui passe par la côte choisie
 - [x] Usure des chaussures : onglet Chaussures (km, seuil, date estimée de changement) et alerte masquable quand une paire approche de son seuil
+- [x] Boucle par une côte éloignée en dénivelé « max » : trois boucles au moins, même quand les chemins préférés allongent trop le tour (Rue du Ruisseau depuis Maxéville, 20 km) ; le plus court chemin vers le bas de la côte et depuis son sommet s'ajoute aux liaisons
 
 ## À faire
 
-- [ ] Boucle par une côte éloignée en dénivelé « max » : quand le plus court tour par la côte prend déjà les trois quarts de la distance, la recherche ne trouve qu'une ou deux boucles au lieu de trois (Rue du Ruisseau depuis Maxéville, 20 km) ; borner la longueur des suites tant que la côte n'est pas montée

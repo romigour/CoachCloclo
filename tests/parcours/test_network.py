@@ -21,6 +21,7 @@ from tests.parcours.helpers import (
     CENTER,
     big_grid,
     climb_along,
+    climb_behind_roads,
     dead_end,
     foothill,
     hills,
@@ -427,3 +428,17 @@ def test_way_to_the_bottom_of_the_climb():
     assert set(net.to_via) == {climb.bottom}  # le haut ne s'atteint que par la côte
     # 800 m par la rue du centre, mais elle finit sur la côte : on la contourne.
     assert net.to_via[climb.bottom][CENTER] == pytest.approx(1200, rel=0.01)
+
+
+@pytest.mark.parametrize(("roads", "out", "back"), [(True, [2400, 4000], [2800, 3600]),
+                                                     (False, [2400], [2800])])
+def test_shortest_way_to_a_far_climb(roads, out, back):
+    """Côte derrière une route : la liaison la plus courte, du départ au bas et du haut au
+    départ, s'ajoute à celle qu'on préfère, quand elle fait gagner au moins 15 %."""
+    g, climb = climb_behind_roads(roads)
+    vias = find_vias(g, BIG_CENTER, [], climb=climb)
+    net = net_of(g, BIG_CENTER, loop_req(8.5, mode="max"), vias=vias)
+    lengths = sorted({round(leg.length_m, -2) for leg in net.legs[BIG_CENTER]
+                      if leg.b == climb.bottom})
+    assert lengths == out
+    assert sorted({round(leg.length_m, -2) for leg in net.home[climb.top]}) == back

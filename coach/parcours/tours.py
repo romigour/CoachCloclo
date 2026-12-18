@@ -82,7 +82,8 @@ DETOUR_MIN, DETOUR_MAX = 1.0, 2.5
 
 def via_overlap_max(vias: Vias | None) -> float:
     """Part de longueur que deux boucles proposées peuvent avoir en commun."""
-    alike = vias is not None and (vias.tight or len(vias.nodes) >= VIA_OVERLAP_FROM)
+    # Arrêts, et non nœuds : la côte compte pour un point (conception, 6.3).
+    alike = vias is not None and (vias.tight or len(vias.stops) >= VIA_OVERLAP_FROM)
     return VIA_OVERLAP_MAX if alike else LOOP_OVERLAP_MAX
 
 

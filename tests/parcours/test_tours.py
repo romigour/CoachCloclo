@@ -372,6 +372,16 @@ def test_overlap_is_wider_when_the_tour_is_tight():
     assert via_overlap_max(Vias(vias.nodes, vias.forced, climb, tight=True)) == 0.7
 
 
+def test_a_climb_counts_as_one_point_for_variety():
+    # La côte compte pour un point : avec un seul autre, on reste à 50 %, comme pour deux.
+    _, _, vias = on_climb(CENTER, [grid_node(6, 12)])
+    assert len(vias.nodes) == 3 and via_overlap_max(vias) == 0.5
+    _, _, vias = on_climb(CENTER, [grid_node(6, 12), grid_node(16, 12)])
+    assert via_overlap_max(vias) == 0.7
+    _, _, vias = on_climb(CENTER, [CLIMB[2]])  # posé sur la côte : la monter y passe
+    assert via_overlap_max(vias) == 0.5
+
+
 @pytest.mark.parametrize("end", [grid_node(17, 9), TOP], ids=["ailleurs", "en haut"])
 def test_via_routes_go_up_the_climb(end):
     g, climb, vias = on_climb(CENTER, end=end)

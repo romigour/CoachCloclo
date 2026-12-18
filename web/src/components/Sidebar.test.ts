@@ -61,6 +61,17 @@ test("logo servi sous la base du build (GitHub Pages pour le mobile)", () => {
   expect(logo.getAttribute("src")).toBe(`${import.meta.env.BASE_URL}logo.svg`);
 });
 
+test("onglets du téléphone : libellés courts pour les longs, nom accessible complet", () => {
+  render(Sidebar, { route: "week", status });
+  for (const [name, short] of [["Ma semaine", "Semaine"], ["Statistiques", "Stats"]]) {
+    const link = screen.getByRole("link", { name });
+    const label = link.querySelector(".nav-short");
+    expect(label?.textContent).toBe(short);
+    expect(label).toHaveAttribute("aria-hidden", "true");
+    expect(link.querySelector(".nav-long")?.textContent).toBe(name);
+  }
+});
+
 test("le Programme a son propre lien, actif sur sa page", () => {
   render(Sidebar, { route: "program", status });
   const link = screen.getByRole("link", { name: "Programme" });

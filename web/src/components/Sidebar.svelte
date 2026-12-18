@@ -37,7 +37,7 @@
 
   <nav class="nav" aria-label="Navigation principale">
     <a href="#/week" class:active={route === "week" || route === "proposal"} aria-current={route === "week" ? "page" : undefined}>
-      <Icon name="today" /> Ma semaine
+      <Icon name="today" /> <span class="nav-long">Ma semaine</span><span class="nav-short" aria-hidden="true">Semaine</span>
       {#if status?.pending_proposal_id != null}
         <span class="count" aria-label="1 proposition en attente">1</span>
       {/if}
@@ -51,7 +51,7 @@
       </a>
     {/if}
     <a href="#/stats" class:active={route === "stats"} aria-current={route === "stats" ? "page" : undefined}>
-      <Icon name="chart" /> Statistiques
+      <Icon name="chart" /> <span class="nav-long">Statistiques</span><span class="nav-short" aria-hidden="true">Stats</span>
     </a>
     {#if !READONLY}
       <a href="#/parcours" class:active={route === "parcours" || route === "packs"} aria-current={route === "parcours" ? "page" : undefined}>

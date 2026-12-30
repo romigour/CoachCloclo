@@ -33,7 +33,7 @@ from coach.export.garmin_course import NAME_MAX
 from coach.api.desktop_routes import desktop_router
 from coach.api.deps import get_garmin, get_lazy_garmin, get_llm, is_loopback, verify_pin
 from coach import trace
-from coach.config import Settings, data_dir, load_settings, save_settings, tokenstore_dir
+from coach.config import DEFAULT_MODEL, Settings, data_dir, load_settings, save_settings, tokenstore_dir
 from coach.desktop.context import Desktop
 from coach.garmin.client import GarminClient
 from coach.garmin.port import (
@@ -1172,7 +1172,8 @@ def create_app(
     def _settings_view(s: Settings) -> dict:
         return {
             "llm_mode": s.llm_mode,
-            "anthropic_model": s.anthropic_model,
+            "anthropic_model": s.anthropic_model,  # null : modèle par défaut
+            "default_model": DEFAULT_MODEL,
             "has_api_key": bool(s.anthropic_api_key),
         }
 
@@ -1186,8 +1187,8 @@ def create_app(
         s.llm_mode = body.llm_mode
         if body.anthropic_api_key is not None:
             s.anthropic_api_key = body.anthropic_api_key or None
-        if body.anthropic_model:
-            s.anthropic_model = body.anthropic_model
+        if body.anthropic_model is not None:
+            s.anthropic_model = body.anthropic_model.strip() or None
         save_settings(s)
         return _settings_view(s)
 

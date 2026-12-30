@@ -39,10 +39,16 @@ def _settings_path() -> Path:
     return data_dir() / "settings.json"
 
 
+# Modèle Claude utilisé sans choix explicite ; son tarif doit figurer dans `coach.llm.usage`.
+DEFAULT_MODEL = "claude-sonnet-5-6"
+
+
 class Settings(BaseModel):
+    # absent des fichiers d'avant la version 2, qui enregistraient toujours un modèle (voir `_parse_settings`)
+    version: int = 2
     llm_mode: Literal["cli", "api"] = "cli"
     anthropic_api_key: str | None = Field(default=None, repr=False)
-    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_model: str | None = None  # None : `DEFAULT_MODEL`, y compris après un changement de défaut
     pin_hash: str | None = None
     # hérités : lus une fois par `import_legacy_files`, jamais réécrits (l'état est en base)
     last_sync_at: datetime | None = None
@@ -55,6 +61,11 @@ class Settings(BaseModel):
     # journaux de diagnostic (voir coach.trace)
     trace_claude: bool = False
     trace_garmin: bool = False
+
+    @property
+    def model(self) -> str:
+        """Modèle Claude à utiliser, dans les deux modes."""
+        return self.anthropic_model or DEFAULT_MODEL
 
 
 def load_settings() -> Settings:
@@ -79,6 +90,11 @@ def load_settings() -> Settings:
 
 def _parse_settings(values: dict) -> Settings:
     """Une valeur refusée (version plus récente, fichier modifié à la main) ne fait pas perdre les autres."""
+    if "version" not in values and (
+        values.get("llm_mode") != "api" or values.get("anthropic_model") == "claude-sonnet-5-5"
+    ):
+        # l'ancien défaut était écrit sans choix explicite, et le modèle ne servait pas en mode Claude Code
+        values = {k: v for k, v in values.items() if k != "anthropic_model"}
     try:
         return Settings.model_validate(values)
     except ValidationError as exc:
@@ -89,4 +105,4 @@ def _parse_settings(values: dict) -> Settings:
 
 def save_settings(s: Settings) -> None:
     with _settings_lock:
-        write_atomic(_settings_path(), s.model_dump_json(indent=2).encode("utf-8"), durable=True)
+        write_atomic(_settings_path(), s.model_dump_json(indent=2, exclude_none=True).encode("utf-8"), durable=True)

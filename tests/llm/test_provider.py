@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -96,17 +97,27 @@ def test_fake_provider_records_calls():
 
 
 class FakeClient:
-    def __init__(self, blocks=None, exc=None):
-        self.kwargs = None
-        self.exc = exc
-        self.blocks = blocks or []
-        self.messages = SimpleNamespace(create=self._create)
+    """Client Anthropic de test : `messages.stream` rend un gestionnaire de contexte, comme le SDK."""
 
-    def _create(self, **kwargs):
+    def __init__(self, blocks=None, exc=None, stop_reason="end_turn", read_exc=None):
+        self.kwargs = None
+        self.exc = exc  # erreur à l'ouverture
+        self.read_exc = read_exc  # erreur pendant la lecture
+        self.blocks = blocks or []
+        self.stop_reason = stop_reason
+        self.messages = SimpleNamespace(stream=self._stream)
+
+    @contextmanager
+    def _stream(self, **kwargs):
         self.kwargs = kwargs
         if self.exc:
             raise self.exc
-        return SimpleNamespace(content=self.blocks, usage=getattr(self, "usage", None))
+        yield SimpleNamespace(get_final_message=self._final)
+
+    def _final(self):
+        if self.read_exc:
+            raise self.read_exc
+        return SimpleNamespace(content=self.blocks, usage=getattr(self, "usage", None), stop_reason=self.stop_reason)
 
 
 def test_api_provider_concatenates_text_blocks():
@@ -116,7 +127,7 @@ def test_api_provider_concatenates_text_blocks():
     assert p.complete("sys", "hi") == "abcd"
     assert client.kwargs == {
         "model": "m",
-        "max_tokens": 32000,
+        "max_tokens": 64000,
         "system": "sys",
         "messages": [{"role": "user", "content": "hi"}],
     }
@@ -145,6 +156,53 @@ def test_api_provider_maps_errors():
     for exc, expected in cases:
         with pytest.raises(expected):
             AnthropicApiProvider("k", "m", client=FakeClient(exc=exc)).complete("s", "p")
+
+
+@pytest.mark.parametrize(
+    "stop_reason,message", [("max_tokens", "coupée"), ("model_context_window_exceeded", "coupée"), ("refusal", "refusé")]
+)
+def test_api_incomplete_answer_is_a_clear_error_asked_once(stop_reason, message):
+    """Réponse coupée ou refusée : erreur claire, sans payer un second essai voué au même échec."""
+    from coach.llm.client import ask_structured
+    from coach.llm.schemas import AdjustmentResponse
+    from coach.llm.usage import UsageMeter
+
+    client = FakeClient([SimpleNamespace(type="text", text='{"analysis": "Bon')], stop_reason=stop_reason)
+    client.usage = SimpleNamespace(input_tokens=1000, output_tokens=64000)
+    meter = UsageMeter()
+    provider = AnthropicApiProvider("k", "claude-sonnet-5-6", client=client)
+    with pytest.raises(LLMError, match=message):
+        ask_structured(provider, "s", "p", AdjustmentResponse, meter=meter)
+    assert meter.attempts == 1 and meter.cost_usd == pytest.approx(0.642)  # l'appel est facturé quand même
+
+
+def test_api_network_cut_while_reading():
+    import httpx2
+
+    request = httpx2.Request("POST", "https://x")
+    for exc, expected in (
+        (httpx2.RemoteProtocolError("coupé", request=request), LLMError),
+        (httpx2.ReadTimeout("trop long", request=request), LLMTimeout),
+    ):
+        with pytest.raises(expected):
+            AnthropicApiProvider("k", "m", client=FakeClient(read_exc=exc)).complete("s", "p")
+
+
+def test_cli_receives_the_chosen_model(tmp_path):
+    for settings, expected in (
+        (Settings(), "claude-sonnet-5-6"),
+        (Settings(anthropic_model="claude-opus-5-6"), "claude-opus-5-6"),
+    ):
+        p = provider_from_settings(settings)
+        run = fake_run(stdout=OK_ENVELOPE)
+        p.runner, p.which, p.cwd = run, which_ok, tmp_path
+        p.complete("s", "p")
+        assert run.args[run.args.index("--model") + 1] == expected
+
+
+def test_api_uses_default_model_when_none_is_chosen():
+    p = provider_from_settings(Settings(llm_mode="api", anthropic_api_key="k"))
+    assert p.model == "claude-sonnet-5-6"
 
 
 def test_provider_from_settings():
@@ -210,6 +268,24 @@ def test_cli_records_usage(tmp_path):
     p.complete("s", "p")
     assert p.last_usage == CallUsage(mode="cli", model="claude-sonnet-5-5", input_tokens=5515,
                                      output_tokens=77, cost_usd=0.0102, duration_ms=3132)
+
+
+def test_cli_usage_names_the_main_model(tmp_path):
+    """Claude Code peut appeler un petit modèle en plus : c'est celui qui a fait le travail qui est affiché."""
+    models = {"claude-haiku-5-5": {"outputTokens": 12, "costUSD": 0.0001},
+              "claude-sonnet-5-6": {"outputTokens": 9000, "costUSD": 0.12}}
+    p = cli(fake_run(stdout=json.dumps({**ENVELOPE, "modelUsage": models})), cwd=tmp_path)
+    p.complete("s", "p")
+    assert p.last_usage.model == "claude-sonnet-5-6" and p.last_usage.cost_usd == 0.0102
+
+
+def test_cli_cost_estimated_when_missing(tmp_path):
+    env = {k: v for k, v in ENVELOPE.items() if k != "total_cost_usd"}
+    env["modelUsage"] = {"claude-sonnet-5-6": {}}
+    p = cli(fake_run(stdout=json.dumps(env)), cwd=tmp_path)
+    p.complete("s", "p")
+    # 2 en entrée, 4864 écrits et 649 lus en cache, 77 en sortie
+    assert p.last_usage.cost_usd == pytest.approx((2 * 2 + 4864 * 2.5 + 649 * 0.1 + 77 * 10) / 1e6)
 
 
 def test_cli_usage_kept_when_envelope_is_error(tmp_path):
@@ -319,4 +395,4 @@ def test_api_trace_keeps_token_counts(coach_home):
     client.usage = SimpleNamespace(input_tokens=11, output_tokens=22)
     AnthropicApiProvider("k", "m1", client=client).complete("S", "U")
     log = claude_log(coach_home)
-    assert '"output_tokens": 22' in log and '"max_tokens": 32000' in log
+    assert '"output_tokens": 22' in log and '"max_tokens": 64000' in log

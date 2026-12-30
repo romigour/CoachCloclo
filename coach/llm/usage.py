@@ -2,11 +2,13 @@
 
 from dataclasses import dataclass
 
-# Tarifs de l'API Anthropic en $ par million de tokens, relevés le 2026-11-15 :
+# Tarifs de l'API Anthropic en $ par million de tokens, relevés le 2026-12-31 :
 # (entrée, sortie, écriture de cache, lecture de cache). Écriture de cache = 1,25 × entrée.
 PRICES_PER_MTOK: dict[str, tuple[float, float, float, float]] = {
     "claude-fable-5-2": (8.00, 40.00, 10.00, 0.20),
+    "claude-opus-5-6": (4.00, 20.00, 5.00, 0.20),
     "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 0.10),
     "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
 }

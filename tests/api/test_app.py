@@ -1122,18 +1122,30 @@ def test_pin_hash_format():
     assert hash_pin("1234") != h
 
 
+def test_settings_model_can_be_set_and_reset(make_client):
+    client = make_client()
+    put = lambda **body: client.put("/api/settings", json={"llm_mode": "cli", **body}).json()["anthropic_model"]  # noqa: E731
+    assert put(anthropic_model="  claude-opus-5-6 ") == "claude-opus-5-6"
+    assert put() == "claude-opus-5-6"  # non transmis : inchangé
+    assert put(anthropic_model=" ") is None  # vidé : retour au modèle par défaut
+    assert load_settings().model == "claude-sonnet-5-6"
+
+
 def test_settings_never_returns_api_key(make_client):
     client = make_client()
     assert client.get("/api/settings").json() == {
         "llm_mode": "cli",
-        "anthropic_model": "claude-sonnet-5-5",
+        "anthropic_model": None,
+        "default_model": "claude-sonnet-5-6",
         "has_api_key": False,
     }
     r = client.put(
         "/api/settings",
         json={"llm_mode": "api", "anthropic_api_key": "sk-secret-123", "anthropic_model": "m1"},
     )
-    assert r.json() == {"llm_mode": "api", "anthropic_model": "m1", "has_api_key": True}
+    assert r.json() == {
+        "llm_mode": "api", "anthropic_model": "m1", "default_model": "claude-sonnet-5-6", "has_api_key": True
+    }
     assert "sk-secret-123" not in r.text
     got = client.get("/api/settings")
     assert got.json()["has_api_key"] is True and "sk-secret-123" not in got.text

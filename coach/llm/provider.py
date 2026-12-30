@@ -11,7 +11,7 @@ from typing import Protocol
 
 from coach import trace
 
-from coach.config import Settings, data_dir
+from coach.config import DEFAULT_MODEL, Settings, data_dir
 from coach.llm.usage import CallUsage, api_cost_usd
 from coach.proc import NO_WINDOW, find_claude
 
@@ -54,17 +54,35 @@ def _n(value) -> int:
     return value if isinstance(value, int) else 0
 
 
+def _main_model(models) -> str | None:
+    """Modèle qui a fait le travail : Claude Code peut en appeler un plus petit pour des tâches annexes."""
+    if not isinstance(models, dict) or not models:
+        return None
+
+    def weight(name: str) -> tuple:
+        m = models[name] if isinstance(models[name], dict) else {}
+        cost = m.get("costUSD")
+        return (cost if isinstance(cost, (int, float)) else 0, _n(m.get("outputTokens")))
+
+    return max(models, key=weight)
+
+
 def _cli_usage(envelope: dict) -> CallUsage:
     usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-    models = envelope.get("modelUsage")
+    model = _main_model(envelope.get("modelUsage"))
+    fresh, out = _n(usage.get("input_tokens")), _n(usage.get("output_tokens"))
+    write, read = _n(usage.get("cache_creation_input_tokens")), _n(usage.get("cache_read_input_tokens"))
     cost = envelope.get("total_cost_usd")
+    if isinstance(cost, (int, float)):
+        cost = float(cost)
+    else:  # absent de l'enveloppe : estimé d'après les tokens
+        cost = api_cost_usd(model, fresh, out, write, read) if model else None
     return CallUsage(
         mode="cli",
-        model=next(iter(models), None) if isinstance(models, dict) else None,
-        input_tokens=_n(usage.get("input_tokens")) + _n(usage.get("cache_creation_input_tokens"))
-        + _n(usage.get("cache_read_input_tokens")),
-        output_tokens=_n(usage.get("output_tokens")),
-        cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
+        model=model,
+        input_tokens=fresh + write + read,
+        output_tokens=out,
+        cost_usd=cost,
         duration_ms=_n(envelope.get("duration_ms")),
     )
 
@@ -118,11 +136,14 @@ class ClaudeCliProvider:
     sur l'authentification non vérifiable). Pas de `--system-prompt-file` dans
     l'aide : le prompt système passe en argument (limite ~32 k caractères sous
     Windows).
+
+    `--model <id>` : le modèle des réglages, sinon Claude Code prendrait le sien (celui des sessions de code).
     """
 
     def __init__(self, executable: str = "claude", timeout_s: int = LLM_TIMEOUT_S,
-                 runner=subprocess.run, which=shutil.which, cwd=None):
+                 runner=subprocess.run, which=shutil.which, cwd=None, model: str = DEFAULT_MODEL):
         self.executable = executable
+        self.model = model
         self.timeout_s = timeout_s
         self.runner = runner
         self.which = which
@@ -137,7 +158,7 @@ class ClaudeCliProvider:
         exe = find_claude(self.which)
         if exe is None:
             raise LLMUnavailable("CLI claude introuvable")
-        args = [exe, "-p", "--output-format", "json", "--system-prompt", system,
+        args = [exe, "-p", "--output-format", "json", "--model", self.model, "--system-prompt", system,
                 "--tools", "", "--no-session-persistence",
                 "--strict-mcp-config", "--disable-slash-commands"]
         cwd = self.cwd if self.cwd is not None else data_dir() / "claude-cwd"
@@ -183,7 +204,15 @@ class ClaudeCliProvider:
         return text
 
 
-MAX_TOKENS = 32000
+# Plafond de sortie, réflexion comprise : un plan d'une trentaine de semaines en demande ~20 k sans elle.
+MAX_TOKENS = 64000
+
+# Réponses inexploitables : une relance à l'identique échouerait de la même façon, et serait facturée.
+_STOP_ERRORS = {
+    "max_tokens": "La réponse de Claude a été coupée, car trop longue. Réessaie, ou choisis un autre modèle",
+    "model_context_window_exceeded": "La réponse de Claude a été coupée, car trop longue. Réessaie, ou choisis un autre modèle",
+    "refusal": "Claude a refusé de répondre à cette demande",
+}
 
 
 class AnthropicApiProvider:
@@ -207,10 +236,12 @@ class AnthropicApiProvider:
                      system=system, prompt=prompt)
         started = time.monotonic()
         try:
-            msg = self.client.messages.create(
+            # en flux : une longue réponse sans aucun octet reçu finirait en délai dépassé
+            with self.client.messages.stream(
                 model=self.model, max_tokens=MAX_TOKENS, system=system,
                 messages=[{"role": "user", "content": prompt}],
-            )
+            ) as stream:
+                msg = stream.get_final_message()
         except a.RateLimitError as e:
             raise LLMUsageLimit("Limite d'usage de l'API atteinte") from e
         except a.AuthenticationError as e:
@@ -219,9 +250,17 @@ class AnthropicApiProvider:
             raise LLMTimeout("Délai dépassé pour l'API Anthropic") from e
         except a.APIError as e:
             raise LLMError(f"Erreur de l'API Anthropic : {e}") from e
+        except Exception as e:
+            # coupure pendant la lecture : le SDK laisse passer l'erreur de son client HTTP
+            if not type(e).__module__.startswith("httpx"):
+                raise
+            if "Timeout" in type(e).__name__:
+                raise LLMTimeout("Délai dépassé pour l'API Anthropic") from e
+            raise LLMError("Connexion à l'API Anthropic interrompue, réessaie") from e
         self.last_usage = self._usage(msg, int((time.monotonic() - started) * 1000))
+        if msg.stop_reason in _STOP_ERRORS:
+            raise LLMError(_STOP_ERRORS[msg.stop_reason])
         return "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
-
 
     def _usage(self, msg, duration_ms: int) -> CallUsage:
         u = getattr(msg, "usage", None)
@@ -253,5 +292,5 @@ def provider_from_settings(s: Settings) -> LLMProvider:
     if s.llm_mode == "api":
         if not s.anthropic_api_key:
             raise LLMUnavailable("Clé API Anthropic manquante")
-        return AnthropicApiProvider(s.anthropic_api_key, s.anthropic_model)
-    return ClaudeCliProvider()
+        return AnthropicApiProvider(s.anthropic_api_key, s.model)
+    return ClaudeCliProvider(model=s.model)

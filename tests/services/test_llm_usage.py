@@ -70,10 +70,36 @@ def test_summary_recent_newest_first_and_ten_max(repo):
 
 def test_summary_empty(repo):
     assert usage_summary(repo, NOW) == {
-        "month": {"generations": 0, "adjustments": 0, "cost_eur": 0.0},
+        "month": {"generations": 0, "adjustments": 0, "cost_eur": 0.0, "unpriced": 0},
         "avg_generation_eur": None,
         "recent": [],
     }
+
+
+def _api_row(repo, model, cost=None):
+    repo.add(LlmUsage(created_at=NOW, kind="generation", mode="api", model=model, attempts=1, input_tokens=100_000,
+                      output_tokens=20_000, cost_usd=cost, duration_ms=1000, status="ok"))
+
+
+def test_summary_prices_past_calls_once_the_model_is_known(repo):
+    """Action enregistrée avant que le tarif du modèle soit connu : son coût est calculé à l'affichage."""
+    _api_row(repo, "claude-sonnet-5-6")
+    s = usage_summary(repo, NOW)
+    expected = pytest.approx((0.2 + 0.2) * 0.92)
+    assert (s["recent"][0]["cost_eur"], s["month"]["cost_eur"], s["avg_generation_eur"]) == (expected,) * 3
+    assert s["month"]["unpriced"] == 0
+
+
+def test_summary_counts_actions_without_known_price(repo):
+    _api_row(repo, "modele-perso")
+    _row(repo, NOW, cost=0.5)
+    s = usage_summary(repo, NOW)
+    assert s["month"]["unpriced"] == 1 and s["month"]["cost_eur"] == pytest.approx(0.46)
+    assert _by_model(s, "modele-perso")["cost_eur"] is None
+
+
+def _by_model(summary, model):
+    return next(r for r in summary["recent"] if r["model"] == model)
 
 
 class BrokenRepo:

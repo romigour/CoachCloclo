@@ -79,6 +79,39 @@ def test_write_atomic_waits_for_a_busy_file(tmp_path, monkeypatch):
     assert (tmp_path / "a.json").read_bytes() == b"{}" and len(calls) == 3
 
 
+def _write_settings(home, **values):
+    (home / "settings.json").write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_default_model_is_sonnet_5_6(coach_home):
+    assert load_settings().model == "claude-sonnet-5-6"
+
+
+@pytest.mark.parametrize("old", [
+    {"llm_mode": "api", "anthropic_model": "claude-sonnet-5-5"},  # l'ancien défaut, écrit sans choix explicite
+    {"llm_mode": "cli", "anthropic_model": "m1"},  # jamais utilisé en mode Claude Code
+])
+def test_installs_follow_the_new_default_model(coach_home, old):
+    _write_settings(coach_home, **old)
+    assert load_settings().model == "claude-sonnet-5-6"
+    save_settings(load_settings())
+    assert load_settings().model == "claude-sonnet-5-6"
+
+
+def test_chosen_model_is_kept(coach_home):
+    _write_settings(coach_home, llm_mode="api", anthropic_model="claude-opus-5-5")
+    assert load_settings().model == "claude-opus-5-5"
+    # choisi après la mise à jour : gardé, même si c'est l'ancien défaut
+    save_settings(Settings(llm_mode="cli", anthropic_model="claude-sonnet-5-5"))
+    assert load_settings().model == "claude-sonnet-5-5"
+
+
+def test_settings_file_readable_by_previous_version(coach_home):
+    """Retour à une version précédente : pas de valeur nulle là où elle attend un texte."""
+    save_settings(Settings())
+    assert "anthropic_model" not in json.loads((coach_home / "settings.json").read_text(encoding="utf-8"))
+
+
 def test_settings_survive_concurrent_reads_and_writes(coach_home):
     save_settings(Settings(anthropic_model="modele-perso"))
 

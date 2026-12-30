@@ -135,8 +135,8 @@ def sync(
     else:
         since = today - timedelta(days=FIRST_SYNC_DAYS)
 
-    new_activities = store_summaries(repo, garmin.activities(since, today))
-    changed |= new_activities > 0
+    new_activities, corrected = store_summaries(repo, garmin.activities(since, today))
+    changed |= new_activities > 0 or corrected > 0
     changed |= refresh_records(repo, garmin) == "replaced"
     changed |= refresh_shoes(repo, garmin) == "changed"
 

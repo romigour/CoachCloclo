@@ -581,6 +581,13 @@ class Repo:
                 row.fetched_at = _now()
             db.add(row)
 
+    def delete_laps(self, activity_id: int) -> None:
+        """Oublie les tours enregistrés : ils seront relus à la prochaine synchro."""
+        with self.transaction() as db:
+            row = db.exec(select(ActivityLaps).where(ActivityLaps.activity_id == activity_id)).first()
+            if row is not None:
+                db.delete(row)
+
     def races(self) -> list[Race]:
         with self._open() as db:
             return list(db.exec(select(Race).order_by(Race.id)))

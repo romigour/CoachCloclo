@@ -5,9 +5,11 @@ from datetime import date, timedelta
 from coach.llm.schemas import HARD_TYPES
 from coach.plan.calendar import week_monday
 from coach.plan.models import Cycle, Session
+from coach.stats.normalize import FAMILIES
 
-RUNNING_TYPES = {"running", "trail_running", "treadmill_running", "track_running"}
-CYCLING_TYPES = {"cycling", "road_biking", "indoor_cycling", "virtual_ride", "gravel_cycling", "mountain_biking"}
+# mêmes types que les statistiques : une activité comptée comme course doit pouvoir être rattachée
+RUNNING_TYPES = {t for t, family in FAMILIES.items() if family in ("run", "trail")}
+CYCLING_TYPES = {t for t, family in FAMILIES.items() if family == "bike"}
 
 
 def _scheduled(s: Session) -> bool:

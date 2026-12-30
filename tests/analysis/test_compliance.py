@@ -7,6 +7,7 @@ from coach.analysis.compliance import (
     hard_session_warnings,
     mark_missed,
 )
+from coach.stats.normalize import FAMILIES
 from tests.plan.factories import make_db_session, make_cycle
 
 TUE = date(2026, 11, 10)  # semaine 3 : 2026-11-09 .. 2026-11-15
@@ -77,3 +78,10 @@ def test_activity_types_for_sport():
     assert activity_types_for("run") == RUNNING_TYPES
     assert activity_types_for("bike") == CYCLING_TYPES
     assert "indoor_cycling" in CYCLING_TYPES
+
+
+def test_activity_types_follow_stats_families():
+    """Un type compté comme course ou vélo dans les statistiques est aussi rattachable à une séance."""
+    run = {t for t, f in FAMILIES.items() if f in ("run", "trail")}
+    assert activity_types_for("run") == run and {"virtual_run", "ultra_run", "street_running"} <= run
+    assert activity_types_for("bike") == {t for t, f in FAMILIES.items() if f == "bike"}

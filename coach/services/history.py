@@ -115,7 +115,7 @@ def import_history(
 ) -> int:
     """Importe toutes les activités page par page ; retourne le nombre ajouté.
 
-    Reprenable : les activités déjà en base sont ignorées. En cas d'erreur, ce qui a été
+    Reprenable : les activités déjà en base ne sont pas ajoutées deux fois, mais mises à jour si besoin. En cas d'erreur, ce qui a été
     importé est conservé et l'état passe à `error` avant de relever l'exception.
     Sous verrou Garmin (`IMPORT_TTL`, prolongé à chaque page) ; s'il est pris ailleurs au départ,
     lève `GarminLocked` sans toucher à l'état de l'import de l'autre PC.
@@ -135,7 +135,7 @@ def _import_pages(repo: Repo, garmin: GarminPort, sleep: Callable[[float], None]
             if not try_acquire(repo, holder, IMPORT_TTL, datetime.now(timezone.utc)):
                 raise GarminLocked()
             page = garmin.activities_page(offset, PAGE_SIZE)
-            total += store_summaries(repo, page)
+            total += store_summaries(repo, page).added
             state.imported = total
             save_state(repo, state)
             # Fin d'historique sur page vide seulement : une page incomplète peut

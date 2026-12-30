@@ -569,6 +569,16 @@ def test_new_activity_sets_changed(repo, coach_home, fake_garmin, accepted_plan)
     assert _changed(repo, fake_garmin) is False
 
 
+def test_corrected_activity_sets_changed(repo, coach_home, fake_garmin, accepted_plan):
+    """Activité corrigée dans Garmin depuis la dernière synchro : l'affichage est à recharger."""
+    fake_garmin._activities = [run_summary()]
+    _changed(repo, fake_garmin)
+    fake_garmin._activities = [run_summary().model_copy(update={"distance_m": 4321})]
+    r = sync(repo, fake_garmin, FakeLLMProvider([]), now=NOW + timedelta(hours=2))
+    assert r.changed is True and r.new_activities == 0
+    assert repo.all_activities()[0].distance_m == 4321
+
+
 def test_changed_hr_rest_adds_snapshot(repo, coach_home, fake_garmin, accepted_plan):
     _quiet(repo, fake_garmin)
     fake_garmin._metrics = METRICS.model_copy(update={"hr_rest": 49})

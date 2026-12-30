@@ -9,7 +9,8 @@ import secrets
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -122,6 +123,7 @@ if TYPE_CHECKING:  # httpx et numpy ne se chargent qu'à la première générati
 MFA_TTL_S = 600
 PIN_MAX_FAILURES = 5
 PIN_LOCK_S = 60
+WATCH_WAIT_S = 60  # attente maximale d'un envoi vers la montre déjà en cours
 COOKIE = "coach_session"
 MAX_GPX_BYTES = 10 * 1024 * 1024
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
@@ -347,6 +349,18 @@ def _session_dict(s: Session) -> dict:
     }
 
 
+class WatchBusy(CoachError):
+    """Un autre envoi vers la montre n'en finit pas."""
+
+    def __init__(self) -> None:
+        super().__init__("Un envoi vers la montre est déjà en cours, réessaie dans un instant")
+
+
+class AlreadyGenerating(CoachError):
+    def __init__(self) -> None:
+        super().__init__("Claude construit déjà ton plan, attends qu'il ait terminé")
+
+
 def _register_errors(app: FastAPI) -> None:
     def add(exc_type, status: int, code: str, message: str | None = None) -> None:
         async def handler(request: Request, exc: Exception) -> JSONResponse:
@@ -364,6 +378,8 @@ def _register_errors(app: FastAPI) -> None:
     add(LLMInvalidResponse, 502, "llm_invalid", "Claude a renvoyé une réponse invalide")
     add(LLMError, 502, "llm_error")  # après les sous-classes (la plus précise l'emporte)
     add(ZoneUnavailable, 503, "parcours_unavailable")  # avant CoachError, dont elle hérite
+    add(WatchBusy, 409, "watch_busy")
+    add(AlreadyGenerating, 409, "generating")
     add(CoachError, 422, "invalid")  # inclut GoalError et ExportError
     add(GpxError, 422, "invalid_gpx")
     add(SchemaTooNew, 409, "schema_too_new", SCHEMA_TOO_NEW_MSG)
@@ -558,6 +574,11 @@ def create_app(
     # synchro, saisie de la FC repos et application d'une proposition réécrivent les workouts Garmin :
     # une seule à la fois sur ce PC (le verrou garmin_lock est réentrant pour un même PC)
     app.state.garmin_work = threading.Lock()
+    # envois vers la montre (séances, Jour J) l'un après l'autre : sans cela, deux demandes simultanées
+    # voient toutes deux la séance « à envoyer » et la planifient deux fois
+    app.state.watch_writes = threading.Lock()
+    # une seule génération de plan à la fois : chacune est un long appel à Claude
+    app.state.generating = threading.Lock()
     # phase de la synchro en cours (« garmin », « claude »), écrite par elle seule sous `garmin_work`
     app.state.sync_phase = None
     _register_errors(app)
@@ -629,6 +650,26 @@ def create_app(
         return await call_next(request)
 
     api = APIRouter(prefix="/api")
+
+    @contextmanager
+    def watch_writes() -> Iterator[None]:
+        """Attend la fin de l'envoi en cours vers la montre, puis la réserve pour ce bloc."""
+        if not app.state.watch_writes.acquire(timeout=WATCH_WAIT_S):
+            raise WatchBusy()
+        try:
+            yield
+        finally:
+            app.state.watch_writes.release()
+
+    @contextmanager
+    def generation() -> Iterator[None]:
+        """Réserve la génération du plan ; refusée tout de suite si une autre est en cours."""
+        if not app.state.generating.acquire(blocking=False):
+            raise AlreadyGenerating()
+        try:
+            yield
+        finally:
+            app.state.generating.release()
 
     # --- statut et authentification ---------------------------------------------------------
 
@@ -811,7 +852,8 @@ def create_app(
 
     @api.patch("/cycle")
     def patch_cycle(body: PlanSettingsUpdate, repo: RepoDep, garmin: GarminDep, llm: LLMDep):
-        cycle, proposal_id = update_plan_settings(repo, garmin, llm, body)
+        with generation():  # un nombre de séances changé régénère le plan
+            cycle, proposal_id = update_plan_settings(repo, garmin, llm, body)
         return {"cycle": _cycle_dict(cycle), "proposal_id": proposal_id, "regenerated": proposal_id is None}
 
     @api.post("/cycle/next")
@@ -820,7 +862,8 @@ def create_app(
 
     @api.post("/cycle/generate")
     def post_generate(repo: RepoDep, garmin: GarminDep, llm: LLMDep):
-        plan = generate_plan(repo, garmin, llm)
+        with generation():
+            plan = generate_plan(repo, garmin, llm)
         return {"summary": plan.summary, "weeks": len(plan.weeks)}
 
     @api.post("/cycle/accept")
@@ -846,7 +889,8 @@ def create_app(
 
     @api.post("/goals/{goal_id}/race-plan/export")
     def post_race_plan_export(goal_id: int, repo: RepoDep, garmin: GarminDep):
-        return race_strategy.export_race(repo, garmin, goal_id).model_dump(mode="json")
+        with watch_writes():
+            return race_strategy.export_race(repo, garmin, goal_id).model_dump(mode="json")
 
     @api.post("/goals/{goal_id}/race-plan/advice")
     def post_race_plan_advice(goal_id: int, repo: RepoDep, garmin: GarminDep, llm: LLMDep):
@@ -926,20 +970,25 @@ def create_app(
 
     @api.post("/sessions/{session_id}/export")
     def post_export(session_id: int, body: ExportBody, repo: RepoDep, garmin: GarminDep):
-        return {"warnings": export.export_session(repo, garmin, session_id, body.date, lap_manual=body.lap_manual)}
+        with watch_writes():
+            warnings = export.export_session(repo, garmin, session_id, body.date, lap_manual=body.lap_manual)
+        return {"warnings": warnings}
 
     @api.post("/sessions/{session_id}/move")
     def post_move(session_id: int, body: DateBody, repo: RepoDep, garmin: GarminDep):
-        return {"warnings": export.move_session(repo, garmin, session_id, body.date)}
+        with watch_writes():
+            return {"warnings": export.move_session(repo, garmin, session_id, body.date)}
 
     @api.post("/sessions/{session_id}/unschedule")
     def post_unschedule(session_id: int, repo: RepoDep, garmin: GarminDep):
-        export.unschedule_session(repo, garmin, session_id)
+        with watch_writes():
+            export.unschedule_session(repo, garmin, session_id)
         return {"status": "ok"}
 
     @api.post("/sessions/{session_id}/retry")
     def post_retry(session_id: int, repo: RepoDep, garmin: GarminDep):
-        export.retry_sync_error(repo, garmin, session_id)
+        with watch_writes():
+            export.retry_sync_error(repo, garmin, session_id)
         return {"status": "ok"}
 
     @api.get("/sessions/{session_id}/comparison")
@@ -971,7 +1020,7 @@ def create_app(
         if not app.state.garmin_work.acquire(blocking=False):
             return _error(409, "sync_running", SYNC_RUNNING_MSG)
         try:
-            with garmin_lock(repo, holder, SYNC_TTL):
+            with garmin_lock(repo, holder, SYNC_TTL), watch_writes():
                 return apply_manual(repo, garmin, body.manual)
         finally:
             app.state.garmin_work.release()
@@ -1055,10 +1104,11 @@ def create_app(
         if to_analyze is not None:
             add_pending_done(repo, to_analyze)
         if body.session_id is not None and repo.laps(activity_id) is None:
-            # lecture des tours hors transaction ; un Garmin déconnecté ne doit pas faire échouer le rattachement
+            # lecture des tours hors transaction ; un Garmin déconnecté ou en panne ne doit pas faire échouer
+            # le rattachement, déjà enregistré (les tours seront lus à la synchro suivante)
             try:
                 garmin = request.app.state.garmin_factory()
-            except GarminAuthRequired:
+            except (GarminAuthRequired, GarminUnavailable, GarminRateLimited):
                 pass
             else:
                 fetch_laps(repo, garmin, repo.activity(activity_id))
@@ -1104,7 +1154,8 @@ def create_app(
         if not app.state.garmin_work.acquire(blocking=False):
             return _error(409, "sync_running", SYNC_RUNNING_MSG)
         try:
-            return {"sync_error_ids": export.apply_proposal(repo, garmin, proposal_id)}
+            with watch_writes():
+                return {"sync_error_ids": export.apply_proposal(repo, garmin, proposal_id)}
         finally:
             app.state.garmin_work.release()
 

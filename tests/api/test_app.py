@@ -3,6 +3,7 @@ import logging
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from coach.version import app_version
 from coach.garmin.port import (
     FakeGarminClient,
     GarminAuthRequired,
+    GarminRateLimited,
     GarminUnavailable,
     LapSummary,
     Metrics,
@@ -450,6 +452,98 @@ def test_export_and_unschedule(make_client, fake_garmin):
     assert r.status_code == 200 and not fake_garmin.schedules
 
 
+class Together:
+    """Fait se croiser deux appels : chacun attend l'autre, 1 s au plus."""
+
+    def __init__(self):
+        self.barrier = threading.Barrier(2)
+        self.calls = 0
+
+    def meet(self) -> None:
+        self.calls += 1
+        try:
+            self.barrier.wait(timeout=1)
+        except threading.BrokenBarrierError:
+            pass
+
+
+def _twice(call) -> list:
+    """Lance `call` deux fois en même temps ; renvoie les deux réponses, la meilleure d'abord."""
+    with ThreadPoolExecutor(2) as pool:
+        replies = [f.result() for f in [pool.submit(call), pool.submit(call)]]
+    return sorted(replies, key=lambda r: r.status_code)
+
+
+def test_double_export_schedules_once(make_client):
+    """Deux onglets (ou un double clic) : la séance n'est planifiée qu'une fois sur la montre."""
+    together = Together()
+
+    class SlowGarmin(FakeGarminClient):
+        def upload_workout(self, workout):
+            together.meet()
+            return super().upload_workout(workout)
+
+    garmin = SlowGarmin(metrics=METRICS)
+    client = make_client(garmin=garmin, llm=FakeLLMProvider([valid_plan_json(14, 3)]))
+    _accepted_goal(client)
+    sid = client.get("/api/plan").json()["weeks"][0]["sessions"][0]["id"]
+    ok, refused = _twice(lambda: client.post(f"/api/sessions/{sid}/export", json={"date": "2026-11-05"}))
+    assert ok.status_code == 200 and refused.status_code == 422
+    assert "déjà exportée" in refused.json()["detail"]
+    assert len(garmin.schedules) == 1
+
+
+def test_double_race_export_leaves_one_workout(make_client):
+    together = Together()
+
+    class SlowGarmin(FakeGarminClient):
+        def upload_workout(self, workout):
+            together.meet()
+            return super().upload_workout(workout)
+
+    garmin = SlowGarmin(metrics=METRICS)
+    client = make_client(garmin=garmin)
+    gid = _create_goal(client, target_time="5:00").json()["goal"]["id"]
+    replies = _twice(lambda: client.post(f"/api/goals/{gid}/race-plan/export"))
+    assert [r.status_code for r in replies] == [200, 200]
+    assert len(garmin.schedules) == 1  # le second envoi remplace le premier
+
+
+def test_simultaneous_generation_is_refused(make_client):
+    together = Together()
+
+    class SlowLLM(FakeLLMProvider):
+        def complete(self, system, prompt):
+            together.meet()
+            return super().complete(system, prompt)
+
+    client = make_client(llm=SlowLLM([valid_plan_json(14, 3), valid_plan_json(14, 3)]))
+    _create_goal(client)
+    ok, refused = _twice(lambda: client.post("/api/cycle/generate"))
+    assert ok.status_code == 200
+    assert refused.status_code == 409 and refused.json()["code"] == "generating"
+    assert together.calls == 1  # un seul appel à Claude
+
+
+def test_plan_settings_refused_while_generating(make_client):
+    client = make_client(llm=FakeLLMProvider([valid_plan_json(14, 3)]))
+    _accepted_goal(client)
+    busy = client.app.state.generating
+    assert busy.acquire(blocking=False)
+    try:
+        r = client.patch("/api/cycle", json={"sessions_per_week": 4})
+    finally:
+        busy.release()
+    assert r.status_code == 409 and r.json()["code"] == "generating"
+    assert client.get("/api/plan").json()["cycle"]["sessions_per_week"] == 3
+
+
+def test_generation_possible_again_after_failure(make_client):
+    client = make_client(llm=LimitedLLM())
+    _create_goal(client)
+    assert client.post("/api/cycle/generate").status_code == client.post("/api/cycle/generate").status_code == 429
+
+
 def test_sync_returns_result(make_client):
     r = make_client().post("/api/sync")
     assert r.status_code == 200
@@ -794,6 +888,22 @@ def test_manual_match_ok_when_garmin_logged_out(make_client, repo):
     r = make_client(garmin="auth").post(f"/api/activities/{act.id}/match", json={"session_id": session.id})
     assert r.status_code == 200 and r.json() == {"status": "ok"}
     assert repo.laps(act.id) is None
+
+
+@pytest.mark.parametrize("error", [GarminUnavailable("hors ligne"), GarminRateLimited("trop de requêtes")])
+def test_manual_match_ok_when_garmin_unreachable(make_client, repo, error):
+    """Garmin en panne : le rattachement est déjà enregistré, la réponse ne doit pas annoncer un échec."""
+    session = _db_session(repo)
+    act = repo.add(make_activity(garmin_activity_id=7))
+    client = make_client()
+
+    def broken():
+        raise error
+
+    client.app.state.garmin_factory = broken
+    r = client.post(f"/api/activities/{act.id}/match", json={"session_id": session.id})
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+    assert repo.session(session.id).status == "done"
 
 
 def test_manual_match_ok_when_laps_fail(make_client, repo):

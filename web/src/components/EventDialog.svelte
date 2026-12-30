@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type Cycle, type EventInput, type EventKind, type Session, type Week } from "../lib/api";
   import { addDays, formatDay, todayIso, WEEKDAYS } from "../lib/dates";
+  import { dialog } from "../lib/dialog";
   import ErrorBanner from "./ErrorBanner.svelte";
 
   let {
@@ -110,14 +111,14 @@
 </script>
 
 <div class="modal-backdrop">
-  <div class="modal card stack" role="dialog" aria-label="Signaler un imprévu">
+  <div class="modal card stack" role="dialog" aria-modal="true" use:dialog={{ onclose, busy }} aria-label="Signaler un imprévu">
     <h2>Signaler un imprévu</h2>
 
     {#if failure}
       <p>Ton imprévu est enregistré, mais Claude n'a pas pu ajuster ton plan.</p>
       <p class="hint" role="alert">{failure}</p>
       {#if busy}<p class="meta" role="status">Claude ajuste ton plan… (cela peut prendre une minute)</p>{/if}
-      <ErrorBanner {error} />
+      <ErrorBanner {error} onpin={() => (error = null)} />
       <div class="row end">
         <button class="primary" onclick={retry} disabled={busy}>Réessayer</button>
         <button onclick={() => onclose?.()} disabled={busy}>Fermer</button>
@@ -180,7 +181,7 @@
         <textarea rows="3" bind:value={note}></textarea>
       </label>
       {#if busy}<p class="meta" role="status">Claude ajuste ton plan… (cela peut prendre une minute)</p>{/if}
-      <ErrorBanner {error} />
+      <ErrorBanner {error} onpin={() => (error = null)} />
       <div class="row end">
         <button class="primary" onclick={submit} disabled={busy || !valid}>Envoyer</button>
         <button onclick={() => (kind = null)} disabled={busy}>Retour</button>

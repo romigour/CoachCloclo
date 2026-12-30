@@ -4,6 +4,7 @@
   import { PRIORITY_LABELS } from "../lib/labels";
   import { addDays, todayIso } from "../lib/dates";
   import { fmtTargetTime, parseTargetTime } from "../lib/race";
+  import { dialog } from "../lib/dialog";
   import ErrorBanner from "./ErrorBanner.svelte";
   import NotesField from "./NotesField.svelte";
 
@@ -55,7 +56,7 @@
 </script>
 
 <div class="modal-backdrop">
-  <div class="modal wide card stack" role="dialog" aria-label="Modifier l'objectif">
+  <div class="modal wide card stack" role="dialog" aria-modal="true" use:dialog={{ onclose, busy }} aria-label="Modifier l'objectif">
     <h2>Modifier l'objectif</h2>
     <div class="pair">
       <label>
@@ -82,7 +83,7 @@
     {#if timeInvalid}<span class="hint" role="alert">Temps visé invalide : format attendu h:mm, ex. 1:50</span>{/if}
     <p class="meta">Pour changer la distance ou le type de course, crée un nouvel objectif.</p>
     {#if busy}<p class="meta" role="status">Claude ajuste ton plan… (cela peut prendre une minute)</p>{/if}
-    <ErrorBanner {error} />
+    <ErrorBanner {error} onpin={() => (error = null)} />
     <div class="row end">
       <button class="primary" onclick={submit} disabled={!canSave}>Enregistrer</button>
       <button onclick={() => onclose?.()} disabled={busy}>Annuler</button>

@@ -19,6 +19,7 @@ let garminGate: Promise<unknown> | null = null; // retient cette réponse
 let setupGate: Promise<unknown> | null = null; // retient celle de /api/setup/status
 let phase: string | null = null;
 let afterSync: (() => void) | null = null;
+let planError: { status: number; code: string; detail: string } | null = null; // échec de GET /api/plan
 let setupBody: Record<string, unknown> | null = null; // null : 404, comme sous `coach start`
 
 const idle = { status: "idle", imported: 0, error: null, total: 0, finished_at: null };
@@ -49,6 +50,7 @@ beforeEach(() => {
   syncDone = null;
   afterSync = null;
   setupBody = null;
+  planError = null;
   localStorage.clear();
   statusBody = { llm_mode: "cli", pending_proposal_id: null, cycle, goals: [goal], next_goal: goal, has_activities: false, history: idle };
   location.hash = "";
@@ -70,6 +72,7 @@ beforeEach(() => {
     else if (url === "/api/sync/phase") body = { phase };
     else if (url === "/api/stats/activities") { statsCalls++; body = { activities: [] }; }
     else if (url === "/api/stats/records") body = { records: [] };
+    else if (url === "/api/plan" && planError) return new Response(JSON.stringify(planError), { status: planError.status });
     else if (url === "/api/plan") body = plan;
     else if (url === "/api/cycle/events") body = [];
     else if (url === "/api/settings") body = { llm_mode: "cli", anthropic_model: null, anthropic_api_key_set: false };
@@ -699,6 +702,27 @@ test("affiche la semaine avant la réponse de Garmin", async () => {
   await pause();
   expect(location.hash).toBe("#/week");
   syncDone!();
+});
+
+test("l'erreur d'une page s'affiche une seule fois", async () => {
+  syncInstant = true;
+  planError = { status: 500, code: "internal", detail: "Lecture du plan impossible" };
+  location.hash = "#/week";
+  render(App);
+  await screen.findByText(/Dernière synchro/);
+  await waitFor(() => expect(calls.filter((c) => c.url === "/api/plan").length).toBeGreaterThan(1)); // relu après la synchro
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getAllByText("Lecture du plan impossible")).toHaveLength(1);
+});
+
+test("PIN demandé par une page : un seul formulaire, à la place de la page", async () => {
+  syncInstant = true;
+  planError = { status: 401, code: "pin_required", detail: "PIN requis" };
+  location.hash = "#/week";
+  render(App);
+  await screen.findByLabelText("Code PIN");
+  await waitFor(() => expect(screen.queryByText("Ma semaine", { selector: "h1" })).toBeNull());
+  expect(screen.getAllByLabelText("Code PIN")).toHaveLength(1);
 });
 
 test("aucun bandeau pendant la phase garmin", async () => {

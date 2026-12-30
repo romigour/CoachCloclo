@@ -110,3 +110,29 @@ test("ExportDialog hides lap manuel when moving", () => {
   render(ExportDialog, { session: { ...hills, status: "exported" }, weekMonday: "2026-11-09", today: "2026-11-04", mode: "move" });
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
+
+const failing = (status: number, body: object) =>
+  vi.stubGlobal("fetch", vi.fn(async (_: string, init?: RequestInit) =>
+    init?.method === "POST"
+      ? new Response(JSON.stringify(body), { status })
+      : new Response(JSON.stringify({ warnings: [] }), { status: 200 }),
+  ));
+
+test("l'échec de l'envoi s'affiche dans la fenêtre, et s'efface quand on change de jour", async () => {
+  failing(409, { code: "watch_busy", detail: "Un envoi vers la montre est déjà en cours" });
+  const onerror = vi.fn();
+  render(ExportDialog, { session, weekMonday: "2026-11-09", today: "2026-11-04", onerror });
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Un envoi vers la montre est déjà en cours");
+  expect(onerror).not.toHaveBeenCalled(); // pas de second bandeau derrière la fenêtre
+  await fireEvent.change(screen.getByRole("combobox"), { target: { value: "2026-11-14" } });
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test.each(["garmin_auth", "pin_required"])("%s : confié à l'application, qui demande la connexion", async (code) => {
+  failing(401, { code, detail: "x" });
+  const onerror = vi.fn();
+  render(ExportDialog, { session, weekMonday: "2026-11-09", today: "2026-11-04", onerror });
+  await fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  await waitFor(() => expect(onerror).toHaveBeenCalledWith(expect.objectContaining({ code })));
+});

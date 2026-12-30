@@ -14,6 +14,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Erreur qui bloque toute l'application, pas seulement l'action en cours : connexion Garmin ou PIN à redonner. */
+export function isAccessError(e: unknown): boolean {
+  return e instanceof ApiError && (e.code === "garmin_auth" || e.code === "pin_required");
+}
+
 /** Message lisible : `detail` peut être une chaîne ou une liste {loc, msg} (validation 422). */
 function describe(code: string, detail: unknown): string {
   if (typeof detail === "string" && detail) return detail;

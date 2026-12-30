@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, ApiError, claudeSkipped, setupDone, type GarminState, type SetupStatus, type Status } from "./lib/api";
+  import { api, ApiError, claudeSkipped, isAccessError, setupDone, type GarminState, type SetupStatus, type Status } from "./lib/api";
   import { clearCache, noteWrite, pendingLoads } from "./lib/cache";
   import { loadZones, resetZones } from "./lib/zones.svelte";
   import { READONLY } from "./lib/mode";
@@ -381,6 +381,11 @@
     if (e instanceof ApiError && e.code === "garmin_auth") readGarmin();
   }
 
+  /** Erreur d'une page qui l'affiche déjà elle-même : seule une connexion à refaire concerne l'application. */
+  function pageFailed(e: unknown) {
+    if (isAccessError(e)) failed(e);
+  }
+
   async function importHistory() {
     try {
       await api.importHistory();
@@ -464,7 +469,7 @@
             {#if !READONLY}<a href="#/goal">Préparer le cycle suivant</a>{/if}
           </p>
         {:else if route === "week"}
-          <Week {version} {status} onerror={failed} />
+          <Week {version} {status} onerror={pageFailed} />
         {:else if route === "program"}
           <Program {version} />
         {:else if route === "race"}
@@ -473,7 +478,7 @@
               goals={status.goals}
               goalId={raceGoalId ?? status.next_goal.id}
               cycle={status.cycle}
-              onerror={failed}
+              onerror={pageFailed}
               onchanged={refresh}
             />
           {:else if !status && !error}

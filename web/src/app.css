@@ -584,6 +584,7 @@ a.more { font-weight: 600; text-decoration: none; }
   /* sur un écran peu haut, la fenêtre défile au lieu d'être coupée */
   max-height: calc(100dvh - 32px); overflow-y: auto;
 }
+.modal:focus { outline: none; } /* reçoit le focus à l'ouverture, sans être un contrôle */
 .modal.wide { max-width: 640px; }
 
 details summary { cursor: pointer; }

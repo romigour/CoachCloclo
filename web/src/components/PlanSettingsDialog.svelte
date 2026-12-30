@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, ApiError, type Cycle, type PlanSettingsInput } from "../lib/api";
+  import { dialog } from "../lib/dialog";
   import AvailabilityFields, { availabilityValid } from "./AvailabilityFields.svelte";
   import ErrorBanner from "./ErrorBanner.svelte";
 
@@ -60,7 +61,7 @@
 </script>
 
 <div class="modal-backdrop">
-  <div class="modal wide card stack" role="dialog" aria-label="Réglages du plan">
+  <div class="modal wide card stack" role="dialog" aria-modal="true" use:dialog={{ onclose, busy }} aria-label="Réglages du plan">
     <h2>Réglages du plan</h2>
     <fieldset>
       <legend>Séances par semaine</legend>
@@ -87,7 +88,7 @@
           : "Claude ajuste ton plan… (cela peut prendre une minute)"}
       </p>
     {/if}
-    <ErrorBanner {error} />
+    <ErrorBanner {error} onpin={() => (error = null)} />
     <div class="row end">
       <button class="primary" onclick={submit} disabled={!canSave}>Enregistrer</button>
       <button onclick={() => onclose?.()} disabled={busy}>Annuler</button>

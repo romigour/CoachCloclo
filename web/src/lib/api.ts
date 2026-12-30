@@ -367,7 +367,13 @@ export function setupDone(s: SetupStatus, claudeSkipped: boolean): boolean {
   return s.garmin === "ok" && (s.llm_mode === "api" || s.claude_auth || claudeSkipped);
 }
 
-export type SettingsView = { llm_mode: "cli" | "api"; anthropic_model: string | null; has_api_key: boolean };
+export type SettingsView = {
+  llm_mode: "cli" | "api";
+  /** `null` : modèle par défaut (`default_model`). */
+  anthropic_model: string | null;
+  default_model: string;
+  has_api_key: boolean;
+};
 
 /** FC repos retenue (GET/PUT /api/rest-hr) ; `manual` : saisie à la main, `auto_*` : calcul sur les nuits portées. */
 export type RestHrView = {
@@ -409,7 +415,8 @@ export type LlmUsageRow = {
 };
 
 export type LlmUsageView = {
-  month: { generations: number; adjustments: number; cost_eur: number };
+  /** `unpriced` : actions du mois au coût inconnu, absentes de `cost_eur`. */
+  month: { generations: number; adjustments: number; cost_eur: number; unpriced: number };
   avg_generation_eur: number | null;
   recent: LlmUsageRow[];
 };

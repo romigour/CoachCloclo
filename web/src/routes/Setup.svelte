@@ -158,7 +158,7 @@
       settings = await api.saveSettings({
         llm_mode: mode,
         ...(apiKey ? { anthropic_api_key: apiKey } : {}),
-        ...(model ? { anthropic_model: model } : {}),
+        ...(settings ? { anthropic_model: model.trim() } : {}), // vide : modèle par défaut
       });
       apiKey = "";
       saved = true;
@@ -253,21 +253,23 @@
               </label>
             </div>
           </div>
-          {#if mode === "api"}
-            <form class="set-extra boxed" onsubmit={saveSettings}>
-              <div class="form-grid">
+          <form class="set-extra boxed" onsubmit={saveSettings}>
+            <div class="form-grid">
+              {#if mode === "api"}
                 <label>
                   Clé API {settings?.has_api_key ? "(déjà enregistrée, laisse vide pour la garder)" : ""}
                   <input type="password" bind:value={apiKey} autocomplete="off" />
                 </label>
-                <label>
-                  Modèle (facultatif)
-                  <input bind:value={model} />
-                </label>
-              </div>
-              <div class="row end"><button class="primary">Enregistrer</button></div>
-            </form>
-          {/if}
+              {/if}
+              <label>
+                Modèle (vide : celui conseillé)
+                <input bind:value={model} placeholder={settings?.default_model ?? ""} autocomplete="off" spellcheck="false" />
+              </label>
+            </div>
+            <div class="row end">
+              <button class="primary">{mode === "api" ? "Enregistrer" : "Enregistrer le modèle"}</button>
+            </div>
+          </form>
         </div>
         {#key bases}<ClaudeUsage />{/key}
       </div>

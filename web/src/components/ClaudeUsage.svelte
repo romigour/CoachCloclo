@@ -20,7 +20,15 @@
   };
 
   function eur(v: number | null): string {
-    return v === null ? "—" : `≈ ${EUR.format(v)}`;
+    if (v === null) return "coût inconnu";
+    return v > 0 && v < 0.005 ? `< ${EUR.format(0.01)}` : `≈ ${EUR.format(v)}`;
+  }
+
+  /** Total du mois ; les actions au coût inconnu n'y sont pas, on le dit plutôt que d'annoncer un total faux. */
+  function monthCost(m: LlmUsageView["month"]): string {
+    if (!m.unpriced) return eur(m.cost_eur);
+    if (m.cost_eur === 0) return eur(null);
+    return `${eur(m.cost_eur)} (${plural(m.unpriced, "action")} sans coût connu en plus)`;
   }
 
   function plural(n: number, word: string): string {
@@ -59,7 +67,7 @@
       {:else}
         <p>
           Ce mois-ci : {plural(view.month.generations, "génération")} · {plural(view.month.adjustments, "ajustement")}
-          · {eur(view.month.cost_eur)}
+          · {monthCost(view.month)}
         </p>
         {#if view.avg_generation_eur !== null}
           <p>Coût moyen d'une génération de plan : {eur(view.avg_generation_eur)}</p>

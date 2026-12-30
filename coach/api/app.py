@@ -31,7 +31,7 @@ from coach.analysis.compliance import activity_types_for
 from coach.analysis.gpx import GpxError
 from coach.export.garmin_course import NAME_MAX
 from coach.api.desktop_routes import desktop_router
-from coach.api.deps import get_garmin, get_llm, is_loopback, verify_pin
+from coach.api.deps import get_garmin, get_lazy_garmin, get_llm, is_loopback, verify_pin
 from coach import trace
 from coach.config import Settings, data_dir, load_settings, save_settings, tokenstore_dir
 from coach.desktop.context import Desktop
@@ -444,13 +444,14 @@ def create_app(
     repo: Repo | None = None,
     login_client=GarminClient,
     clock: Callable[[], float] = time.monotonic,
+    today: Callable[[], date] = date.today,
     extra_hosts: set[str] | frozenset[str] = frozenset(),
     desktop: Desktop | None = None,
     source_for: Callable[[Settings], DataSource] = source_from_settings,
     parcours_runner: "ParcoursRunner | None" = None,
     packs_service: "PacksService | None" = None,
 ) -> FastAPI:
-    """`login_client` (start_login/finish_login), `clock` et `source_for` sont injectables pour les tests."""
+    """`login_client` (start_login/finish_login), `clock`, `today` et `source_for` sont injectables pour les tests."""
     if lan and not load_settings().pin_hash:
         raise ValueError("Le mode LAN exige un PIN : lance `coach start --lan` pour en définir un")
 
@@ -461,6 +462,7 @@ def create_app(
     # chaque écriture Garmin passe par le verrou entre PC, sur la base courante (bascule à chaud)
     app.state.garmin_factory = lambda: LockedGarmin(garmin_factory(), lambda: app.state.repo, holder)
     app.state.llm_factory = llm_factory
+    app.state.today = today
     app.state.repo = None  # None : base cloud indisponible (voir `storage_error`)
     app.state.history = None
     app.state.parcours = parcours_runner  # créé à la première utilisation (voir `parcours`)
@@ -588,6 +590,7 @@ def create_app(
 
     RepoDep = Annotated[Repo, Depends(get_repo)]
     GarminDep = Annotated[GarminPort, Depends(get_garmin)]
+    LazyGarminDep = Annotated[GarminPort, Depends(get_lazy_garmin)]
     LLMDep = Annotated[LLMProvider, Depends(get_llm)]
 
     @app.middleware("http")
@@ -800,7 +803,7 @@ def create_app(
     @api.post("/goals")
     def post_goal(
         repo: RepoDep,
-        garmin: GarminDep,
+        garmin: LazyGarminDep,
         type: Annotated[Literal["route", "trail"], Form()],
         distance_km: Annotated[float, Form()],
         race_date: Annotated[date, Form()],
@@ -842,12 +845,12 @@ def create_app(
         return _change_dict(result, goal, _prox(repo))
 
     @api.patch("/goals/{goal_id}")
-    def patch_goal(goal_id: int, body: GoalUpdate, repo: RepoDep, garmin: GarminDep):
+    def patch_goal(goal_id: int, body: GoalUpdate, repo: RepoDep, garmin: LazyGarminDep):
         goal, result = update_goal(repo, garmin, goal_id, body)
         return _change_dict(result, goal, _prox(repo))
 
     @api.delete("/goals/{goal_id}")
-    def delete_goal(goal_id: int, repo: RepoDep, garmin: GarminDep):
+    def delete_goal(goal_id: int, repo: RepoDep, garmin: LazyGarminDep):
         return _change_dict(remove_goal(repo, garmin, goal_id))
 
     @api.patch("/cycle")
@@ -857,7 +860,7 @@ def create_app(
         return {"cycle": _cycle_dict(cycle), "proposal_id": proposal_id, "regenerated": proposal_id is None}
 
     @api.post("/cycle/next")
-    def post_next_cycle(repo: RepoDep, garmin: GarminDep, body: NextCycleInput | None = None):
+    def post_next_cycle(repo: RepoDep, garmin: LazyGarminDep, body: NextCycleInput | None = None):
         return _cycle_dict(prepare_next_cycle(repo, garmin, body))
 
     @api.post("/cycle/generate")
@@ -872,11 +875,11 @@ def create_app(
         return {"status": "ok"}
 
     @api.get("/goals/{goal_id}/race-plan")
-    def get_race_plan(goal_id: int, repo: RepoDep, garmin: GarminDep):
+    def get_race_plan(goal_id: int, repo: RepoDep, garmin: LazyGarminDep):
         return race_strategy.get_race_view(repo, garmin, goal_id).model_dump(mode="json")
 
     @api.put("/goals/{goal_id}/race-plan")
-    def put_race_plan(goal_id: int, body: RaceSettings, repo: RepoDep, garmin: GarminDep):
+    def put_race_plan(goal_id: int, body: RaceSettings, repo: RepoDep, garmin: LazyGarminDep):
         return race_strategy.save_settings(repo, garmin, goal_id, body).model_dump(mode="json")
 
     @api.post("/goals/{goal_id}/race-plan/refresh")
@@ -884,7 +887,7 @@ def create_app(
         return race_strategy.refresh_basis(repo, garmin, goal_id).model_dump(mode="json")
 
     @api.post("/goals/{goal_id}/race-plan/reimport")
-    def post_race_plan_reimport(goal_id: int, repo: RepoDep, garmin: GarminDep):
+    def post_race_plan_reimport(goal_id: int, repo: RepoDep, garmin: LazyGarminDep):
         return race_strategy.reimport_stations(repo, garmin, goal_id).model_dump(mode="json")
 
     @api.post("/goals/{goal_id}/race-plan/export")

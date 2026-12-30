@@ -123,6 +123,7 @@ def make_client(repo, fake_garmin):
             repo=db or repo,
             login_client=login or FakeLogin(False),
             extra_hosts={"testserver"},
+            today=lambda: (garmin if isinstance(garmin, FakeGarminClient) else fake_garmin).today(),
             **kw,
         )
         return TestClient(app, headers={"X-Coach": "1"})
@@ -1635,6 +1636,64 @@ def test_race_plan_routes(make_client):
     r = client.post(f"{url}/export")
     assert r.status_code == 200
     assert r.json()["workout_id"] is not None
+
+
+def _break_garmin(client, error: Exception) -> list[int]:
+    """Garmin tombe en panne ; renvoie la liste, remplie à chaque essai de connexion."""
+    tries: list[int] = []
+
+    def broken():
+        tries.append(1)
+        raise error
+
+    client.app.state.garmin_factory = broken
+    return tries
+
+
+@pytest.mark.parametrize(
+    "error", [GarminUnavailable("hors ligne"), GarminAuthRequired("session expirée"), GarminRateLimited("trop")]
+)
+def test_goals_and_race_day_work_without_garmin(make_client, error):
+    client = make_client()
+    gid = _create_trail_goal(client)
+    url = f"/api/goals/{gid}/race-plan"
+    assert client.get(url).status_code == 200
+    tries = _break_garmin(client, error)
+
+    assert client.get(url).status_code == 200
+    r = client.put(url, json={"start_time": "07:30"})
+    assert r.status_code == 200 and r.json()["settings"]["start_time"] == "07:30"
+    assert client.post(f"{url}/reimport").status_code == 200
+    r = client.patch(f"/api/goals/{gid}", json={"priority": "secondaire"})
+    assert r.status_code == 200 and r.json()["goal"]["priority"] == "secondaire"
+    r = _create_goal(client, race_date="2027-03-07")
+    assert r.status_code == 200
+    assert client.delete(f"/api/goals/{r.json()['goal']['id']}").status_code == 200
+    assert tries == []  # ces pages n'attendent plus la connexion à Garmin
+
+
+def test_first_race_view_without_garmin_uses_last_known_data(make_client, repo):
+    client = make_client()
+    gid = _create_trail_goal(client)
+    url = f"/api/goals/{gid}/race-plan"
+    _break_garmin(client, GarminUnavailable("hors ligne"))
+    assert client.get(url).status_code == 502  # jamais synchronisé : aucune zone connue
+    repo.add(
+        AthleteSnapshot(date=date(2026, 11, 1), threshold_pace_s_km=290, zones_json=_zones().model_dump_json())
+    )
+    r = client.get(url)
+    assert r.status_code == 200 and r.json()["basis_date"] == "2026-11-01"
+    assert client.post(f"{url}/refresh").status_code == 502  # « Actualiser » lit vraiment Garmin
+
+
+def test_goal_on_the_watch_is_kept_when_garmin_is_down(make_client):
+    """Le Jour J envoyé doit quitter la montre avant le retrait de l'objectif."""
+    client = make_client()
+    gid = _create_trail_goal(client)
+    assert client.post(f"/api/goals/{gid}/race-plan/export").status_code == 200
+    _break_garmin(client, GarminUnavailable("hors ligne"))
+    assert client.delete(f"/api/goals/{gid}").status_code == 502
+    assert client.get("/api/status").json()["next_goal"]["id"] == gid
 
 
 _ADVICE = json.dumps({"tips": [{"title": f"Conseil {i}", "text": "Pars calmement."} for i in range(3)]})

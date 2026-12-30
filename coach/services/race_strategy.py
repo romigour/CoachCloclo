@@ -81,6 +81,28 @@ def _capture_basis(repo: Repo, garmin: GarminPort) -> RaceBasis:
     )
 
 
+def _first_basis(repo: Repo, garmin: GarminPort) -> RaceBasis:
+    """Base d'une stratégie créée à l'instant ; Garmin en panne : dernier instantané connu, sans prédictions.
+
+    La date de l'instantané est gardée : la page l'affiche, et « Actualiser » relit Garmin.
+    """
+    try:
+        return _capture_basis(repo, garmin)
+    except _GARMIN_ERRORS:
+        last, hr = repo.latest_snapshot(), _snapshot_hr(repo)
+        if last is None or hr is None:
+            raise
+        return RaceBasis(
+            captured_on=last.date,
+            pred_5k_s=None,
+            pred_10k_s=None,
+            pred_half_s=None,
+            pred_marathon_s=None,
+            threshold_pace_s_km=round(last.threshold_pace_s_km) if last.threshold_pace_s_km else None,
+            hr=hr,
+        )
+
+
 def _stations_from_gpx(repo: Repo, goal: Goal) -> list[AidStation]:
     """Ravitos pré-remplis depuis les waypoints du GPX (trail uniquement)."""
     data = repo.gpx(goal.id)
@@ -210,7 +232,7 @@ def _get_or_create(repo: Repo, garmin: GarminPort, goal: Goal) -> RaceStrategy:
         RaceStrategy(
             goal_id=goal.id,
             settings_json=settings.model_dump_json(),
-            basis_json=_capture_basis(repo, garmin).model_dump_json(),
+            basis_json=_first_basis(repo, garmin).model_dump_json(),
         )
     )
 

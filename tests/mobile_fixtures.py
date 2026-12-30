@@ -285,6 +285,7 @@ def _responses(path: Path) -> dict:
         llm_factory=lambda: FakeLLMProvider([]),
         repo=repo,
         extra_hosts={"testserver"},
+        today=FakeGarminClient().today,
     )
     client = TestClient(app, headers={"X-Coach": "1"})
 

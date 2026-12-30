@@ -130,3 +130,13 @@ test("un refus du serveur (422) garde le dialogue ouvert même si le nombre chan
   expect(await screen.findByText(/au moins 5 jours possibles/)).toBeVisible();
   expect(onfailed).not.toHaveBeenCalled();
 });
+
+test("une génération déjà en cours : rien n'est enregistré, l'erreur reste dans la fenêtre", async () => {
+  mock(409, { code: "generating", detail: "Un plan est déjà en cours de génération" });
+  const onfailed = vi.fn();
+  open({ onfailed });
+  await fireEvent.click(screen.getByRole("radio", { name: "5" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }));
+  expect(await screen.findByText("Un plan est déjà en cours de génération")).toBeVisible();
+  expect(onfailed).not.toHaveBeenCalled();
+});

@@ -109,7 +109,7 @@
   const locked = $derived(!!busy || !loaded);
 
   async function generate() {
-    busy = "Claude construit ton plan… (cela peut prendre une minute)";
+    busy = "Claude construit ton plan… (cela peut prendre quelques minutes)";
     const r = await api.generate();
     summary = r.summary;
     await load();

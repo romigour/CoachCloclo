@@ -20,6 +20,22 @@ test("the first goal is Principal by default, with the plan settings", () => {
   expect(screen.getByRole("button", { name: "Générer le plan avec Claude" })).toBeVisible();
 });
 
+test("the first goal needs 14 days, as the server requires, and says so", async () => {
+  render(GoalForm, { cycle: null, firstGoal: true, today: "2027-01-10" });
+  const date = screen.getByLabelText(/^Date de la course/);
+  expect(date).toHaveAttribute("min", "2027-01-24");
+  expect(screen.getByText("À partir du 24 janvier 2027 : un plan demande au moins 14 jours")).toBeVisible();
+  await fireEvent.input(date, { target: { value: "2027-01-24" } });
+  expect(screen.queryByText(/au moins 14 jours/)).toBeNull();
+  expect(screen.getByText("Dans 2 semaines environ")).toBeVisible();
+});
+
+test("a race added to an existing plan only has to be after today", () => {
+  render(GoalForm, { cycle, firstGoal: false, today: "2027-01-10" });
+  expect(screen.getByLabelText(/^Date de la course/)).toHaveAttribute("min", "2027-01-11");
+  expect(screen.queryByText(/au moins 14 jours/)).toBeNull();
+});
+
 test("another goal is Secondaire by default and never shows the plan settings", () => {
   render(GoalForm, { cycle, firstGoal: false, today: "2027-01-10" });
   expect(priority().getByRole("radio", { name: "Secondaire" })).toBeChecked();

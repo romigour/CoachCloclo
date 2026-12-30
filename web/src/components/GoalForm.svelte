@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Cycle, GoalInput, Priority } from "../lib/api";
-  import { addDays, todayIso, WEEKDAYS } from "../lib/dates";
+  import { addDays, formatDate, todayIso, WEEKDAYS } from "../lib/dates";
   import { PRIORITY_LABELS } from "../lib/labels";
   import { parseTargetTime } from "../lib/race";
   import { daysUntil } from "../lib/week";
@@ -51,8 +51,10 @@
   const withSettings = $derived(cycle === null);
   const ownTime = $derived(targetMode === "user");
   const daysOk = $derived(!withSettings || availabilityValid(days, perWeek));
-  // dans un cycle existant, la course doit seulement être après aujourd'hui
-  const minDate = $derived(withSettings ? today : addDays(today, 1));
+  // un premier plan demande 14 jours (`MIN_DAYS_BEFORE_RACE` côté serveur) ; dans un cycle existant, la course
+  // doit seulement être après aujourd'hui
+  const MIN_DAYS = 14;
+  const minDate = $derived(addDays(today, withSettings ? MIN_DAYS : 1));
   const weeksLeft = $derived(raceDate && raceDate > today ? Math.ceil(daysUntil(today, raceDate) / 7) : null);
 
   function submit(e: Event) {
@@ -124,11 +126,19 @@
           <input type="number" min="0" step="10" bind:value={dplus} required />
         </label>
       {/if}
-      <label>
-        Date de la course
-        <input type="date" min={minDate} bind:value={raceDate} required />
-        {#if weeksLeft}<span class="hint">Dans {weeksLeft} semaines environ</span>{/if}
-      </label>
+      <div class="stack" style:gap="6px">
+        <label>
+          Date de la course
+          <input type="date" min={minDate} bind:value={raceDate} aria-describedby="race-date-hint" required />
+        </label>
+        <span class="hint" id="race-date-hint">
+          {#if withSettings && raceDate < minDate}
+            À partir du {formatDate(minDate)} : un plan demande au moins {MIN_DAYS} jours
+          {:else if weeksLeft}
+            Dans {weeksLeft} semaines environ
+          {/if}
+        </span>
+      </div>
     </div>
   </div>
 

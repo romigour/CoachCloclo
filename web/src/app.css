@@ -142,7 +142,8 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 
 /* petit écran : une barre fine en haut (marque, Garmin) et les pages en onglets en bas, sous le pouce */
 @media (max-width: 899px) {
-  :root { --topbar: 52px; } /* hauteur de la barre du haut : les en-têtes collants se placent dessous */
+  /* hauteurs de la barre du haut et des onglets du bas : les éléments collants se placent entre les deux */
+  :root { --topbar: 52px; --tabbar: 61px; }
   .sidebar {
     flex: 1 1 100%; position: sticky; top: 0; z-index: 30; flex-direction: row; align-items: center; gap: 8px;
     height: 52px; padding: 0 8px 0 16px; border-right: 0; border-bottom: 1px solid var(--border);
@@ -331,7 +332,7 @@ button.square { width: 44px; padding: 0; }
 .timeline [aria-current="true"] .seg { outline: 2px solid var(--text); outline-offset: 2px; }
 .timeline [aria-current="true"] .n { color: var(--text); font-weight: 800; }
 
-.week-days { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
+.week-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
 .wday { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .wday .d { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .wday.today .d { color: var(--hot-strong); }
@@ -474,6 +475,7 @@ button.square { width: 44px; padding: 0; }
 .diff .before .v { text-decoration: line-through; }
 .diff .after { border: 1.5px solid var(--accent); }
 .diff .after .v { font-weight: 600; }
+.diff .when { font-size: 13px; color: var(--text-2); }
 .diff .k { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); }
 .diff .after .k { color: var(--accent); }
 .action-bar {
@@ -482,6 +484,15 @@ button.square { width: 44px; padding: 0; }
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px; max-width: none; width: auto;
 }
 .action-bar p { flex: 1 1 280px; font-size: 13px; color: var(--muted); }
+/* petit écran : la barre suit les marges de `.content` et reste au-dessus des onglets du bas */
+@media (max-width: 899px) {
+  .action-bar { bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); margin-bottom: 0; }
+}
+@media (max-width: 640px) {
+  .action-bar { margin-inline: -12px; padding: 12px; gap: 8px; }
+  .action-bar p { flex-basis: 100%; }
+  .action-bar button { flex: 1 1 auto; }
+}
 
 /* ---- formulaires ---- */
 

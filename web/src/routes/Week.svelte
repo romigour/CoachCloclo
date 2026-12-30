@@ -274,7 +274,7 @@
           <button class="primary" onclick={generate} disabled={generating}>Générer</button>
         {/if}
       </section>
-      {#if generating}<p class="card busy" role="status">Claude construit ton plan… (cela peut prendre une minute)</p>{/if}
+      {#if generating}<p class="card busy" role="status">Claude construit ton plan… (cela peut prendre quelques minutes)</p>{/if}
     {/if}
 
     <AdjustBanner cycle={plan.cycle} onproposal={goProposal} />

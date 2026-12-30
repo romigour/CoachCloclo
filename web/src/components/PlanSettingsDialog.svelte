@@ -49,7 +49,8 @@
       const r = await api.updatePlanSettings(body);
       onsaved?.(r.proposal_id);
     } catch (e) {
-      const refused = e instanceof ApiError && e.status === 422; // rien n'a été enregistré
+      // rien n'a été enregistré : réglages refusés, ou génération déjà en cours
+      const refused = e instanceof ApiError && (e.status === 422 || e.code === "generating");
       if (perWeekChanged && !refused) onfailed?.(e);
       else error = e;
     } finally {
@@ -81,7 +82,9 @@
     <AvailabilityFields bind:days bind:longRunDay bind:includeBike {perWeek} />
     {#if busy}
       <p class="meta" role="status">
-        {perWeekChanged ? "Claude recalcule ton plan…" : "Claude ajuste ton plan…"} (cela peut prendre une minute)
+        {perWeekChanged
+          ? "Claude recalcule ton plan… (cela peut prendre quelques minutes)"
+          : "Claude ajuste ton plan… (cela peut prendre une minute)"}
       </p>
     {/if}
     <ErrorBanner {error} />

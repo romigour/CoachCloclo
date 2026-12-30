@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, type Change, type Proposal, type Session } from "../lib/api";
   import { load as cached } from "../lib/cache";
+  import { addDays, defaultExportDate, formatDay, type Weekday } from "../lib/dates";
   import { formatSteps } from "../lib/steps";
   import { currentZones } from "../lib/zones.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
@@ -12,7 +13,9 @@
   let { onchanged }: { onchanged?: () => void } = $props();
 
   let proposal = $state<Proposal | null>(null);
-  let current = $state<Map<number, Session> | null>(null); // séances du plan (null : pas encore lues)
+  type Planned = Session & { week_index: number };
+  let current = $state<Map<number, Planned> | null>(null); // séances du plan (null : pas encore lues)
+  let planStart = $state<string | null>(null); // lundi de la semaine 1
   let loaded = $state(false); // relue depuis le serveur : une proposition en cache ne peut pas être décidée
   let error = $state<unknown>(null);
   let busy = $state(false);
@@ -27,7 +30,10 @@
       await Promise.all([
         cached("proposal", () => api.pendingProposal(), (p) => (proposal = p)),
         cached("plan", () => api.plan(), (plan) => {
-          current = new Map(plan.weeks.flatMap((w) => w.sessions).map((s) => [s.id, s]));
+          current = new Map(
+            plan.weeks.flatMap((w) => w.sessions.map((s) => [s.id, { ...s, week_index: w.week_index }] as const)),
+          );
+          planStart = plan.cycle?.plan_start ?? null;
         }),
       ]);
       loaded = true;
@@ -41,9 +47,18 @@
   const heading = (c: Change) => {
     const b = before(c);
     if (b) return b.title;
-    if (c.session) return `Semaine ${c.session.week_index} · ${c.session.suggested_day}`;
     return c.session_id != null ? `Séance n° ${c.session_id}` : "Nouvelle séance";
   };
+
+  /** « jeudi 19 novembre · semaine 3 » */
+  function when(s: { week_index: number; suggested_day: Weekday; scheduled_date?: string | null }): string {
+    const week = `semaine ${s.week_index}`;
+    if (!planStart) return `${s.suggested_day} · ${week}`;
+    const monday = addDays(planStart, 7 * (s.week_index - 1));
+    return `${formatDay(s.scheduled_date ?? defaultExportDate(monday, s.suggested_day))} · ${week}`;
+  }
+  /** Date de la séance une fois le changement accepté : une séance envoyée sur la montre garde la sienne. */
+  const whenAfter = (c: Change) => c.session && when({ ...c.session, scheduled_date: before(c)?.scheduled_date });
 
   async function decide(accept: boolean) {
     if (!proposal) return;
@@ -120,11 +135,13 @@
             <div class="side before">
               <span class="k">AVANT</span>
               <span class="v">{c.op === "add" ? "Aucune séance" : (b?.title ?? "Séance actuelle")}</span>
+              {#if b}<span class="when">{when(b)}</span>{/if}
             </div>
             <Icon name="arrow" size={20} />
             <div class="side after">
               <span class="k">APRÈS</span>
               <span class="v">{c.op === "remove" ? "Séance retirée" : (c.session?.title ?? "")}</span>
+              {#if c.op !== "remove"}<span class="when">{whenAfter(c)}</span>{/if}
             </div>
           </div>
           {#if c.session && c.op !== "remove"}

@@ -264,7 +264,8 @@
 {/if}
 
 <style>
-  .pick { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  .pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; font-size: 13px; color: var(--muted); }
+  .pick select { width: 100%; } /* un nom de course long ne dépasse pas de l'écran */
   .head-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; align-items: start; }
   h2 { margin: 0; }
   .course summary { cursor: pointer; list-style: revert; }

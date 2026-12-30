@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from coach.files import write_atomic
 from coach.parcours.models import JobCancelled, ParcoursError
 from coach.parcours.zone import (
     Bbox,
@@ -30,7 +31,6 @@ from coach.parcours.zone import (
     ZoneStore,
     _Tenu,
     _verrou,
-    _write_atomic,
     carreaux,
     dlat_km,
     dlon_km,
@@ -419,7 +419,7 @@ class Packs:
             return parse_catalogue(local[0]) if local is not None else []
         if doc is None:
             return []
-        _write_atomic(
+        write_atomic(
             self._dir / CATALOGUE_FILE,
             json.dumps({"fetched_at": self._now().isoformat(), "catalogue": doc}).encode("utf-8"),
         )
@@ -469,7 +469,7 @@ class Packs:
             ids = self.installed() - ({retire} if retire else set())
             if ajoute:
                 ids.add(ajoute)
-            _write_atomic(registre, json.dumps(sorted(ids)).encode("utf-8"))
+            write_atomic(registre, json.dumps(sorted(ids)).encode("utf-8"))
 
     def _update_refused(self, ajoute: str | None = None, retire: str | None = None) -> None:
         fichier = self._dir / "refuses.json"
@@ -479,7 +479,7 @@ class Packs:
                 noms.add(ajoute)
             if noms == self.refused():
                 return
-            _write_atomic(fichier, json.dumps(sorted(noms), ensure_ascii=False).encode("utf-8"))
+            write_atomic(fichier, json.dumps(sorted(noms), ensure_ascii=False).encode("utf-8"))
 
     def install(
         self,
@@ -642,8 +642,8 @@ class Packs:
                 dest = self.root / n
                 data = z.read(n)
                 with _Tenu(_verrou(dest), cancelled):
-                    _write_atomic(dest, data)
-        _write_atomic(
+                    write_atomic(dest, data)
+        write_atomic(
             self._fiche_path(info.id),
             json.dumps(info.to_json(), ensure_ascii=False).encode("utf-8"),
         )

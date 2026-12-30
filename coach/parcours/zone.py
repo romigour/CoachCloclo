@@ -13,9 +13,7 @@ tuile en même temps : la seconde attend, puis relit le cache.
 import gzip
 import json
 import math
-import os
 import shutil
-import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +25,7 @@ import httpx
 import numpy as np
 
 from coach.config import data_dir
+from coach.files import write_atomic
 from coach.parcours.elevation import ZOOM, ElevationGrid, decode_terrarium, tiles_for_bbox
 from coach.parcours.geo import BEARINGS, R_TERRE_M
 from coach.parcours.models import (
@@ -319,19 +318,6 @@ def _overpass_exploitable(payload: object) -> bool:
     )
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    """Écrit dans un fichier temporaire du même dossier puis renomme."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -402,7 +388,7 @@ class ZoneStore:
             "fetched_at": self._now().isoformat(),
             "payload": payload,
         }
-        _write_atomic(
+        write_atomic(
             self._osm_path(i, j),
             gzip.compress(json.dumps(doc, separators=(",", ":")).encode("utf-8")),
         )
@@ -431,13 +417,13 @@ class ZoneStore:
         png = self.downloader.elevation_tile(ZOOM, x, y)
         path = self._tile_path(x, y)
         if png is None:
-            _write_atomic(path.with_suffix(".none"), b"")
+            write_atomic(path.with_suffix(".none"), b"")
             return None
         try:
             tile = decode_terrarium(png)
         except Exception as e:
             raise ZoneUnavailable(SATURE) from e
-        _write_atomic(path, png)
+        write_atomic(path, png)
         return tile
 
     # --- Chargement ---

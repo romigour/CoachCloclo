@@ -477,12 +477,12 @@ def test_elevation_tile_no_connection():
 
 
 def test_interrupted_write_leaves_no_cache_file(tmp_path, monkeypatch):
-    import coach.parcours.zone as zone
+    from coach import files
 
     def boom(src, dst):
         raise OSError("disque plein")
 
-    monkeypatch.setattr(zone.os, "replace", boom)
+    monkeypatch.setattr(files.os, "replace", boom)
     with pytest.raises(OSError):
         ZoneStore(tmp_path, FakeDownloader(), now=Clock(T0)).load(BBOX)
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]

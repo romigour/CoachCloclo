@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+from coach.files import write_atomic
 from coach.parcours.models import BuildRequest, JobCancelled, ParcoursError
 from coach.parcours.packs import (
     PackInfo,
@@ -35,7 +36,6 @@ from coach.parcours.zone import (
     HttpDownloader,
     _Tenu,
     _verrou,
-    _write_atomic,
     default_packs,
     dlat_km,
 )
@@ -101,7 +101,7 @@ def _write_locaux(path: Path, locaux: dict[str, _Local]) -> None:
         }
         for loc in locaux.values()
     ]
-    _write_atomic(path, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+    write_atomic(path, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
 
 
 def _view(

@@ -1,12 +1,22 @@
 """Chemins de données et réglages persistants de CoachCloclo."""
 
+import json
+import logging
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from platformdirs import user_data_dir
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from coach.files import write_atomic
+
+log = logging.getLogger(__name__)
+
+# lectures et écritures de settings.json l'une après l'autre : sous Windows, un fichier ouvert ne se remplace pas
+_settings_lock = threading.RLock()
 
 
 def data_dir() -> Path:
@@ -48,14 +58,35 @@ class Settings(BaseModel):
 
 
 def load_settings() -> Settings:
+    """Réglages enregistrés ; un fichier illisible est mis de côté et l'app repart des valeurs par défaut."""
     path = _settings_path()
-    if not path.exists():
-        return Settings()
-    return Settings.model_validate_json(path.read_text(encoding="utf-8"))
+    with _settings_lock:
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return Settings()
+        try:
+            values = json.loads(raw.decode("utf-8"))
+            if not isinstance(values, dict):
+                raise ValueError("un objet JSON est attendu")
+        except ValueError as exc:
+            aside = path.with_name(path.name + ".illisible")
+            log.error("Réglages illisibles (%s) : fichier gardé dans %s, valeurs par défaut reprises", exc, aside)
+            os.replace(path, aside)
+            return Settings()
+    return _parse_settings(values)
+
+
+def _parse_settings(values: dict) -> Settings:
+    """Une valeur refusée (version plus récente, fichier modifié à la main) ne fait pas perdre les autres."""
+    try:
+        return Settings.model_validate(values)
+    except ValidationError as exc:
+        bad = {e["loc"][0] for e in exc.errors() if e["loc"]}
+        log.warning("Réglages ignorés (valeur refusée) : %s", ", ".join(sorted(map(str, bad))))
+        return Settings.model_validate({k: v for k, v in values.items() if k not in bad})
 
 
 def save_settings(s: Settings) -> None:
-    path = _settings_path()
-    path.write_text(s.model_dump_json(indent=2), encoding="utf-8")
-    if os.name == "posix":
-        path.chmod(0o600)
+    with _settings_lock:
+        write_atomic(_settings_path(), s.model_dump_json(indent=2).encode("utf-8"), durable=True)

@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/svelte";
-import { expect, test } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { expect, test, vi } from "vitest";
 import Sidebar from "./Sidebar.svelte";
 import type { GarminState, Status } from "../lib/api";
 
@@ -17,11 +17,19 @@ test("Garmin en cours de vérification : ni bouton ni lien", () => {
 test.each([
   ["ok", "Garmin connecté", "button"],
   ["auth_required", "Connexion Garmin requise", "a"],
-  ["unavailable", "Garmin indisponible", "a"],
+  ["unavailable", "Garmin indisponible", "button"],
 ] as const)("état %s", (garmin, label, control) => {
   show(garmin);
   expect(screen.getByText(label)).toBeVisible();
   expect(document.querySelector(`.garmin-box ${control}`)).not.toBeNull();
+});
+
+test("Garmin en panne : on réessaie, sans proposer de se reconnecter", async () => {
+  const onretry = vi.fn();
+  render(Sidebar, { route: "week", status, garmin: "unavailable", onretry });
+  expect(screen.queryByRole("link", { name: "Se connecter" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Réessayer" }));
+  expect(onretry).toHaveBeenCalledOnce();
 });
 
 test("connecté : bouton icône dans l'en-tête, nommé Synchroniser", () => {

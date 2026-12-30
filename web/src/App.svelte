@@ -166,6 +166,12 @@
     return next;
   }
 
+  /** « Réessayer » du menu, quand Garmin était injoignable. */
+  function retryGarmin() {
+    garmin = "checking";
+    readGarmin();
+  }
+
   let moves = 0; // changements de page faits par l'utilisateur
   let ownHash: string | null = null; // changement fait par `go`, dont l'événement n'est pas encore arrivé
 
@@ -388,7 +394,7 @@
 </script>
 
 <div class="shell">
-  <Sidebar {route} {status} {garmin} {syncing} {lastSync} onsync={sync} />
+  <Sidebar {route} {status} {garmin} {syncing} {lastSync} onsync={sync} onretry={retryGarmin} />
 
   <main class="content">
     {#if !READONLY}<UpdateBanner />{/if}

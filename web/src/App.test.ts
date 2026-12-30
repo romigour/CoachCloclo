@@ -901,6 +901,17 @@ test("garminState en échec : unavailable, pages consultables", async () => {
   expect(syncs()).toBe(0);
 });
 
+test("Garmin indisponible : « Réessayer » relit son état sans quitter la page", async () => {
+  garminBody = "unavailable";
+  location.hash = "#/week";
+  render(App);
+  await screen.findByText("Garmin indisponible");
+  garminBody = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Réessayer" }));
+  expect(await screen.findByText("Garmin connecté")).toBeVisible();
+  expect(location.hash).toBe("#/week");
+});
+
 test("Garmin indisponible au lancement : relu à l'ouverture des Réglages", async () => {
   garminBody = "unavailable";
   location.hash = "#/week";

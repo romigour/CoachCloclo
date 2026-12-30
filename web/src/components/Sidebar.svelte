@@ -10,6 +10,7 @@
     syncing = false,
     lastSync = null,
     onsync,
+    onretry,
   }: {
     route: string | null;
     status: Status | null;
@@ -17,6 +18,8 @@
     syncing?: boolean;
     lastSync?: Date | null;
     onsync?: () => void;
+    /** Garmin injoignable : relit son état. */
+    onretry?: () => void;
   } = $props();
 
   const GARMIN = {
@@ -88,8 +91,10 @@
       </div>
       {#if garmin === "ok"}
         {#if lastSync}<span class="meta">Dernière synchro à {time(lastSync)}</span>{/if}
-      {:else if garmin !== "checking"}
+      {:else if garmin === "auth_required"}
         <a class="more" href="#/setup">Se connecter</a>
+      {:else if garmin === "unavailable"}
+        <button type="button" class="small more" onclick={() => onretry?.()}>Réessayer</button>
       {/if}
     </div>
   {/if}

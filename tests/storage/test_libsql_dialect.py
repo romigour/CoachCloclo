@@ -165,7 +165,7 @@ def test_store_summaries_survives_duplicate(engine, monkeypatch):
         avg_hr=140,
         raw={},
     )
-    assert store_summaries(repo, [summary]) == 0
+    assert store_summaries(repo, [summary]) == (0, 0)
     assert repo.count_activities() == 1
 
 

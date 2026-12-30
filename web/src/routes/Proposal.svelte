@@ -52,7 +52,7 @@
 
   /** « jeudi 19 novembre · semaine 3 » */
   function when(s: { week_index: number; suggested_day: Weekday; scheduled_date?: string | null }): string {
-    const week = `semaine ${s.week_index}`;
+    const week = `semaine\u00a0${s.week_index}`;
     if (!planStart) return `${s.suggested_day} · ${week}`;
     const monday = addDays(planStart, 7 * (s.week_index - 1));
     return `${formatDay(s.scheduled_date ?? defaultExportDate(monday, s.suggested_day))} · ${week}`;

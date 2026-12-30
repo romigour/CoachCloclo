@@ -358,6 +358,18 @@ button.square { width: 44px; padding: 0; }
 .wsession .st.todo { color: var(--hot-strong); }
 .wsession .st.done { color: var(--accent); }
 .wsession .st.missed, .wsession .st.sync_error { color: var(--danger); }
+/* sept colonnes étroites (tablette, petite fenêtre) : tout est resserré pour que les mots tiennent dans leur case */
+@media (min-width: 641px) and (max-width: 1180px) {
+  .week-days { gap: 6px; }
+  .wday .d { gap: 4px; padding: 0 2px; font-size: 11px; letter-spacing: 0; white-space: nowrap; }
+  .today-tag { padding: 1px 5px; font-size: 10px; }
+  .wday .rest-label { padding: 10px 8px; font-size: 13px; }
+  .wsession { padding: 10px 8px; }
+  .wday.today .wsession, .wsession[aria-pressed="true"] { padding: 9px 7px; }
+  .wsession .t { font-size: clamp(11px, 1.7vw, 13px); hyphens: auto; overflow-wrap: anywhere; }
+  .wsession .chip { padding: 2px 6px; font-size: 10px; }
+  .wsession .foot { font-size: 11px; }
+}
 
 .week-layout { display: flex; flex-direction: column; gap: 22px; }
 .next-week {
@@ -486,10 +498,10 @@ button.square { width: 44px; padding: 0; }
 .action-bar p { flex: 1 1 280px; font-size: 13px; color: var(--muted); }
 /* petit écran : la barre suit les marges de `.content` et reste au-dessus des onglets du bas */
 @media (max-width: 899px) {
-  .action-bar { bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); margin-bottom: 0; }
+  .action-bar { bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); margin-bottom: calc(var(--tabbar) - 96px); }
 }
 @media (max-width: 640px) {
-  .action-bar { margin-inline: -12px; padding: 12px; gap: 8px; }
+  .action-bar { margin-inline: -12px; margin-bottom: calc(var(--tabbar) - 88px); padding: 12px; gap: 8px; }
   .action-bar p { flex-basis: 100%; }
   .action-bar button { flex: 1 1 auto; }
 }
